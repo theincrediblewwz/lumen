@@ -53,6 +53,8 @@ async function profileState(page) { return page.evaluate(async () => { const { l
   await page.locator('.board-canvas-live').click({ button: 'right', position: { x: 30, y: 500 } }); await page.locator('.ctx-menu').waitFor();
   assert.equal(await isOpen(), true); await page.keyboard.press('Escape'); await page.locator('.ctx-menu').waitFor({ state: 'detached' });
   checks.push('panning, node selection/drag, toolbar and canvas context menu do not close navigation');
+  await page.locator('.board-canvas-live').click({ position: { x: 30, y: 430 } });
+  await page.locator('.node-panel').waitFor({ state: 'hidden' });
   await page.locator('.board-canvas-live').dblclick({ position: { x: 40, y: 500 } });
   await page.waitForFunction(() => document.querySelectorAll('.node-card').length === 2);
   await page.keyboard.press('Escape'); assert.equal(await isOpen(), true);

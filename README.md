@@ -5,7 +5,7 @@
 
 ## 当前版本
 
-[0.4.29 Mac 预览](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.29) · [下载 Mac 0.4.0 安装包](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.0) · [白板编辑与保存](./docs/CANVAS_AUTHORING.md)
+[0.4.29 源码预览](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.29) · [下载 Mac 0.4.0 安装包](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.0) · [白板编辑与保存](./docs/CANVAS_AUTHORING.md)
 
 **0.4.29 节点外观与热力图操作。** 单个节点可设置字体、字号、底色和三款背景特效。从热力块、名称和连线提示上也能拖动画布。连线名称随画布移动，越过窗口边缘时保持原来的换行。文件夹收藏新增海浪，流光和荧光也已调整。
 
