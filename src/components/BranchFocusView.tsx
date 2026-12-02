@@ -4,7 +4,8 @@ import type { BoardEdge, BoardNode } from '../api';
 import { fitToBounds, viewportToTransform, visibleWorldRect, worldToScreen, zoomByFactor, type Size, type Viewport } from '../canvas/CanvasEngine';
 import { useCameraMotion } from '../canvas/cameraMotion';
 import { focusBranch, layoutFocusBranch, offsetFocusBranch } from '../canvas/branchFocus';
-import { routeBoardEdges } from '../canvas/edgeRouting';
+import { EDGE_LABEL_MAX_WIDTH, layoutEdgeLayer } from '../canvas/edgeRouting';
+import { namedHeatRelations } from '../canvas/heatRelations';
 import type { Box, Pt } from '../canvas/geometry';
 import { aggregateHeat, heatLevel, intersects, isolatedHeatLabelZoom, MIN_BOARD_ZOOM, readHeatLabel } from '../canvas/presentation';
 import { matchShortcut, shortcut } from '../canvas/shortcuts';
@@ -15,7 +16,7 @@ import { copyPreviewMemory } from './NodePreview';
 
 const FIT = { minZoom: MIN_BOARD_ZOOM, maxZoom: 1.12, fitPadding: 52 };
 const noop = () => {};
-type Drag = { pointer: number; start: Pt; viewport: Viewport; moved: boolean; nodeId?: string; offset?: Pt };
+type Drag = { pointer: number; capture: Element; start: Pt; viewport: Viewport; moved: boolean; nodeId?: string; offset?: Pt };
 
 function startViewport(scene: ReturnType<typeof layoutFocusBranch>, size: Size): Viewport {
   const overview = fitToBounds(scene.bounds, size, FIT);
@@ -33,9 +34,10 @@ function recenter(box: Box, size: Size, zoom: number): Viewport {
   return { x: size.width / 2 - (box.x + box.w / 2) * zoom, y: size.height / 2 - (box.y + box.h / 2) * zoom, zoom };
 }
 
-export function BranchFocusView({ rootId, nodes, edges, projectId, boardId, docVersions, size, fontStyle, zoomSensitivity, quickMove }: {
+export function BranchFocusView({ rootId, nodes, edges, projectId, boardId, docVersions, size, fontStyle, zoomSensitivity, quickMove, onNodeContextMenu }: {
   rootId: string; nodes: BoardNode[]; edges: BoardEdge[]; projectId: string; boardId: string;
   docVersions: Record<string, number>; size: Size; fontStyle: CSSProperties; zoomSensitivity: number; quickMove: boolean;
+  onNodeContextMenu: (event: React.MouseEvent, id: string) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const marker = useId().replace(/:/g, '');
@@ -72,32 +74,18 @@ export function BranchFocusView({ rootId, nodes, edges, projectId, boardId, docV
     ...node, w: box.w, h: box.h, color: step ? 'var(--focus-flow-ink)' : node.color,
   })) ?? [], [scene]);
   const heat = useMemo(() => detailLevel ? aggregateHeat(heatNodes, detailLevel) : [], [detailLevel, heatNodes]);
+  const heatMode = detailLevel > 0;
+  const heatRelations = useMemo(() => heatMode && scene ? namedHeatRelations(heatNodes, scene.links) : [],
+    [heatMode, heatNodes, scene]);
   const boxes = useMemo(() => new Map(scene?.cards.map(card => [card.node.id, card.box])), [scene]);
   const cards = detailLevel ? [] : scene?.cards.filter(card => card.node.id === drag.current?.nodeId || intersects(card.box, visible, 100 / zoom)) ?? [];
-  const laid = useMemo(() => {
+  const edgeLayout = useMemo(() => {
     if (!scene || detailLevel) return [];
-    const bounds = visibleWorldRect(viewport, size);
-    const area = { x: bounds.x, y: bounds.y, w: bounds.width, h: bounds.height };
-    const edges = scene.links.filter(edge => {
-      const a = boxes.get(edge.from)!, b = boxes.get(edge.to)!, control = edge.route?.control;
-      const x = Math.min(a.x, b.x, control?.x ?? Infinity), y = Math.min(a.y, b.y, control?.y ?? Infinity);
-      const w = Math.max(a.x + a.w, b.x + b.w, control?.x ?? -Infinity) - x;
-      const h = Math.max(a.y + a.h, b.y + b.h, control?.y ?? -Infinity) - y;
-      return intersects({ x, y, w, h }, area, 100 / viewport.zoom);
-    });
-    const endpoints = new Set(edges.flatMap(edge => [edge.from, edge.to]));
-    const screen = new Map<string, Box>();
-    for (const [id, box] of boxes) if (endpoints.has(id) || intersects(box, area)) {
-      screen.set(id, { ...worldToScreen(viewport, box), w: box.w * viewport.zoom, h: box.h * viewport.zoom });
-    }
-    const routes = routeBoardEdges(screen, edges.map(edge => edge.route?.control ? {
-      ...edge, route: { ...edge.route, control: worldToScreen(viewport, edge.route.control) },
-    } : edge), viewport.zoom);
-    return edges.flatMap(edge => {
-      const route = routes.get(edge.id);
-      return route ? [{ edge, route, step: scene.workflow.has(edge.id) }] : [];
-    });
-  }, [scene, detailLevel, viewport.x, viewport.y, zoom, size.width, size.height, boxes]);
+    return layoutEdgeLayer(boxes, scene.links, zoom).map(item => ({ ...item, step: scene.workflow.has(item.edge.id) }));
+  }, [scene, detailLevel, boxes, zoom]);
+  const edgeView = { x: -viewport.x, y: -viewport.y, w: size.width, h: size.height };
+  const laid = edgeLayout.filter(({ edge, bounds }) =>
+    intersects(bounds, edgeView, edge.label ? Math.max(100, EDGE_LABEL_MAX_WIDTH * zoom / 2) : 100));
 
   useEffect(() => {
     const el = host.current;
@@ -123,6 +111,39 @@ export function BranchFocusView({ rootId, nodes, edges, projectId, boardId, docV
       return prev?.w === w && prev.h === h ? old : new Map(old).set(id, { w, h });
     });
   }, []);
+  const moveCard = useCallback((id: string, offset: Pt) => {
+    setOffsets(previous => {
+      const point = previous.get(id);
+      if ((point?.x ?? 0) === offset.x && (point?.y ?? 0) === offset.y) return previous;
+      const next = new Map(previous);
+      if (offset.x || offset.y) next.set(id, offset);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  const finishDrag = useCallback((cancelled: boolean) => {
+    const d = drag.current;
+    if (!d) return;
+    drag.current = undefined;
+    suppressClick.current = d.moved || cancelled;
+    setDragging(false);
+    if (cancelled) {
+      if (d.moved && d.nodeId && d.offset) moveCard(d.nodeId, d.offset);
+      const capture = host.current?.hasPointerCapture(d.pointer) ? host.current : d.capture;
+      if (capture.hasPointerCapture(d.pointer)) capture.releasePointerCapture(d.pointer);
+    }
+  }, [moveCard]);
+  useEffect(() => {
+    const interrupt = () => finishDrag(true);
+    const onHidden = () => { if (document.hidden) interrupt(); };
+    window.addEventListener('blur', interrupt);
+    document.addEventListener('visibilitychange', onHidden);
+    return () => {
+      window.removeEventListener('blur', interrupt);
+      document.removeEventListener('visibilitychange', onHidden);
+    };
+  }, [finishDrag]);
+
   if (!scene || !branch) return null;
   const firstStep = scene.cards.find(card => card.step);
   const fitAll = () => travel(fitToBounds(scene.bounds, size, FIT));
@@ -145,33 +166,33 @@ export function BranchFocusView({ rootId, nodes, edges, projectId, boardId, docV
   const locatedName = readHeatLabel(located?.node.heatLabel);
   const locatedAt = located ? worldToScreen(viewport, { x: located.box.x + located.box.w / 2, y: located.box.y }) : undefined;
   const keepCamera = () => { if (!camera) setCamera(viewport); };
-  const moveCard = (id: string, offset: Pt) => {
-    setOffsets(previous => {
-      const point = previous.get(id);
-      if ((point?.x ?? 0) === offset.x && (point?.y ?? 0) === offset.y) return previous;
-      const next = new Map(previous);
-      if (offset.x || offset.y) next.set(id, offset);
-      else next.delete(id);
-      return next;
-    });
-  };
   const startDrag = (event: PointerEvent, id?: string) => {
     if (!event.isPrimary || event.button !== 0 || event.ctrlKey || drag.current) return;
-    if ((event.target as Element).closest('button, input, textarea, select, a, [contenteditable]')) return;
+    const target = event.target as Element;
+    const control = target.closest('[data-canvas-pan]');
+    if (control ? !event.currentTarget.contains(control) : target.closest('button, input, textarea, select, a, [contenteditable]')) return;
     cancelCamera();
     setLocatedHeatId(null);
     const nodeId = quickMove || selected === id ? id : undefined;
-    event.preventDefault();
-    drag.current = { pointer: event.pointerId, start: { x: event.clientX, y: event.clientY }, viewport: latest.current, moved: false,
+    if (!control) event.preventDefault();
+    const capture = control ?? event.currentTarget;
+    drag.current = { pointer: event.pointerId, capture, start: { x: event.clientX, y: event.clientY }, viewport: latest.current, moved: false,
       nodeId, offset: nodeId ? offsets.get(nodeId) ?? { x: 0, y: 0 } : undefined };
-    event.currentTarget.setPointerCapture(event.pointerId);
+    capture.setPointerCapture(event.pointerId);
   };
   const moveDrag = (event: PointerEvent) => {
     const d = drag.current;
     if (!d || d.pointer !== event.pointerId) return;
+    if (event.type === 'pointermove' && !(event.buttons & 1)) { finishDrag(true); return; }
     const dx = event.clientX - d.start.x, dy = event.clientY - d.start.y;
     if (!d.moved && Math.hypot(dx, dy) <= 4) return;
-    if (!d.moved) { d.moved = true; setDragging(true); }
+    if (!d.moved) {
+      d.moved = true;
+      setDragging(true);
+      if (event.type === 'pointermove' && !d.nodeId && d.capture !== event.currentTarget) {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }
+    }
     if (d.nodeId && d.offset) {
       const zoom = d.viewport.zoom;
       moveCard(d.nodeId, { x: d.offset.x + dx / zoom, y: d.offset.y + dy / zoom });
@@ -182,11 +203,16 @@ export function BranchFocusView({ rootId, nodes, edges, projectId, boardId, docV
   const endDrag = (event: PointerEvent) => {
     const d = drag.current;
     if (!d || d.pointer !== event.pointerId) return;
-    if (event.type === 'pointerup') moveDrag(event);
-    else if (d.moved && d.nodeId && d.offset) moveCard(d.nodeId, d.offset);
-    suppressClick.current = d.moved;
-    drag.current = undefined;
-    setDragging(false);
+    if (event.type === 'pointerup') {
+      if (event.button !== 0) return;
+      moveDrag(event);
+      finishDrag(false);
+    } else finishDrag(true);
+  };
+  const onLostPointerCapture = (event: PointerEvent) => {
+    const d = drag.current;
+    if (d?.pointer !== event.pointerId || event.currentTarget.hasPointerCapture(d.pointer) || d.capture.hasPointerCapture(d.pointer)) return;
+    finishDrag(true);
   };
   const stopDragClick = (event: React.MouseEvent) => {
     if (event.detail && suppressClick.current) { event.preventDefault(); event.stopPropagation(); }
@@ -196,9 +222,15 @@ export function BranchFocusView({ rootId, nodes, edges, projectId, boardId, docV
     data-detail-view={!detailLevel || undefined}
     aria-label="专注视图" role="region" data-focus-root={rootId} tabIndex={0}
     style={{ ...fontStyle, backgroundPosition: `${viewport.x}px ${viewport.y}px` }}
-    onPointerDownCapture={() => { suppressClick.current = false; keepCamera(); }} onKeyDownCapture={keepCamera}
+    onPointerDownCapture={event => {
+      if (event.isPrimary && event.button === 0) {
+        if (drag.current?.pointer === event.pointerId) finishDrag(true);
+        suppressClick.current = false;
+      }
+      keepCamera();
+    }} onKeyDownCapture={keepCamera}
     onPointerDown={event => startDrag(event)} onPointerMove={moveDrag}
-    onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag}
+    onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={onLostPointerCapture}
     onClickCapture={stopDragClick} onDoubleClickCapture={stopDragClick}
     onContextMenu={event => event.preventDefault()} onDragOver={event => event.preventDefault()} onDrop={event => event.preventDefault()}
     onKeyDown={event => {
@@ -228,12 +260,15 @@ export function BranchFocusView({ rootId, nodes, edges, projectId, boardId, docV
           <path d="M0 0L10 5L0 10z" fill="var(--focus-flow-ink)"/>
         </marker>
       </defs>
-      {laid.map(({ edge, route, step }) => <path key={edge.id} className={`edge-line${step ? ' focus-step-line' : ''}`} fill="none" d={route.d}
-        data-from={edge.from} data-to={edge.to} markerEnd={edge.directed ? `url(#${marker}-${step ? 'step' : 'arrow'})` : undefined}/>) }
+      <g transform={`translate(${viewport.x},${viewport.y})`}>
+        {laid.map(({ edge, geo, step }) => <path key={edge.id} className={`edge-line${step ? ' focus-step-line' : ''}`} fill="none" d={geo.d}
+          data-from={edge.from} data-to={edge.to} markerEnd={edge.directed ? `url(#${marker}-${step ? 'step' : 'arrow'})` : undefined} />)}
+      </g>
     </svg>
-    <div className="edge-label-layer">{laid.map(({ edge, route }) => edge.label && <EdgeLabel key={edge.id} label={edge.label} x={route.labelPoint.x} y={route.labelPoint.y} zoom={zoom}/>)}</div>
-    {detailLevel > 0 && <HeatOverview key={detailLevel} cells={heat.filter(cell => intersects(cell, visible, 80 / zoom))}
-      level={detailLevel} viewport={viewport} description="专注分支概览" onLocate={locate}
+    <div className="edge-label-layer is-detail">{laid.map(({ edge, geo }) => edge.label &&
+      <EdgeLabel key={edge.id} label={edge.label} x={geo.labelPoint.x + viewport.x} y={geo.labelPoint.y + viewport.y} zoom={zoom} />)}</div>
+    {detailLevel > 0 && <HeatOverview key={detailLevel} cells={heat}
+      relations={heatRelations} level={detailLevel} viewport={viewport} size={size} description="专注分支概览" onLocate={locate}
       onExpand={cell => travel(recenter(cell, size, Math.min(1, (cameraMotion.current?.target.zoom ?? zoom) * 2)))} />}
     {locatedAt && locatedName && <div className="heat-label-destination" style={{ left: locatedAt.x, top: locatedAt.y }}>
       <HeatLabelText label={locatedName}/>
@@ -247,7 +282,7 @@ export function BranchFocusView({ rootId, nodes, edges, projectId, boardId, docV
           selected={selected === node.id} editing={false} showAnchors={false} hideHandles previewMemory={memory}
           flowStep={!!node.flowOwnerId} imageWidthLimit={step || node.flowOwnerId ? Math.max(240, size.width - 100) : undefined}
           onOpen={setSelected} onPointerDown={event => { event.stopPropagation(); startDrag(event, node.id); }} onMeasure={measure}
-          onAnchorPointerDown={noop} onResizeStart={noop} onStartEdit={noop} onContextMenu={noop} onCommit={noop} onEditCancel={noop} onExitEdit={noop} onHoverChange={noop}/>
+          onAnchorPointerDown={noop} onResizeStart={noop} onStartEdit={noop} onContextMenu={onNodeContextMenu} onCommit={noop} onEditCancel={noop} onExitEdit={noop} onHoverChange={noop}/>
         {step > 0 && <span className="flow-step-number" aria-label={`第 ${step} 步`}>{step}</span>}
       </div>)}
     </div>

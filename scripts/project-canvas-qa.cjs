@@ -453,7 +453,7 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'mac-ui-evidence');
       const style = getComputedStyle(el);
       return [style.opacity, style.pointerEvents];
     }), ['1', 'none']);
-    const glow = card => card.locator('.project-folder-favorite-effect');
+    const glow = card => card.locator('.has-favorite-contents .project-folder-frame');
     const settings = page.getByRole('dialog', { name: '设置', exact: true });
     const effects = settings.getByRole('group', { name: '文件夹收藏特效' });
     const closeSettings = () => page.keyboard.press('Escape');
@@ -462,31 +462,129 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'mac-ui-evidence');
     assert.equal(await glow(reading).count(), 1);
     assert.equal(await glow(folder('第三个项目')).count(), 0);
     assert.equal(await glow(board('合成学习白板')).count(), 0);
-    assert.notEqual(await glow(folder('桌面夹')).evaluate(el => getComputedStyle(el, '::after').boxShadow), 'none');
+    const rim = glow(folder('桌面夹'));
+    const halo = folder('桌面夹').locator('.project-folder-halo');
+    assert.equal(await halo.isVisible(), true);
+    assert.equal(await reading.locator('.project-folder-halo').isVisible(), true);
+    assert.equal(await folder('第三个项目').locator('.project-folder-halo').count(), 0);
+    assert.notEqual(await rim.evaluate(el => getComputedStyle(el).filter), 'none');
+    assert.ok(await rim.evaluate(el => {
+      const landmark = el.closest('.project-folder-artwork');
+      const outline = landmark.querySelector('.project-folder-back');
+      const front = landmark.querySelector('.project-folder-front');
+      const stroke = el.querySelector('path');
+      const seamStart = stroke.getPointAtLength(outline.getTotalLength() + .01);
+      const seamEnd = stroke.getPointAtLength(stroke.getTotalLength());
+      return el.querySelectorAll('path').length === 1 && stroke.getAttribute('d').startsWith(outline.getAttribute('d'))
+        && Math.abs(seamStart.x - front.x.baseVal.value) < .1
+        && Math.abs(seamStart.y - front.y.baseVal.value - front.rx.baseVal.value) < .1
+        && Math.abs(seamEnd.y - front.y.baseVal.value) < .1;
+    }));
     await openSettings();
     assert.equal(await effects.getByRole('button', { name: '荧光', exact: true }).getAttribute('aria-pressed'), 'true');
     await effects.getByRole('button', { name: '流光', exact: true }).click();
     await closeSettings();
+    assert.equal(await halo.isVisible(), false);
     const aurora = reading.locator('.project-folder-aurora');
     await aurora.waitFor();
-    const wave = () => aurora.evaluate(el => {
-      const layer = getComputedStyle(el, '::before'), spectrum = getComputedStyle(el, '::after');
-      return [layer.transform, spectrum.transform];
+    const lightFrame = () => aurora.evaluate(el => {
+      const frame = el.getContext('2d').getImageData(0, 0, el.width, el.height).data;
+      const scale = el.width / parseFloat(el.style.width);
+      const margin = -parseFloat(el.style.left);
+      const lipY = el.height - Number(el.dataset.rootDepth) * scale;
+      const pixel = (x, height) => ((lipY - Math.round(height * scale) - 1) * el.width
+        + Math.round((margin + x) * scale)) * 4;
+      const alpha = (x, height) => frame[pixel(x, height) + 3];
+      const rows = Array.from({ length: lipY / scale }, (_, height) =>
+        Array.from({ length: el.width / scale }, (_, x) => alpha(x - margin, height)));
+      const peaks = rows.map(row => Math.max(...row));
+      const brightSpots = rows[13].flatMap((value, x, row) =>
+        value >= 70 && value >= row[x - 1] && value > row[x + 1] ? [x - margin] : []);
+      return {
+        lipAlpha: Math.min(...rows[0].slice(margin + 12, margin + 97)),
+        lowFlame: Math.min(...rows[4].slice(margin + 12, margin + 97)),
+        activeFlame: peaks[12],
+        corner: alpha(104, -1.5),
+        front: Math.max(alpha(104, -4), alpha(54, -1.5)),
+        height: peaks.findLastIndex(value => value >= 66),
+        brightSpots,
+        topAlpha: peaks.at(-1),
+        colors: [24, 49, 73].map(x => [...frame.slice(pixel(x, 8), pixel(x, 8) + 3)]),
+        pixels: el.toDataURL(),
+      };
     });
-    const firstWave = await wave();
-    await page.waitForTimeout(360);
-    const secondWave = await wave();
-    assert.ok(firstWave.every((value, index) => value !== secondWave[index]));
+    await page.waitForFunction(el => el.getContext('2d').getImageData(el.width / 2, el.height - Number(el.dataset.rootDepth) * 2 - 1, 1, 1).data[3] > 95, await aurora.elementHandle());
+    const waves = [await lightFrame()];
+    for (let sample = 1; sample <= 18; sample++) {
+      await page.waitForTimeout(355);
+      waves.push(await lightFrame());
+    }
+    for (const wave of waves) {
+      assert.ok(wave.lipAlpha > 96 && wave.lowFlame > 20, 'low light stays continuous along the folder lip between flames');
+      assert.ok(wave.activeFlame >= 66, 'the tongues do not all die back to the lip at once');
+      assert.ok(wave.corner > 9 && wave.front <= 2, 'the light reaches around the rounded corner and clears the folder face');
+      assert.ok(wave.topAlpha <= 2, 'the light fades before reaching the top of the texture');
+    }
+    const heights = waves.map(wave => wave.height);
+    assert.ok(Math.max(...heights) >= 27 && Math.max(...heights) - Math.min(...heights) >= 8,
+      'occasional taller flames rise above the shorter ones');
+    assert.ok(new Set(waves.flatMap(wave => wave.brightSpots.map(x => Math.floor(x / 12)))).size >= 6,
+      'the bright flames appear at varying positions along the whole lip');
+    assert.notDeepEqual(waves[0].colors, waves.at(-1).colors);
     assert.ok(await aurora.evaluate(el => {
-      const folder = el.closest('.project-folder-artwork').getBoundingClientRect();
+      const artwork = el.closest('.project-folder-artwork');
+      const frame = artwork.querySelector('.project-folder-frame');
+      const folder = artwork.getBoundingClientRect();
       const light = el.getBoundingClientRect();
-      const lip = folder.top + folder.height * 15 / 70;
-      return light.top < folder.top && Math.abs(light.bottom - lip) <= 3 && !!el.closest('.project-folder-favorite-effect');
+      const lip = artwork.querySelector('.project-folder-front').getBoundingClientRect().top;
+      const lightLip = light.bottom - Number(el.dataset.rootDepth) * light.height / parseFloat(el.style.height);
+      const card = el.closest('.project-tile');
+      const placement = new DOMMatrixReadOnly(card.style.transform);
+      return light.top < folder.top && Math.abs(lightLip - lip) < .1
+        && light.left < folder.left - 5 && light.right > folder.right + 5
+        && Math.abs(Number(card.dataset.auroraX) - placement.m41 - parseFloat(card.style.width) / 2) < .01
+        && Math.abs(Number(card.dataset.auroraY) - placement.m42) < .01
+        && Number(getComputedStyle(frame).zIndex) > Number(getComputedStyle(el).zIndex);
     }));
+    const ordinaryStroke = await folder('第三个项目').locator('.project-folder-frame').evaluate(el => getComputedStyle(el).stroke);
+    assert.equal(await rim.evaluate(el => getComputedStyle(el).stroke), ordinaryStroke);
     await page.mouse.move(1400, 170);
     await page.screenshot({ path: path.join(evidence, 'project-preview-favorites.png') });
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    assert.equal(await aurora.evaluate(el => getComputedStyle(el, '::before').animationName), 'none');
+    await page.waitForTimeout(90);
+    const reduced = await lightFrame();
+    await page.waitForTimeout(180);
+    assert.equal((await lightFrame()).pixels, reduced.pixels);
+    assert.ok(reduced.lipAlpha > 96);
+    assert.ok(await aurora.evaluate(async el => {
+      const scene = el.closest('.project-canvas-world');
+      const card = el.closest('.project-tile');
+      const view = scene.style.transform, x = card.dataset.auroraX;
+      const root = el.height - Number(el.dataset.rootDepth) * 2;
+      const context = el.getContext('2d');
+      const footprint = () => context.getImageData(0, root, el.width, el.height - root).data;
+      const previousFootprint = footprint();
+      const before = el.toDataURL();
+      function redraw() {
+        document.documentElement.classList.toggle('qa-wind-frame');
+        return new Promise(resolve => requestAnimationFrame(resolve));
+      }
+      try {
+        scene.style.transform = `translate(12px, 9px) ${view} scale(1.04)`;
+        await redraw();
+        const afterCamera = el.toDataURL();
+        card.dataset.auroraX = String(Number(x) + 530);
+        await redraw();
+        const afterMove = el.toDataURL();
+        return before === afterCamera && afterMove !== before
+          && footprint().every((value, index) => value === previousFootprint[index]);
+      } finally {
+        scene.style.transform = view;
+        card.dataset.auroraX = x;
+        await redraw();
+        document.documentElement.classList.remove('qa-wind-frame');
+      }
+    }), 'wind deforms the flame at its board position and keeps the root in place during pan and zoom');
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await reading.click(); await settled(readingId);
     await deep.click(); await settled(deepest.id);
@@ -502,8 +600,56 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'mac-ui-evidence');
     assert.equal(await effects.getByRole('button', { name: '流光', exact: true }).getAttribute('aria-pressed'), 'true');
     await settings.getByRole('switch', { name: '动画', exact: true }).click();
     await closeSettings();
-    assert.equal(await folder('桌面夹').locator('.project-folder-aurora').evaluate(el => getComputedStyle(el, '::before').animationName), 'none');
-    check('folder effects count nested favorites, default to a neon rim, animate the aurora and persist the selected effect');
+    const rootAurora = folder('桌面夹').locator('.project-folder-aurora');
+    await page.waitForFunction(el => el.getContext('2d').getImageData(el.width / 2, el.height - Number(el.dataset.rootDepth) * 2 - 1, 1, 1).data[3] > 95, await rootAurora.elementHandle());
+    const stopped = await rootAurora.evaluate(el => el.toDataURL());
+    await page.waitForTimeout(180);
+    assert.equal(await rootAurora.evaluate(el => el.toDataURL()), stopped);
+    check('flames persist, meet the rounded lips, and bend with wind sampled in board coordinates while respecting motion settings');
+
+    await openSettings();
+    await effects.getByRole('button', { name: '海浪', exact: true }).click();
+    await closeSettings();
+    assert.equal(await halo.isVisible(), false);
+    const wavesFor = card => card.locator('.project-folder-waves');
+    const rootWater = wavesFor(folder('桌面夹'));
+    const waterFrame = el => el.getContext('2d').getImageData(el.width / 2, el.height - 3, 1, 1).data[3] > 150;
+    await page.waitForFunction(waterFrame, await rootWater.elementHandle());
+    assert.equal(Number(await rootWater.getAttribute('data-favorite-ratio')), 1 / 2);
+    assert.equal(await rootAurora.isVisible(), false);
+    assert.equal(await wavesFor(folder('第三个项目')).count(), 0);
+    await folder('桌面夹').click(); await settled('project');
+    await reading.click(); await settled(readingId);
+    const fullWater = wavesFor(deep);
+    await page.waitForFunction(waterFrame, await fullWater.elementHandle());
+    assert.equal(Number(await fullWater.getAttribute('data-favorite-ratio')), 1);
+    assert.ok(await fullWater.evaluate(el => {
+      const { width, height } = el;
+      const data = el.getContext('2d').getImageData(0, 0, width, height).data;
+      const alpha = (x, y) => data[(y * width + x) * 4 + 3];
+      const levels = [];
+      for (let x = 4; x < width - 4; x++) {
+        for (let y = 0; y < height; y++) {
+          if (alpha(x, y) >= 160) { levels.push(1 - y / height); break; }
+        }
+      }
+      const mean = levels.reduce((sum, value) => sum + value, 0) / levels.length;
+      return Math.abs(mean - .8) < .025 && Math.max(...levels) - Math.min(...levels) > .05
+        && alpha(0, 0) === 0 && alpha(0, height - 1) === 0 && alpha(width - 1, height - 1) === 0;
+    }), 'a full folder has an 80% mean waterline, moving crests, and water clipped to the rounded face');
+    const stillWater = await fullWater.evaluate(el => el.toDataURL());
+    await page.waitForTimeout(180);
+    assert.equal(await fullWater.evaluate(el => el.toDataURL()), stillWater);
+    await openSettings();
+    await settings.getByRole('switch', { name: '动画', exact: true }).click();
+    await closeSettings();
+    await page.waitForFunction(({ el, still }) => el.toDataURL() !== still, { el: await fullWater.elementHandle(), still: stillWater });
+    await page.mouse.move(1400, 170);
+    await page.screenshot({ path: path.join(evidence, 'project-preview-waves.png') });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await rootWater.waitFor();
+    assert.equal(await page.locator('html').getAttribute('data-folder-favorite-effect'), 'waves');
+    check('ocean waves use the nested favorite ratio, stay inside the folder front, respect motion settings and persist after restart');
 
     const design = await browser.newPage({ viewport: { width: 1487, height: 1058 } });
     await design.goto(address + '&catalogDesignQA', { waitUntil: 'domcontentloaded' });

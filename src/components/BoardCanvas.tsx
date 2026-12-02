@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Focus, Move, X } from 'lucide-react';
 import { CanvasEngine, fitToBounds, zoomAtPoint, zoomByFactor, type Viewport } from '../canvas/CanvasEngine';
 import { useCameraMotion } from '../canvas/cameraMotion';
+import { namedHeatRelations } from '../canvas/heatRelations';
 import {
   createHistory,
   pushState,
@@ -16,7 +17,7 @@ import {
 } from '../canvas/history';
 import { nearStraightLine, straightPath, boxContains, boxCenter, type Box } from '../canvas/geometry';
 import { computeAdaptiveTreeLayout } from '../canvas/autoLayout';
-import {routeBoardEdges,edgeLabelLines} from '../canvas/edgeRouting';
+import { EDGE_LABEL_MAX_WIDTH, layoutEdgeLayer, routeBoardEdges, edgeLabelLines } from '../canvas/edgeRouting';
 import { descendantIds, translateBends, translateFromBaseline } from '../canvas/subtree';
 import { matchShortcut, isEditableTarget, shortcut } from '../canvas/shortcuts';
 import { dropPointToClient, detectMacOS } from '../canvas/dropPoint';
@@ -32,6 +33,8 @@ import { boardImageSizing, imageDisplayAt, type ImagePixels } from '../canvas/im
 import { DocumentEditor } from './DocumentEditor';
 import { QuestionEditor } from './QuestionEditor';
 import { BoardAppearancePanel } from './BoardAppearancePanel';
+import { NodeAppearancePanel } from './NodeAppearancePanel';
+import { readNodeAppearance, type NodeAppearance } from '../canvas/nodeAppearance';
 import { NodeCard, type PreviewImage } from './NodeCard';
 import { NodePanel } from './NodePanel';
 import { NodeTooltip } from './NodeTooltip';
@@ -64,6 +67,34 @@ const PREVIEWS_PER_FRAME = 3;
 const EMPTY_PREVIEW_IDS: ReadonlySet<string> = new Set();
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i;
 type DocumentNotice = { text: string; autoDismiss: boolean; fading?: boolean };
+
+function EdgeNameEditor({ value, point, width, height, onSave, onCancel }: {
+  value: string; point: { x: number; y: number }; width: number; height: number;
+  onSave: (value: string) => void; onCancel: () => void;
+}) {
+  const finished = useRef(false);
+  const editorWidth = Math.min(550, Math.max(1, width - 24));
+  const editorHeight = Math.min(136, Math.max(1, height - 24));
+  const left = Math.max(12, Math.min(width - editorWidth - 12, point.x - editorWidth / 2));
+  const top = Math.max(12, Math.min(height - editorHeight - 12, point.y - editorHeight / 2));
+  const save = (next: string) => {
+    if (finished.current) return;
+    finished.current = true;
+    onSave(next);
+  };
+  return <textarea className="edge-label-input" aria-label="连线名称" autoFocus defaultValue={value} rows={4}
+    placeholder="连线名称，支持公式" style={{ left, top, width: editorWidth, height: editorHeight }}
+    onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
+    onBlur={event => save(event.target.value)}
+    onKeyDown={event => {
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault(); event.stopPropagation(); save(event.currentTarget.value);
+      } else if (event.key === 'Escape') {
+        event.preventDefault(); event.stopPropagation(); finished.current = true; onCancel();
+      }
+    }} />;
+}
 
 /**
  * BoardCanvas（M2 + M3）：白板画布
@@ -188,6 +219,8 @@ export function BoardCanvas({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingEdge, setEditingEdge] = useState<string | null>(null);
   const [appearanceOpen,setAppearanceOpen]=useState(false);
+  const [appearanceNodeId, setAppearanceNodeId] = useState<string | null>(null);
+  const closeNodeAppearance = useCallback(() => setAppearanceNodeId(null), []);
   const [docVersions,setDocVersions]=useState<Record<string,number>>({});
   const [documentEditor,setDocumentEditor]=useState<{nodeId:string;path:string;title:string;kind?:'question'}>();
   const [canvasSize,setCanvasSize]=useState({width:1280,height:800});
@@ -283,6 +316,7 @@ export function BoardCanvas({
     setEditingId(null);
     setEditingEdge(null);
     setPanelId(null);
+    setAppearanceNodeId(null);
     setHeatEditorIds([]);setLocatedHeatId(null);
     setMoveRoot(null);drag.current=null;setDraggingNodes(false);
     rerender();
@@ -687,12 +721,13 @@ export function BoardCanvas({
   /* ── 拖拽状态 ── */
   const drag = useRef<
     | null
-    | { kind: 'pan'; pointerId: number; startX: number; startY: number; vx: number; vy: number; moved: boolean; allowsNewNode: boolean; nodeId?: string }
+    | { kind: 'pan'; pointerId: number; startX: number; startY: number; vx: number; vy: number; moved: boolean; allowsNewNode: boolean; nodeId?: string; control?: Element }
     | { kind: 'node'; id: string; pointerId:number;startX:number;startY:number;zoom:number; moved: boolean; baseline: Graph; positions:Map<string,{x:number;y:number}>;group:boolean }
     | { kind: 'resize'; id:string; pointerId:number; startX:number;startY:number;zoom:number;corner:string;box:Box;baseline:Graph;sticker:boolean;image?:PreviewImage;primary:boolean }
     | { kind: 'connect'; fromId: string }
   >(null);
   const blankClicks = useRef<{ x: number; y: number }[]>([]);
+  const suppressHeatClick = useRef(false);
 
   /** 连线拖拽的实时状态（世界坐标）；单独 state 以驱动预览重绘 */
   const connectCleanup=useRef<(()=>void)|null>(null);
@@ -717,7 +752,7 @@ export function BoardCanvas({
     const canvas = wrapRef.current;
     if (!canvas) return;
     const onWheel = (event: WheelEvent) => {
-      if (event.target instanceof Element && event.target.closest('.flow-panel, .node-panel, .document-editor-modal, .board-appearance')) return;
+      if (event.target instanceof Element && event.target.closest('.flow-panel, .node-panel, .document-editor-modal, .board-appearance, .edge-label-input')) return;
       event.preventDefault();
       if (drag.current || branchRootRef.current || !event.deltaY) return;
       stopCamera();
@@ -736,20 +771,30 @@ export function BoardCanvas({
     return () => canvas.removeEventListener('wheel', onWheel);
   }, [appearance.zoomSensitivity, engine, onViewportChange, rect, scheduleViewportPaint, stopCamera]);
 
-  const startPan = useCallback((event: React.PointerEvent, allowsNewNode: boolean, nodeId?: string) => {
+  const startPan = useCallback((event: React.PointerEvent, {
+    allowsNewNode = false, nodeId, control,
+  }: { allowsNewNode?: boolean; nodeId?: string; control?: Element }) => {
     const { x, y } = engine.viewport;
     drag.current = {
       kind: 'pan', pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
-      vx: x, vy: y, moved: false, allowsNewNode, nodeId,
+      vx: x, vy: y, moved: false, allowsNewNode, nodeId, control,
     };
-    event.currentTarget.setPointerCapture(event.pointerId);
+    (control ?? event.currentTarget).setPointerCapture(event.pointerId);
   }, [engine]);
 
-  /* ── 空白按下：平移 ── */
+  /* Blank space and heat controls can both start a pan. */
   const onCanvasPointerDown = (e: React.PointerEvent) => {
-    if (drag.current || arrangeJob.current || mutationsBlocked() || e.target !== e.currentTarget
+    if (drag.current || arrangeJob.current || mutationsBlocked()
       || !e.isPrimary || e.button !== 0 || (e.ctrlKey && detectMacOS())) {
       blankClicks.current = [];
+      return;
+    }
+    if (e.target !== e.currentTarget) {
+      const control = e.target instanceof Element && e.target.closest('[data-canvas-pan]');
+      if (control && e.currentTarget.contains(control)) {
+        stopCamera();
+        startPan(e, { control });
+      }
       return;
     }
     stopCamera();
@@ -759,7 +804,7 @@ export function BoardCanvas({
     setPanelId(null);setFlowOwnerId(null);pasteTarget.current=null;pasteFlow.current=null;
     setMoveRoot(null);
     clearTip();
-    startPan(e, allowsNewNode);
+    startPan(e, { allowsNewNode });
   };
 
   /* 阅读时先选中节点才移动，快速移动模式下可直接拖动。 */
@@ -773,7 +818,7 @@ export function BoardCanvas({
     e.stopPropagation();
     suppressClick.current = false;
     if (!quickMove && selectedRef.current !== id) {
-      startPan(e, false, id);
+      startPan(e, { nodeId: id });
       return;
     }
     setSelectedEdge(null);
@@ -903,9 +948,9 @@ export function BoardCanvas({
     if (d.kind === 'pan') {
       const wasPanning = d.moved;
       previewPan(d, e);
-      // A stationary press belongs to the node. Once it becomes a pan, the
+      // A stationary press belongs to its original target. Once it becomes a pan, the
       // canvas owns the release, including any click generated from it.
-      if (!wasPanning && d.moved && d.nodeId) e.currentTarget.setPointerCapture(e.pointerId);
+      if (!wasPanning && d.moved && (d.nodeId || d.control)) e.currentTarget.setPointerCapture(e.pointerId);
     } else if (d.kind === 'resize') {previewResize(d,e);
     } else if (d.kind === 'node') {
       previewNodeDrag(d,e);
@@ -931,6 +976,10 @@ export function BoardCanvas({
       drag.current = null;
       blankClicks.current = [];
       if (active.moved) onViewportChange(engine.viewport);
+      if (active.control) {
+        suppressHeatClick.current = true;
+        if (active.control.hasPointerCapture(active.pointerId)) active.control.releasePointerCapture(active.pointerId);
+      }
     } else {
       cancelNodeDrag();
     }
@@ -955,6 +1004,7 @@ export function BoardCanvas({
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
     if (d.kind === 'pan') {
       if (e.type === 'pointerup') previewPan(d, e);
+      if (d.control && (d.moved || e.type === 'pointercancel')) suppressHeatClick.current = true;
       if (d.moved) onViewportChange(engine.viewport);
       // Pointer capture can retarget a click to the canvas after the mouse has
       // moved off it. A creation gesture needs two releases over actual blank space.
@@ -990,8 +1040,17 @@ export function BoardCanvas({
     const d = drag.current;
     if (!d || d.kind === 'connect' || d.pointerId !== e.pointerId) return;
     // WebKit may deliver the previous release after the next drag has captured the pointer.
-    if (e.currentTarget.hasPointerCapture(e.pointerId) || (e.target instanceof Element && e.target.hasPointerCapture(e.pointerId))) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)
+      || (d.kind === 'pan' && d.control?.hasPointerCapture(e.pointerId))
+      || (e.target instanceof Element && e.target.hasPointerCapture(e.pointerId))) return;
     finishInterruptedDrag();
+  };
+
+  const stopHeatDragClick = (e: React.MouseEvent) => {
+    if (e.detail && suppressHeatClick.current) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
   };
 
   /* ── 右键：空白 ── */
@@ -1031,6 +1090,7 @@ export function BoardCanvas({
           const node = graphRef.current.nodes.find(node => node.id === id);
           if (node) onEditTags(node);
         } },
+        { type: 'item', label: '节点外观…', disabled: mutationsBlocked(), onClick: () => setAppearanceNodeId(id) },
         { type: 'item', label: '热力名称…', disabled: mutationsBlocked(), onClick: () => setHeatEditorIds([id]) },
         {type:'item',label:'移动本节点及全部下级',onClick:()=>{setMoveRoot(id);setMoveIds(descendantIds(graphRef.current.nodes,graphRef.current.edges,id));setPanelId(null);setEditingId(null);clearTip();}},
         {type:'separator'},
@@ -1038,6 +1098,29 @@ export function BoardCanvas({
       ],
     });
   }, [clearTip, mutationsBlocked, onEditTags, stopCamera]);
+
+  const onFocusNodeContextMenu = (event: React.MouseEvent, id: string) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (mutationsBlocked()) return;
+    setMenu({ x: event.clientX, y: event.clientY, items: [
+      { type: 'item', label: '节点外观…', onClick: () => setAppearanceNodeId(id) },
+    ] });
+  };
+
+  const saveNodeAppearance = (id: string, appearance: NodeAppearance | undefined) => {
+    if (syncMutationLock.current) return false;
+    const graph = graphRef.current;
+    const node = graph.nodes.find(node => node.id === id);
+    if (!node) return false;
+    const previous = readNodeAppearance(node.appearance);
+    if (previous?.fontFamily === appearance?.fontFamily && previous?.fontSize === appearance?.fontSize
+        && previous?.backgroundColor === appearance?.backgroundColor
+        && previous?.backgroundEffect === appearance?.backgroundEffect) return true;
+    const updated = { ...node, appearance, updated_at: new Date().toISOString() };
+    apply({ ...graph, nodes: graph.nodes.map(item => item.id === id ? updated : item) });
+    return true;
+  };
 
   const onHeatContextMenu = (cell: HeatCell, event: React.MouseEvent) => {
     if (drag.current || mutationsBlocked()) return;
@@ -1102,8 +1185,14 @@ export function BoardCanvas({
     });
   };
 
-  const startEdgeLabel = (id: string) => {
+  const selectEdge = (id: string) => {
     setSelectedEdge(id);
+    setSelected(null);
+    setPanelId(null);
+  };
+
+  const startEdgeLabel = (id: string) => {
+    selectEdge(id);
     setEditingEdge(id);
   };
 
@@ -1118,9 +1207,7 @@ export function BoardCanvas({
 
   const onEdgeClick = (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    setSelectedEdge(id);
-    setSelected(null);
-    setPanelId(null);
+    selectEdge(id);
   };
 
   /* ── 点击节点：选中并在右侧打开内容面板（NodePanel） ── */
@@ -1399,6 +1486,8 @@ export function BoardCanvas({
   /* ── 缩放越小、节点热力光越明显 ── */
   const zoom = engine.viewport.zoom;
   const level = heatLevel(zoom), heatMode = level > 0;
+  const heatRelations = useMemo(() => heatMode ? namedHeatRelations(mainNodes, mainEdges) : [],
+    [heatMode, mainNodes, mainEdges]);
   const detailZoom = useRef(Math.max(zoom, DETAIL_ZOOM));
   useLayoutEffect(() => { if (!heatMode) detailZoom.current = zoom; }, [heatMode, zoom]);
   const glowZoom = heatMode ? detailZoom.current : zoom;
@@ -1412,11 +1501,7 @@ export function BoardCanvas({
     ['--flow-glow-blur' as string]: `${14 / glowZoom}px`,
   } as React.CSSProperties;
 
-  /* ── 连线几何 ──
-     连线层改为「覆盖整块画布的全尺寸 SVG 覆盖层」，用屏幕坐标绘制。
-     原因：SVG 画在 0×0 的世界层里，Chromium/WebView2 常直接不渲染。
-     屏幕坐标 = 世界坐标经 engine 变换；故几何需随视口平移/缩放重算，
-     用 vpSig 把视口并入 useMemo 依赖。 */
+  /* The full-size SVG uses screen-sized strokes and a separate pan transform. */
   const nodeById = useMemo(() => {
     const m: Record<string, BoardNode> = {};
     for (const n of nodes) m[n.id] = n;
@@ -1511,7 +1596,8 @@ export function BoardCanvas({
     if (previewFrame.current !== null) cancelAnimationFrame(previewFrame.current);
     previewFrame.current = null;
   }, [board.id]);
-  const renderedHeat = heatMode ? heatAt(level).filter(c => intersects(c, visibleBox, 80 / zoom)) : [];
+  const heatCells = heatMode ? heatAt(level) : [];
+  const appearanceNode = appearanceNodeId ? nodeById[appearanceNodeId] : undefined;
   const heatEditorNodes = heatEditorIds.map(id => nodeById[id]).filter(Boolean);
   const heatLocatedNode = !heatMode && locatedHeatId && mainIds.has(locatedHeatId) ? nodeById[locatedHeatId] : undefined;
   const heatLocatedName = readHeatLabel(heatLocatedNode?.heatLabel);
@@ -1541,20 +1627,15 @@ export function BoardCanvas({
     });
   };
 
-  const laidEdges = useMemo(() => {
+  const edgeLayout = useMemo(() => {
     void sizesVer;
-    void vpSig;
-    if(heatMode)return [];
-    const candidates=mainEdges.filter(e=>{const a=nodeById[e.from],b=nodeById[e.to];if(!a||!b)return false;const ab=boxOf(a),bb=boxOf(b),c=e.route?.control;const x=Math.min(ab.x,bb.x,c?.x??Infinity),y=Math.min(ab.y,bb.y,c?.y??Infinity),right=Math.max(ab.x+ab.w,bb.x+bb.w,c?.x??-Infinity),bottom=Math.max(ab.y+ab.h,bb.y+bb.h,c?.y??-Infinity);return intersects({x,y,w:right-x,h:bottom-y},visibleBox,100/zoom);});
-    const ids=new Set(candidates.flatMap(e=>[e.from,e.to]));
-    const boxes=new Map(mainNodes.filter(n=>ids.has(n.id)).map(n=>[n.id,screenBoxOf(n)]));
-    const screenEdges=candidates.map(e=>e.route?.control?{...e,route:{...e.route,control:engine.toScreen(e.route.control)}}:e);
-    const routed=routeBoardEdges(boxes,screenEdges,engine.viewport.zoom);
-    return candidates.flatMap(edge => {
-      const geo = routed.get(edge.id);
-      return geo ? [{ edge, geo }] : [];
-    });
-  }, [mainEdges, nodeById, screenBoxOf, sizesVer, vpSig, heatMode, canvasSize]);
+    if (heatMode || !mainEdges.length) return [];
+    return layoutEdgeLayer(new Map(mainNodes.map(node => [node.id, boxOf(node)])), mainEdges, zoom);
+  }, [mainNodes, mainEdges, boxOf, sizesVer, heatMode, zoom]);
+  const edgeView = { x: -vp.x, y: -vp.y, w: canvasSize.width, h: canvasSize.height };
+  const laidEdges = edgeLayout.filter(({ edge, bounds }) =>
+    intersects(bounds, edgeView, edge.label ? Math.max(100, EDGE_LABEL_MAX_WIDTH * zoom / 2) : 100));
+  const edgePan = `translate(${vp.x},${vp.y})`;
 
   // Opening a flow brings its owner into view. Resizing the window keeps the current camera.
   useEffect(() => {
@@ -1630,6 +1711,23 @@ export function BoardCanvas({
     edgeRouteCleanup.current=cancel;setDraggingNodes(true);wrapRef.current?.setPointerCapture(pointer);window.addEventListener('pointermove',preview);window.addEventListener('pointerup',up);window.addEventListener('pointercancel',cancel);window.addEventListener('blur',cancel);window.addEventListener('lumen:sync-edit-lock',cancel);
   };
   useEffect(()=>()=>edgeRouteCleanup.current?.(),[]);
+  const raisedEdge = laidEdges.find(({ edge }) => edge.id === selectedEdge);
+  const edgeEditor = laidEdges.find(({ edge }) => edge.id === editingEdge);
+  function renderEdge({ edge, geo }: (typeof laidEdges)[number], raised = false) {
+    const hidden = edge.id === selectedEdge && !raised;
+    return <g key={edge.id} className={`edge${raised ? ' is-selected' : hidden ? ' is-lifted' : ''}`}>
+      {!raised && <path className="edge-hit" d={geo.d} fill="none" stroke="transparent" strokeWidth={18}
+        onClick={event => onEdgeClick(event, edge.id)}
+        onDoubleClick={event => { event.stopPropagation(); startEdgeLabel(edge.id); }}
+        onContextMenu={event => onEdgeContextMenu(event, edge.id)}
+        onPointerDown={event => event.stopPropagation()} />}
+      <path className="edge-line" d={geo.d} fill="none" pathLength={1}
+        markerEnd={edge.directed ? (raised ? 'url(#lm-arrow-sel)' : 'url(#lm-arrow)') : undefined} />
+      {raised && <circle className="edge-route-handle" cx={geo.mid.x} cy={geo.mid.y} r={8} role="button"
+        aria-label="拖动调整连线弯折" onPointerDown={event => beginEdgeRoute(event, edge.id)} />}
+    </g>;
+  }
+
   const onDocumentSaved=useCallback((bytes:number)=>{
     if(!documentEditor)return;
     const g=graphRef.current,next={...g,nodes:g.nodes.map(n=>n.id===documentEditor.nodeId?{...n,docs:n.docs.map(d=>d.path===documentEditor.path?{...d,bytes}:d)}:n)};
@@ -1654,14 +1752,18 @@ export function BoardCanvas({
       onScroll={e=>{if(e.target===e.currentTarget){e.currentTarget.scrollLeft=0;e.currentTarget.scrollTop=0;}}}
       onPointerDownCapture={e => {
         if (e.target !== e.currentTarget) blankClicks.current = [];
-        const active = drag.current;
-        if (e.isPrimary && e.button === 0 && active?.kind === 'pan' && active.pointerId === e.pointerId) finishInterruptedDrag();
+        if (e.isPrimary && e.button === 0) {
+          const active = drag.current;
+          if (active?.kind === 'pan' && active.pointerId === e.pointerId) finishInterruptedDrag();
+          suppressHeatClick.current = false;
+        }
       }}
       onPointerDown={onCanvasPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
       onLostPointerCapture={onLostPointerCapture}
+      onClickCapture={stopHeatDragClick} onDoubleClickCapture={stopHeatDragClick}
       style={fontStyle}
       aria-busy={draggingNodes||dropBusy||arrangeBusy}
       onContextMenu={onCanvasContextMenu}
@@ -1701,7 +1803,7 @@ export function BoardCanvas({
       {/* 连线层：覆盖整块画布的全尺寸 SVG，用屏幕坐标绘制（避免 0×0 世界层不渲染）。
           置于节点层之下（DOM 顺序在前 + CSS 定位），指针默认穿透、仅命中区可点。 */}
       <button className="canvas-zoom-label" title="点击恢复100% · 滚轮或快捷键缩放" aria-label={`当前缩放 ${zoom<0.01?(zoom*100).toFixed(1):Math.round(zoom*100)}%，点击重置为100%`} onPointerDown={e=>e.stopPropagation()} onClick={zoomReset}>{zoom<0.01?(zoom*100).toFixed(1):Math.round(zoom*100)}%</button>
-      {heatMode && <HeatOverview key={level} cells={renderedHeat} level={level} viewport={vp}
+      {heatMode && <HeatOverview key={level} cells={heatCells} relations={heatRelations} level={level} viewport={vp} size={canvasSize}
         description={`热力概览，共 ${mainNodes.length} 个节点`} onEdit={onHeatContextMenu} onLocate={locateHeatName}
         onExpand={cell => travelToBox(cell, Math.min(1, (cameraMotion.current?.target.zoom ?? zoom) * 2))} />}
       {heatLocatedAt && heatLocatedName && <div className="heat-label-destination" style={{ left: heatLocatedAt.x, top: heatLocatedAt.y }}>
@@ -1717,49 +1819,22 @@ export function BoardCanvas({
           </marker>
         </defs>
 
-        {laidEdges.map(({ edge, geo }) => {
-          const isSel = selectedEdge === edge.id;
-          return (
-            <g key={edge.id} className={`edge${isSel ? ' is-selected' : ''}`}>
-              {/* 加宽透明命中区 */}
-              <path
-                className="edge-hit"
-                d={geo.d}
-                fill="none"
-                stroke="transparent"
-                strokeWidth={18}
-                onClick={(e) => onEdgeClick(e, edge.id)}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  startEdgeLabel(edge.id);
-                }}
-                onContextMenu={(e) => onEdgeContextMenu(e, edge.id)}
-                onPointerDown={(e) => e.stopPropagation()}
-              />
-              {/* 可见连线 */}
-              <path
-                className="edge-line"
-                d={geo.d}
-                fill="none"
-                pathLength={1}
-                markerEnd={edge.directed ? (isSel ? 'url(#lm-arrow-sel)' : 'url(#lm-arrow)') : undefined}
-              />
-              {isSel&&<circle className="edge-route-handle" cx={geo.mid.x} cy={geo.mid.y} r={8} role="button" aria-label="拖动调整连线弯折" onPointerDown={e=>beginEdgeRoute(e,edge.id)}/>}
-
-            </g>
-          );
-        })}
+        <g transform={edgePan}>{laidEdges.map(edge => renderEdge(edge))}</g>
 
         {/* 拖拽预览 */}
         {connectPreview && (
           <path className="edge-preview" d={connectPreview} fill="none" />
         )}
       </svg>
+      {raisedEdge && <svg className="edge-layer is-raised"><g transform={edgePan}>{renderEdge(raisedEdge, true)}</g></svg>}
 
       {heatMode ? <div className="edge-label-layer" style={{ transform: `translate3d(${vp.x}px, ${vp.y}px, 0)` }}>
         {visibleHints.map(hint => <EdgeLabel key={hint.id} label={hint.count > 1 ? `${hint.count}条连线含说明；${hint.label}` : hint.label}
-          x={hint.x * zoom} y={hint.y * zoom} zoom={zoom} onSelect={() => revealEdgeLabel(hint)} onEdit={() => revealEdgeLabel(hint)} />)}
-      </div> : <div className="edge-label-layer">{laidEdges.map(({edge,geo})=>edge.label&&editingEdge!==edge.id?<EdgeLabel key={edge.id} label={edge.label} x={geo.labelPoint.x} y={geo.labelPoint.y-(selectedEdge===edge.id&&geo.labelPoint===geo.mid?24:0)} zoom={zoom} onSelect={()=>{setSelectedEdge(edge.id);setSelected(null);}} onEdit={()=>startEdgeLabel(edge.id)}/>:null)}</div>}
+          x={hint.x * zoom} y={hint.y * zoom} zoom={zoom} panOnDrag onSelect={() => revealEdgeLabel(hint)} onEdit={() => revealEdgeLabel(hint)} />)}
+      </div> : <div className="edge-label-layer is-detail">{laidEdges.map(({ edge, geo }) => edge.label && editingEdge !== edge.id &&
+        <EdgeLabel key={edge.id} label={edge.label} x={geo.labelPoint.x + vp.x}
+          y={geo.labelPoint.y + vp.y - (selectedEdge === edge.id && geo.labelPoint === geo.mid ? 24 : 0)} zoom={zoom}
+          selected={selectedEdge === edge.id} onSelect={() => selectEdge(edge.id)} onEdit={() => startEdgeLabel(edge.id)} />)}</div>}
       {/* 世界层：只改 transform（DESIGN §5.4） */}
       <div className={`canvas-world${arranging ? ' is-arranging' : ''}`} aria-hidden={heatMode || undefined}
         style={{ transform: engine.transform, transformOrigin: '0 0', ...glowVars }}>
@@ -1792,28 +1867,10 @@ export function BoardCanvas({
 
       {matches && !mainNodes.length && <p className="board-filter-empty" role="status">当前没有匹配标签的节点</p>}
 
-      {/* 连线标签内联编辑（屏幕坐标浮层） */}
-      {editingEdge && (() => {
-        const le = laidEdges.find((x) => x.edge.id === editingEdge);
-        if (!le) return null;
-        const r = rect();
-        // geo.mid 已是相对画布容器的屏幕坐标，加容器左上角得视口坐标
-        return (
-          <input
-            className="edge-label-input"
-            autoFocus
-            defaultValue={le.edge.label ?? ''}
-            placeholder="连线标签（如 追问 / 反例 / 应用于）"
-            style={{ left: r.left + le.geo.mid.x, top: r.top + le.geo.mid.y }}
-            onPointerDown={(e) => e.stopPropagation()}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') { e.preventDefault(); commitEdgeLabel(editingEdge, (e.target as HTMLInputElement).value); }
-              else if (e.key === 'Escape') { e.preventDefault(); setEditingEdge(null); }
-            }}
-            onBlur={(e) => commitEdgeLabel(editingEdge, e.target.value)}
-          />
-        );
-      })()}
+      {edgeEditor && <EdgeNameEditor key={edgeEditor.edge.id} value={edgeEditor.edge.label ?? ''}
+        point={{ x: edgeEditor.geo.labelPoint.x + vp.x, y: edgeEditor.geo.labelPoint.y + vp.y }}
+        width={canvasSize.width} height={canvasSize.height}
+        onSave={value => commitEdgeLabel(edgeEditor.edge.id, value)} onCancel={() => setEditingEdge(null)} />}
 
       {mainNodes.length === 0 && (
         <div className="canvas-empty">
@@ -1870,6 +1927,7 @@ export function BoardCanvas({
           docVersions={docVersions} onClose={() => setFlowOwnerId(null)}
           onSelect={id => { setPanelId(id); setSelected(id); pasteTarget.current = id; }}
           onAdd={after => addFlowStep(flowOwnerId, after)} onEditTags={onEditTags}
+          onEditAppearance={id => { if (!mutationsBlocked()) setAppearanceNodeId(id); }}
           onReorder={order => {
             const g = graphRef.current;
             const currentOwner = g.nodes.find(node => node.id === flowOwnerId);
@@ -1893,9 +1951,12 @@ export function BoardCanvas({
 
       {menu && <ContextMenu state={menu} onClose={() => setMenu(null)} />}
       {heatEditorNodes.length > 0 && <HeatLabelEditor candidates={heatEditorNodes} onClose={closeHeatEditor} onSave={saveHeatLabel} />}
+      {appearanceNode && <NodeAppearancePanel key={appearanceNode.id} node={appearanceNode} board={appearance}
+        onClose={closeNodeAppearance} onSave={saveNodeAppearance} />}
     </div>
     {branchRoot && <BranchFocusView key={branchRoot} rootId={branchRoot} nodes={nodes} edges={edges} size={canvasSize}
-      projectId={board.projectId} boardId={board.id} docVersions={docVersions} fontStyle={fontStyle} zoomSensitivity={appearance.zoomSensitivity} quickMove={quickMove}/>}
+      projectId={board.projectId} boardId={board.id} docVersions={docVersions} fontStyle={fontStyle} zoomSensitivity={appearance.zoomSensitivity}
+      quickMove={quickMove} onNodeContextMenu={onFocusNodeContextMenu} />}
     {actionSlot && createPortal(<>
       <TitleBarButton className="titlebar-btn titlebar-menu quick-move-toggle" aria-label="快速移动" aria-pressed={quickMove}
         hint={quickMove ? '关闭快速移动，恢复先选中再拖动' : '光标放在节点上，三指拖动即可移动'}

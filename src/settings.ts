@@ -10,7 +10,7 @@
 export type ThemeName = 'light' | 'paper' | 'dark';
 
 export type GlassMode = 'native' | 'css' | 'off';
-export type FolderFavoriteEffect = 'glow' | 'aurora';
+export type FolderFavoriteEffect = 'glow' | 'aurora' | 'waves';
 
 export interface Settings {
   theme: ThemeName;
@@ -49,7 +49,8 @@ export function cleanSettings(value: Partial<Settings>): Settings {
     glassClarity: Number.isFinite(value.glassClarity) ? Math.max(0, Math.min(100, value.glassClarity!)) : DEFAULT_SETTINGS.glassClarity,
     glassBlur: Number.isFinite(value.glassBlur) ? Math.max(0, Math.min(100, value.glassBlur!)) : DEFAULT_SETTINGS.glassBlur,
     motion: typeof value.motion === 'boolean' ? value.motion : DEFAULT_SETTINGS.motion,
-    folderFavoriteEffect: value.folderFavoriteEffect === 'aurora' ? 'aurora' : DEFAULT_SETTINGS.folderFavoriteEffect,
+    folderFavoriteEffect: value.folderFavoriteEffect === 'aurora' || value.folderFavoriteEffect === 'waves'
+      ? value.folderFavoriteEffect : DEFAULT_SETTINGS.folderFavoriteEffect,
     guessMath: typeof value.guessMath === 'boolean' ? value.guessMath : DEFAULT_SETTINGS.guessMath,
   };
 }

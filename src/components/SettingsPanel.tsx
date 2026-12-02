@@ -19,6 +19,7 @@ const GLASS_MODES: { id: GlassMode; label: string }[] = [
 const FOLDER_FAVORITE_EFFECTS: { id: FolderFavoriteEffect; label: string }[] = [
   { id: 'glow', label: '荧光' },
   { id: 'aurora', label: '流光' },
+  { id: 'waves', label: '海浪' },
 ];
 
 /**
@@ -116,7 +117,7 @@ export function SettingsPanel({
               </button>
             ))}
           </div>
-          <p className="settings-hint">标记里面含有已收藏项目或白板的文件夹。</p>
+          <p className="settings-hint">海浪水位随文件夹内的收藏比例升降，全部收藏时水位为 80%。</p>
         </section>
 
         <details className="settings-section settings-disclosure">

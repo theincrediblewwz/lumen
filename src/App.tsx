@@ -32,7 +32,7 @@ import {exportLibraryPackage,restoreLibraryPackage,applyLibraryPreferences} from
 
 import { applyPins, loadFavorites, saveFavorites } from './favorites';
 import type { BoardAppearance } from './canvas/presentation';
-import { boardCardId, catalogTiles, EMPTY_PROJECT_LAYOUT, parentProject, projectPath, projectsContainingFavorites, relationEndpoint, type BoardIdsByProject, type CatalogTile, type ProjectLayoutSnapshot, type ProjectRelation, type RelationBend } from './projectCanvas/layout';
+import { boardCardId, catalogTiles, EMPTY_PROJECT_LAYOUT, parentProject, projectFavoriteRatios, projectPath, relationEndpoint, type BoardIdsByProject, type CatalogTile, type ProjectLayoutSnapshot, type ProjectRelation, type RelationBend } from './projectCanvas/layout';
 import { EMPTY_COVERS, readCover, type CoverTarget } from './projectCanvas/covers';
 import { allTags, assignedTags, colorTag, NO_TAGS, tagKey, type TagDefinition, type TagTarget } from './projectCanvas/tags';
 
@@ -128,7 +128,7 @@ export default function App() {
   }, []);
   const [favoriteVersion,setFavoriteVersion]=useState(0);
   const favorites = useMemo(() => applyPins(loadFavorites(root ?? ''), layout.pins), [root, favoriteVersion, layout.pins]);
-  const foldersWithFavorites = useMemo(() => projectsContainingFavorites(projects, layout, boardIdsByProject, favorites),
+  const favoriteRatios = useMemo(() => projectFavoriteRatios(projects, layout, boardIdsByProject, favorites),
     [projects, layout, boardIdsByProject, favorites]);
   const rememberBoardIds = useCallback((projectId: string, rows: BoardMeta[]) => {
     setBoardIdsByProject(previous => ({ ...previous, [projectId]: rows.map(row => row.id) }));
@@ -1107,7 +1107,7 @@ export default function App() {
             folderId={activeProject?.id ?? null}
             folderName={activeProject?.name}
             tiles={visibleTiles}
-            foldersWithFavorites={foldersWithFavorites}
+            favoriteRatios={favoriteRatios}
             relations={layout.relations}
             tags={tags}
             filtering={tagFilter.size > 0}

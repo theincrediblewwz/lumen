@@ -1,12 +1,8 @@
-.project-folder-icon.has-cover::before,
-.project-folder-icon.has-cover::after { content: none; }
-
 .project-folder-surface {
   position: absolute;
   inset: 0;
   background: var(--project-mint);
   clip-path: polygon(0 5%, 45% 5%, 49% 21%, 100% 21%, 100% 100%, 0 100%);
-  clip-path: path('M 0 13 Q 0 3 10 3 H 39 Q 49 3 52 15 H 99 Q 108 15 108 24 V 61 Q 108 70 99 70 H 9 Q 0 70 0 61 Z');
 }
 
 /* The front lip shades the tab while the artwork underneath stays continuous. */

@@ -1,0 +1,103 @@
+.node-card[data-node-effect],
+.node-appearance-sample[data-node-effect] { isolation: isolate; }
+
+.node-appearance-sample[data-node-effect] { position: relative; }
+
+.node-background-effect {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  border-radius: inherit;
+  opacity: .84;
+  pointer-events: none;
+}
+
+.board-canvas-live.is-behind-focus .node-background-effect { display: none; }
+
+.node-background-effect[data-effect="rim"]::before {
+  content: '';
+  position: absolute;
+  inset: -14%;
+  background:
+    radial-gradient(ellipse 42% 29% at 40% 12%, var(--rim-mint, #63cfb99c), transparent),
+    radial-gradient(ellipse 34% 39% at 97% 36%, var(--rim-blue, #9badf2b5), transparent),
+    radial-gradient(ellipse 37% 29% at 86% 91%, var(--rim-lavender, #d7a6e9b8), transparent),
+    radial-gradient(ellipse 28% 26% at 20% 88%, var(--rim-teal, #8fe3cf9f), transparent);
+  animation: node-rim-drift 7s ease-in-out infinite alternate;
+}
+
+:root[data-theme="dark"] .node-background-effect[data-effect="rim"] {
+  --rim-mint: #2be1b976;
+  --rim-blue: #556fe49e;
+  --rim-lavender: #a66bdb94;
+  --rim-teal: #38cebc75;
+}
+
+@keyframes node-rim-drift {
+  0% { transform: translate(-4%, 4%) skewX(-5deg); }
+  52% { transform: translate(4%, 0%) skewX(6deg); }
+  100% { transform: translate(1%, -5%) skewX(-1deg); }
+}
+
+.node-background-effect[data-effect="water"] {
+  background:
+    radial-gradient(ellipse 68% 73% at 92% 102%, var(--water-aqua, #5fbecb9e), transparent 85%),
+    radial-gradient(ellipse 52% 51% at 64% 110%, var(--water-blue, #99a9eb9c), transparent);
+}
+
+:root[data-theme="dark"] .node-background-effect[data-effect="water"] {
+  --water-aqua: #1f9fc18c;
+  --water-blue: #5577d08c;
+}
+
+.node-background-effect canvas {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: min(100%, 480px);
+  height: min(100%, 210px);
+}
+
+.node-background-effect[data-effect="sand"] {
+  background:
+    radial-gradient(ellipse 49% 69% at 94% 93%, var(--sand-violet, #b1c8f1ad), transparent),
+    radial-gradient(ellipse 36% 59% at 100% 35%, var(--sand-blue, #adc8e18c), transparent);
+}
+
+:root[data-theme="dark"] .node-background-effect[data-effect="sand"] {
+  --sand-violet: #5d5fbd83;
+  --sand-blue: #3786a173;
+}
+
+.node-background-effect[data-effect="sand"]::before {
+  content: '';
+  position: absolute;
+  inset: -5%;
+  background:
+    radial-gradient(circle at 83% 22%, #fff 0 1px, transparent 3.6px),
+    radial-gradient(circle at 88% 25%, #9af0e9 0 .6px, transparent 2.4px),
+    radial-gradient(circle at 92% 36%, #fff 0 1px, transparent 4px),
+    radial-gradient(circle at 76% 48%, #fff 0 .7px, transparent 2.7px),
+    radial-gradient(circle at 84% 52%, #bcefff 0 1.1px, transparent 4.1px),
+    radial-gradient(circle at 91% 63%, #fff5fa 0 .75px, transparent 2px),
+    radial-gradient(circle at 68% 68%, #fff 0 .65px, transparent 2px),
+    radial-gradient(circle at 79% 75%, #fff 0 1.3px, transparent 4.1px),
+    radial-gradient(circle at 87% 79%, #d3e5ff 0 .7px, transparent 2.5px),
+    radial-gradient(circle at 72% 86%, #ddfffa 0 .65px, transparent 3px),
+    radial-gradient(circle at 93% 87%, #fff 0 1px, transparent 3.8px),
+    radial-gradient(circle at 59% 89%, #e6edff 0 .7px, transparent 2px);
+  animation: node-sand-drift 5.8s ease-in-out infinite alternate;
+}
+
+@keyframes node-sand-drift {
+  0% { opacity: .83; transform: translate(0); }
+  42% { opacity: .34; transform: translate(-6px, -4px); }
+  100% { opacity: .92; transform: translate(4px, 3px); }
+}
+
+html.motion-off .node-background-effect::before { animation-play-state: paused; }
+
+@media (prefers-reduced-motion: reduce) {
+  .node-background-effect[data-effect]::before { animation-play-state: paused; }
+}

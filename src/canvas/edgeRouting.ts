@@ -1,5 +1,7 @@
 import { bentGeometry, edgeGeometry, segmentHitsBox, type Box, type EdgeGeometry, type Pt } from './geometry';
 
+export const EDGE_LABEL_MAX_WIDTH = 360;
+
 export function edgeLabelLines(label: string): string[] {
   const lines: string[] = [];
   for (const paragraph of label.split('\n')) {
@@ -38,7 +40,7 @@ export function routeBoardEdges(boxes: Map<string, Box>, edges: RoutingEdge[], s
     if (!placeCaptions || !edge.label || edge.from === edge.to || edge.route?.kind === 'bent') continue;
     if (a.y >= b.y + b.h || b.y >= a.y + a.h) continue;
     const lines = edgeLabelLines(edge.label);
-    const captionWidth = (Math.min(360, Math.max(...edge.label.split('\n').map(line => Array.from(line).length)) * 14) + 16) * scale;
+    const captionWidth = (Math.min(EDGE_LABEL_MAX_WIDTH, Math.max(...edge.label.split('\n').map(line => Array.from(line).length)) * 14) + 16) * scale;
     const gap = Math.max(b.x - a.x - a.w, a.x - b.x - b.w);
     const obstructed = [...boxes].some(([id, box]) => id !== edge.from && id !== edge.to
       && segmentHitsBox(normal.start, normal.end, box, 8 * scale));
@@ -66,4 +68,26 @@ export function routeBoardEdges(boxes: Map<string, Box>, edges: RoutingEdge[], s
     routes.set(edge.id, { ...normal, labelPoint: { x: mid, y: top - lane.bottom - height / 2 } });
   }
   return routes;
+}
+
+/** Keep caption lanes tied to the board when the viewport changes. */
+export function layoutEdgeLayer<T extends RoutingEdge>(boxes: Map<string, Box>, edges: T[], zoom: number) {
+  const scaledBoxes = new Map<string, Box>();
+  for (const [id, { x, y, w, h }] of boxes) {
+    scaledBoxes.set(id, { x: x * zoom, y: y * zoom, w: w * zoom, h: h * zoom });
+  }
+  const routes = routeBoardEdges(scaledBoxes, edges.map(edge => {
+    const control = edge.route?.control;
+    return control ? { ...edge, route: { ...edge.route, control: { x: control.x * zoom, y: control.y * zoom } } } : edge;
+  }), zoom);
+  return edges.flatMap(edge => {
+    const geo = routes.get(edge.id);
+    if (!geo) return [];
+    const { start, end, mid, labelPoint } = geo;
+    const left = Math.min(start.x, end.x, mid.x, labelPoint.x);
+    const top = Math.min(start.y, end.y, mid.y, labelPoint.y);
+    const right = Math.max(start.x, end.x, mid.x, labelPoint.x);
+    const bottom = Math.max(start.y, end.y, mid.y, labelPoint.y);
+    return [{ edge, geo, bounds: { x: left, y: top, w: right - left, h: bottom - top } }];
+  });
 }

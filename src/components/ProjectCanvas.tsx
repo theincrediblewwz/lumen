@@ -32,7 +32,7 @@ type Props = {
   folderId: string | null;
   folderName?: string;
   tiles: CatalogTile[];
-  foldersWithFavorites: ReadonlySet<string>;
+  favoriteRatios: ReadonlyMap<string, number>;
   relations?: ProjectRelation[];
   tags: CatalogTag[];
   filtering: boolean;
@@ -74,10 +74,14 @@ function RelationName({ relation, point, width, height, onClose, onSave }: {
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { input.current?.select(); }, []);
-  const x = Math.min(Math.max(point.x, 158), Math.max(158, width - 158));
-  const y = Math.min(Math.max(point.y, 23), Math.max(23, height - 55));
+  const editorWidth = Math.min(550, Math.max(1, width - 16));
+  const inputHeight = Math.min(112, Math.max(1, height - 60));
+  const insetX = editorWidth / 2 + 8;
+  const insetY = (inputHeight + 14) / 2 + 8;
+  const x = Math.max(insetX, Math.min(width - insetX, point.x));
+  const y = Math.max(insetY, Math.min(height - insetY - (error ? 34 : 0), point.y));
   async function save() {
     if (pending.current) return;
     pending.current = true;
@@ -93,14 +97,19 @@ function RelationName({ relation, point, width, height, onClose, onSave }: {
       setSaving(false);
     }
   }
-  return <form className="project-relation-editor" style={{ left: x, top: y }} onPointerDown={event => event.stopPropagation()}
+  return <form className="project-relation-editor" style={{ left: x, top: y, width: editorWidth }} onPointerDown={event => event.stopPropagation()}
     onSubmit={event => { event.preventDefault(); void save(); }} onKeyDown={event => {
-      if (event.nativeEvent.isComposing) return;
-      if (event.key === 'Escape' && !pending.current) { event.stopPropagation(); onClose(); }
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      if (event.key === 'Escape' && !pending.current) { event.preventDefault(); event.stopPropagation(); onClose(); }
     }}>
     <div>
-      <input ref={input} autoFocus className="input" aria-label="项目连线名称" placeholder="连线名称，支持公式"
-        value={name} maxLength={240} disabled={saving} onChange={event => setName(event.target.value)} />
+      <textarea ref={input} autoFocus className="input" aria-label="项目连线名称" placeholder="连线名称，支持公式"
+        rows={4} style={{ height: inputHeight }} value={name} maxLength={240} disabled={saving}
+        onChange={event => setName(event.target.value)} onKeyDown={event => {
+          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+            event.preventDefault(); void save();
+          }
+        }} />
       <button type="submit" aria-label="保存连线名称" disabled={saving}><Check size={16} /></button>
       <button type="button" aria-label="取消编辑连线名称" disabled={saving} onClick={onClose}><X size={16} /></button>
     </div>
@@ -108,19 +117,19 @@ function RelationName({ relation, point, width, height, onClose, onSave }: {
   </form>;
 }
 
-const TileContent = memo(function TileContent({ tile, tags, drop, containsFavorites }: {
-  tile: CatalogTile; tags: CatalogTag[]; drop?: string; containsFavorites: boolean;
+const TileContent = memo(function TileContent({ tile, tags, drop, favoriteRatio }: {
+  tile: CatalogTile; tags: CatalogTag[]; drop?: string; favoriteRatio: number;
 }) {
   return <>
     <span className="project-tile-visual" aria-hidden="true" data-drop-project={drop}>
-      <ProjectTileArtwork kind={tile.kind} cover={coverPreset(tile.coverId)} containsFavorites={containsFavorites} />
+      <ProjectTileArtwork kind={tile.kind} cover={coverPreset(tile.coverId)} favoriteRatio={favoriteRatio} />
     </span>
     <span className="project-tile-title">{tile.row.name}</span>
     <TagDots tags={tags.filter(tag => tile.tagIds.includes(tag.id))} />
   </>;
 });
 
-export function ProjectCanvas({ scope, folderId, folderName, tiles, foldersWithFavorites, relations, tags, filtering, disabled, readBoards, previewTiles, onOpen, onPlace, onConnect, onBend, onLabel, onRelationMenu, onFavorite, onMenu, addMenuOpen, onAdd, onWorkspaceAi }: Props) {
+export function ProjectCanvas({ scope, folderId, folderName, tiles, favoriteRatios, relations, tags, filtering, disabled, readBoards, previewTiles, onOpen, onPlace, onConnect, onBend, onLabel, onRelationMenu, onFavorite, onMenu, addMenuOpen, onAdd, onWorkspaceAi }: Props) {
   const element = useRef<HTMLElement>(null);
   const { viewport, view, setView, takeCamera, persistView, expanded, scene, toggle, close } = useExpansion({
     host: element, scope, folderId, tiles, readBoards, previewTiles,
@@ -458,7 +467,8 @@ export function ProjectCanvas({ scope, folderId, folderName, tiles, foldersWithF
           const moving = dragged?.id === tile.row.id && dragged.kind === tile.kind;
           const point = tilePosition(tile);
           const folder = tile.kind === 'project';
-          const containsFavorites = folder && foldersWithFavorites.has(tile.row.id);
+          const favoriteRatio = folder ? favoriteRatios.get(tile.row.id) ?? 0 : 0;
+          const containsFavorites = favoriteRatio > 0;
           const isExpanded = folder && expanded.has(tile.row.id);
           const message = isExpanded ? expanded.get(tile.row.id) : undefined;
           const endpoint = relationEndpoint(tile);
@@ -468,6 +478,8 @@ export function ProjectCanvas({ scope, folderId, folderName, tiles, foldersWithF
               className={`project-tile is-${tile.kind}${isExpanded ? ' is-expanded' : ''}${moving ? ' is-moving' : ''}${dragged?.target === tile.row.id && folder ? ' is-drop-project' : ''}${connection?.target === endpoint ? ' is-connection-target' : ''}${tile.favorite ? ' is-favorite' : ''}`}
               style={{ transform: `translate3d(${point.x}px,${point.y}px,0)`, width: TILE_WIDTH, minHeight: TILE_HEIGHT }}
               data-relation-endpoint={endpoint}
+              data-aurora-x={containsFavorites ? point.x + TILE_WIDTH / 2 : undefined}
+              data-aurora-y={containsFavorites ? point.y : undefined}
               onContextMenu={event => { if (!disabled) onMenu(event, tile); }}
             >
               <button
@@ -481,7 +493,7 @@ export function ProjectCanvas({ scope, folderId, folderName, tiles, foldersWithF
                 onDoubleClick={() => { if (folder && !suppressClick.current) onOpen(tile); }}
                 onKeyDown={event => tileKeyDown(event, tile)}
               >
-                <TileContent tile={tile} tags={tags} drop={folder ? tile.row.id : undefined} containsFavorites={containsFavorites} />
+                <TileContent tile={tile} tags={tags} drop={folder ? tile.row.id : undefined} favoriteRatio={favoriteRatio} />
               </button>
               <button
                 type="button" disabled={disabled} className="project-connect-port" data-connect-card={endpoint}
@@ -500,11 +512,14 @@ export function ProjectCanvas({ scope, folderId, folderName, tiles, foldersWithF
         {branches.map(({ owner, tile, point, opacity, retiring }) => {
           const shown = expanded.has(owner) && !retiring && opacity >= 0.72;
           const folder = tile.kind === 'project';
-          const containsFavorites = folder && foldersWithFavorites.has(tile.row.id);
+          const favoriteRatio = folder ? favoriteRatios.get(tile.row.id) ?? 0 : 0;
+          const containsFavorites = favoriteRatio > 0;
           const isExpanded = shown && folder && expanded.has(tile.row.id);
           const message = isExpanded ? expanded.get(tile.row.id) : undefined;
           return <div key={`${owner}:${tileKey(tile)}`} className={`project-tile is-${tile.kind} is-preview-tile${isExpanded ? ' is-expanded' : ''}`}
             style={{ transform: `translate3d(${point.x}px,${point.y}px,0)`, width: TILE_WIDTH, minHeight: TILE_HEIGHT, opacity }}
+            data-aurora-x={containsFavorites ? point.x + TILE_WIDTH / 2 : undefined}
+            data-aurora-y={containsFavorites ? point.y : undefined}
             data-preview-owner={owner} data-preview-endpoint={relationEndpoint(tile)} aria-hidden={!shown}>
             <button type="button" className="project-tile-open project-preview-open" data-id={tile.row.id} disabled={disabled || !shown}
               aria-label={tile.row.name} aria-expanded={folder ? isExpanded : undefined} aria-busy={message === '正在读取…' ? true : undefined}
@@ -515,7 +530,7 @@ export function ProjectCanvas({ scope, folderId, folderName, tiles, foldersWithF
               onDoubleClick={() => { if (folder) onOpen(tile); }}
               onKeyDown={event => tileKeyDown(event, tile, owner)}
               onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}>
-              <TileContent tile={tile} tags={tags} containsFavorites={containsFavorites} />
+              <TileContent tile={tile} tags={tags} favoriteRatio={favoriteRatio} />
             </button>
             {tile.favorite && <span className="project-tile-star is-preview-star" role="img" aria-label="已收藏">
               <Star size={15} fill="currentColor" aria-hidden="true" />

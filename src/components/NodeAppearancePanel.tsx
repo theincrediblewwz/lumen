@@ -1,0 +1,105 @@
+import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { BoardNode } from '../api';
+import { nodeAppearanceStyle, NODE_BACKGROUND_EFFECTS, NODE_FONT_SIZE, readNodeAppearance, type NodeAppearance } from '../canvas/nodeAppearance';
+import { FONT_FAMILIES, type BoardAppearance } from '../canvas/presentation';
+import { MarkdownView } from './MarkdownView';
+import { NodeBackground } from './NodeBackground';
+
+const FONT_NAMES: Record<BoardAppearance['fontFamily'], string> = {
+  system: '系统字体', sans: '黑体', serif: '宋体', mono: '等宽字体',
+};
+const FONT_CHOICES = Object.entries(FONT_NAMES);
+
+export function NodeAppearancePanel({ node, board, onSave, onClose }: {
+  node: BoardNode; board: BoardAppearance;
+  onSave: (id: string, value: NodeAppearance | undefined) => boolean;
+  onClose: () => void;
+}) {
+  const title = useId();
+  const form = useRef<HTMLFormElement>(null);
+  const font = useRef<HTMLSelectElement>(null);
+  const [draft, setDraft] = useState(() => readNodeAppearance(node.appearance) ?? {});
+  const [size, setSize] = useState(() => draft.fontSize?.toString() ?? '');
+  const [error, setError] = useState(false);
+  const appearance = readNodeAppearance({ ...draft, fontSize: size === '' ? undefined : Number(size) });
+
+  useLayoutEffect(() => {
+    const previous = document.activeElement;
+    font.current?.focus({ preventScroll: true });
+    const keys = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        onClose();
+      } else if (event.key === 'Tab') {
+        const controls = form.current?.querySelectorAll<HTMLElement>('input, select, button:not(:disabled)');
+        const first = controls?.[0], last = controls?.[controls.length - 1];
+        if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+          event.preventDefault();
+          (event.shiftKey ? last : first)?.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', keys, true);
+    return () => {
+      window.removeEventListener('keydown', keys, true);
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, [onClose]);
+
+  return createPortal(<div className="settings-overlay" onMouseDown={onClose} onPointerDown={event => event.stopPropagation()}>
+    <form ref={form} className="settings-card node-appearance" role="dialog" aria-modal="true" aria-labelledby={title}
+      onMouseDown={event => event.stopPropagation()} onSubmit={event => {
+        event.preventDefault();
+        if (onSave(node.id, appearance)) onClose();
+        else setError(true);
+      }}>
+      <h2 id={title}>节点外观</h2>
+      <div className="node-appearance-fields">
+        <label>字体
+          <select ref={font} className="input" aria-label="节点字体" value={draft.fontFamily ?? ''}
+            onChange={event => setDraft(previous => ({ ...previous, fontFamily: event.target.value as NodeAppearance['fontFamily'] || undefined }))}>
+            <option value="">跟随白板（{FONT_NAMES[board.fontFamily]}）</option>
+            {FONT_CHOICES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        <label>字号（px）
+          <input className="input" type="number" aria-label="节点字号" min={NODE_FONT_SIZE.min} max={NODE_FONT_SIZE.max}
+            placeholder={'跟随白板（' + board.fontSize + '）'} value={size} onChange={event => setSize(event.target.value)} />
+        </label>
+      </div>
+      <div className="node-appearance-fields">
+        <div className="node-appearance-colors">
+          <label>背景颜色
+            <input type="color" aria-label="节点背景颜色" value={draft.backgroundColor ?? (document.documentElement.dataset.theme === 'dark' ? '#1f2126' : '#fdfbf6')}
+              onChange={event => setDraft(previous => ({ ...previous, backgroundColor: event.target.value }))} />
+          </label>
+          {draft.backgroundColor
+            ? <button className="btn" type="button" onClick={() => setDraft(previous => ({ ...previous, backgroundColor: undefined }))}>跟随主题</button>
+            : <span>跟随主题</span>}
+        </div>
+        <label>背景特效
+          <select className="input" aria-label="节点背景特效" value={draft.backgroundEffect ?? ''}
+            onChange={event => setDraft(previous => ({ ...previous, backgroundEffect: event.target.value as NodeAppearance['backgroundEffect'] || undefined }))}>
+            <option value="">无特效</option>
+            {Object.entries(NODE_BACKGROUND_EFFECTS).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="node-appearance-sample" data-node-background={appearance?.backgroundColor} data-node-effect={appearance?.backgroundEffect}
+        style={{ ...nodeAppearanceStyle(appearance), fontFamily: FONT_FAMILIES[appearance?.fontFamily ?? board.fontFamily],
+          fontSize: appearance?.fontSize ?? board.fontSize }}>
+        {appearance?.backgroundEffect && <NodeBackground effect={appearance.backgroundEffect} />}
+        <MarkdownView inline value={node.title.trim() || '节点文字预览'} />
+      </div>
+      {error && <p className="error-text" role="alert">当前无法保存节点外观，请稍后重试。</p>}
+      <footer className="action-confirm-buttons">
+        {appearance && <button type="button" className="btn node-appearance-reset" onClick={() => { setDraft({}); setSize(''); }}>恢复默认</button>}
+        <button type="button" className="btn" onClick={onClose}>取消</button>
+        <button type="submit" className="btn btn-primary">保存</button>
+      </footer>
+    </form>
+  </div>, document.body);
+}

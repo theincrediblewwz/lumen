@@ -1,11 +1,13 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BoardNode } from '../api';
 import { MarkdownView } from './MarkdownView';
+import { NodeBackground } from './NodeBackground';
 import { NodePreview, type PreviewMemory, type PreviewPresentation } from './NodePreview';
 import type { StagedDocumentPreview } from './NodeAttachment';
 import { contentDocs, imageDoc, nodeHeading } from '../canvas/composition';
 import { flowHighlight, materialImageSize } from '../canvas/preview';
 import { imageDisplay, type ImagePixels } from '../canvas/imageSizing';
+import { nodeAppearanceStyle, readNodeAppearance } from '../canvas/nodeAppearance';
 
 export type PreviewImage = { path: string; pixels?: ImagePixels };
 
@@ -159,6 +161,8 @@ export const NodeCard = memo(function NodeCard({
       ? old : { ...value, baseWidth: nodeDimensions.current.w, baseHeight: nodeDimensions.current.h });
   }, [onImageSize]);
   const heading = nodeHeading(node), docs = useMemo(() => contentDocs(node), [node.docs]), primary = docs[0];
+  const appearance = useMemo(() => readNodeAppearance(node.appearance), [node.appearance]);
+  const backgroundEffect = measuring ? undefined : appearance?.backgroundEffect;
   const previewPending = !previewCollapsed && pendingPreviewHeight !== undefined;
   const hasQuestion = !!node.summary?.trim();
   const activeDoc = previewCollapsed ? undefined : docs.find(doc => doc.path === presentation?.resourceKey) ?? primary;
@@ -198,13 +202,15 @@ export const NodeCard = memo(function NodeCard({
     const ro = new ResizeObserver(report);
     ro.observe(el);if(contentRef.current)ro.observe(contentRef.current);
     return () => ro.disconnect();
-  }, [node.id, node.title, node.summary, node.docs, editing, onMeasure, pureImage, previewCollapsed, previewPending]);
+  }, [node.id, node.title, node.summary, node.docs, appearance, editing, onMeasure, pureImage, previewCollapsed, previewPending]);
 
   return (
     <div
       ref={cardRef}
       data-node-id={node.id}
       data-preview-pending={previewPending || undefined}
+      data-node-background={appearance?.backgroundColor || undefined}
+      data-node-effect={backgroundEffect}
       className={`node-card${pureImage?' is-sticker':contentOnly?' is-content-only':' glass-surface'}${node.flow?' has-flow':''}${measuring?' is-measuring':''}${selected ? ' is-selected' : ''}${flash ? ' is-flash' : ''}${editing ? ' is-editing' : ''}${connectTarget ? ' is-connect-target' : ''}${dropTarget ? ' is-drop-target' : ''}`}
       style={{
         left: node.x,
@@ -218,6 +224,7 @@ export const NodeCard = memo(function NodeCard({
         ['--node-accent' as string]: node.color || 'var(--accent)',
         ['--flow-glow' as string]: flowHighlight(node.color),
         borderLeftColor: node.color || undefined,
+        ...nodeAppearanceStyle(appearance),
       }}
       onPointerDown={(e) => onPointerDown(e, node.id)}
       onPointerEnter={(e) => onHoverChange(node.id, true, e.clientX, e.clientY)}
@@ -235,6 +242,7 @@ export const NodeCard = memo(function NodeCard({
       role="button"
       tabIndex={0}
     >
+      {backgroundEffect && <NodeBackground effect={backgroundEffect} />}
       <div ref={contentRef} className="node-card-content">
       {editing ? (
         <div

@@ -186,3 +186,23 @@ it('round-trips a heat label and propagates its removal without reviving it from
   expect(removed.changes.filter(change => change.entity.kind === 'nodes')[0].entity.data?._lumen_heat_label).toBeNull();
   expect(read(projectDesktop(removed.entities, removed.blobs)[path]).nodes[0].heatLabel).toBeUndefined();
 });
+
+it('round-trips per-node appearance and syncs a return to inherited settings', async () => {
+  const snapshot = fixture(), path = 'p1/b1/board.json';
+  const read = (bytes: number[]) => JSON.parse(new TextDecoder().decode(new Uint8Array(bytes)));
+  const board = read(snapshot.files[path]);
+  const appearance = { fontFamily: 'serif', fontSize: 27, backgroundColor: '#233c59', backgroundEffect: 'sand' };
+  board.nodes[0].appearance = appearance;
+  snapshot.files[path] = fileBytes(board);
+  const first = await captureDesktop(snapshot);
+  const ledger: DesktopLedger = { version: 1, state: createSyncState('library', 'desktop'), ...first };
+  const files = projectDesktop(first.entities, first.blobs);
+  const restored = read(files[path]);
+  expect(restored.nodes[0].appearance).toEqual(appearance);
+  expect((await captureDesktop({ revision: '2', files, ledger })).changes).toEqual([]);
+  delete restored.nodes[0].appearance;
+  files[path] = fileBytes(restored);
+  const reset = await captureDesktop({ revision: '3', files, ledger });
+  expect(reset.changes.find(change => change.entity.kind === 'nodes')?.entity.data?._lumen_node_appearance).toBeNull();
+  expect(read(projectDesktop(reset.entities, reset.blobs)[path]).nodes[0].appearance).toBeUndefined();
+});

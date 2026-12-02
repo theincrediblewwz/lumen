@@ -42,6 +42,7 @@ export type BoardNode = {
   flowOwnerId?: string;
   flow?: { nodeIds: string[] };
   heatLabel?: import('./canvas/presentation').HeatLabel;
+  appearance?: import('./canvas/nodeAppearance').NodeAppearance;
   color?: string | null;
   docs: DocRef[];
   created_at: string;

@@ -93,6 +93,12 @@ fn exporter_shaped_bundle_keeps_originals_and_current_markdown_export() {
 fn whole_board_roundtrip_and_tampering_leave_old_board_intact() {
     let (root, p, b) = setup();
     attach(&root, &p, &b, &bundle(&root));
+    let appearance = json!({
+        "fontFamily": "serif", "fontSize": 28, "backgroundColor": "#273b55", "backgroundEffect": "water"
+    });
+    let mut board = storage::load_board(&root, &p, &b).unwrap();
+    board.nodes[0].extra.insert("appearance".into(), appearance.clone());
+    storage::save_board(&root, &board).unwrap();
     let before = fs::read(storage::board_file(&root, &p, &b)).unwrap();
     let bytes = portable_documents::export_at(&root, &p, &b).unwrap();
     let first = portable_documents::import_at(&root, &p, &bytes).unwrap();
@@ -100,6 +106,7 @@ fn whole_board_roundtrip_and_tampering_leave_old_board_intact() {
     assert_ne!(first.id, second.id);
     assert_ne!(first.nodes[0].id, "n1");
     assert_eq!(first.nodes[0].title, "n1");
+    assert_eq!(first.nodes[0].extra.get("appearance"), Some(&appearance));
     assert_eq!(
         fs::read(storage::board_file(&root, &p, &b)).unwrap(),
         before

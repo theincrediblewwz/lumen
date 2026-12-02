@@ -14,11 +14,12 @@ type Reorder = DragStart & {
 };
 type Drag = (DragStart & { kind: 'pan'; id?: string }) | Reorder;
 
-export function FlowPanel({owner,nodes,projectId,boardId,selected,panelId,ownerBox,zoomSensitivity,quickMove,onClose,onSelect,onAdd,onReorder,onRemove,docVersions,filtering,onEditTags}: {
+export function FlowPanel({owner,nodes,projectId,boardId,selected,panelId,ownerBox,zoomSensitivity,quickMove,onClose,onSelect,onAdd,onReorder,onRemove,docVersions,filtering,onEditTags,onEditAppearance}: {
   owner:BoardNode;nodes:BoardNode[];projectId:string;boardId:string;selected:string|null;panelId:string|null;ownerBox:Box;zoomSensitivity:number;quickMove:boolean;
   onClose:()=>void;onSelect:(id:string)=>void;onAdd:(after?:string)=>void;onReorder:(ids:string[])=>void;onRemove:(id:string)=>void;docVersions:Record<string,number>;
   filtering: boolean;
   onEditTags: (node: BoardNode) => void;
+  onEditAppearance: (id: string) => void;
 }) {
   const [edit,setEdit]=useState(false),[collapsed,setCollapsed]=useState(false),[width,setWidth]=useState<number>(),[canvasWidth,setCanvasWidth]=useState(window.innerWidth),[menu,setMenu]=useState<ContextMenuState|null>(null),[,refresh]=useState(0);
   const panel=useRef<HTMLElement>(null),list=useRef<HTMLDivElement>(null),scroller=useRef<HTMLDivElement>(null),drag=useRef<Drag>(),frame=useRef(0);
@@ -243,6 +244,7 @@ export function FlowPanel({owner,nodes,projectId,boardId,selected,panelId,ownerB
               e.stopPropagation();
               setMenu({x:e.clientX,y:e.clientY,items:[
                 {type:'item',label:'编辑标签…',onClick:()=>onEditTags(node)},
+                {type:'item',label:'节点外观…',onClick:()=>onEditAppearance(node.id)},
                 ...(edit ? [
                   {type:'item' as const,label:'在此步骤下方插入',onClick:()=>onAdd(node.id)},
                   {type:'item' as const,label:'移除此步骤',danger:true,onClick:()=>onRemove(node.id)},

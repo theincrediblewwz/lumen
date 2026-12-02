@@ -40,29 +40,40 @@ export function parentProject(layout: ProjectLayout, id: string) {
   return own(layout.projects, id)?.parentId ?? null;
 }
 
-/** Mark each ancestor once. A project's own pin belongs on its corner badge. */
-export function projectsContainingFavorites(
+/** Count the contents of each folder, including nested folders and their boards. */
+export function projectFavoriteRatios(
   projects: readonly ProjectMeta[], layout: ProjectLayout, boardIds: BoardIdsByProject,
   favorites: { projects: string[]; boards: string[] },
-): ReadonlySet<string> {
-  const available = new Set(projects.map(row => row.id));
-  const contained = new Set<string>();
-  function markAncestors(id: string | null) {
-    while (id && available.has(id) && !contained.has(id)) {
-      contained.add(id);
-      id = parentProject(layout, id);
-    }
+): ReadonlyMap<string, number> {
+  const starredProjects = new Set(favorites.projects);
+  const starredBoards = new Set(favorites.boards);
+  const counts = new Map(projects.map(({ id }) => {
+    const boards = own(boardIds, id) ?? [];
+    const starred = boards.reduce((sum, board) => sum + Number(starredBoards.has(board)), 0);
+    return [id, { total: boards.length, starred, children: 0, parentId: parentProject(layout, id) }];
+  }));
+  for (const { parentId } of counts.values()) {
+    const parent = parentId ? counts.get(parentId) : undefined;
+    if (parent) parent.children++;
   }
-  for (const id of favorites.projects) {
-    if (available.has(id)) markAncestors(parentProject(layout, id));
+
+  const ready: string[] = [];
+  for (const [id, count] of counts) {
+    if (!count.children) ready.push(id);
   }
-  if (favorites.boards.length) {
-    const boards = new Set(favorites.boards);
-    for (const id of available) {
-      if (own(boardIds, id)?.some(board => boards.has(board))) markAncestors(id);
-    }
+  // Roll each subtree into its parent once. A folder's own star counts only in its ancestors.
+  const ratios = new Map<string, number>();
+  for (let index = 0; index < ready.length; index++) {
+    const id = ready[index];
+    const { parentId, total, starred } = counts.get(id)!;
+    if (starred) ratios.set(id, starred / total);
+    const parent = parentId ? counts.get(parentId) : undefined;
+    if (!parent || !parentId) continue;
+    parent.total += total + 1;
+    parent.starred += starred + Number(starredProjects.has(id));
+    if (--parent.children === 0) ready.push(parentId);
   }
-  return contained;
+  return ratios;
 }
 
 export function projectPath(projects: ProjectMeta[], layout: ProjectLayout, projectId: string | null) {
