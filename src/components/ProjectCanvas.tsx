@@ -47,6 +47,7 @@ type Props = {
   onRelationMenu: (event: MouseEvent, relation: ProjectRelation) => void;
   onFavorite: (tile: CatalogTile) => void;
   onMenu: (event: MouseEvent, tile?: CatalogTile) => void;
+  onPreviewProjectMenu: (event: MouseEvent, projectId: string) => void;
   addMenuOpen: boolean;
   onAdd: (event: MouseEvent) => void;
   onWorkspaceAi: () => void;
@@ -129,7 +130,7 @@ const TileContent = memo(function TileContent({ tile, tags, drop, favoriteRatio 
   </>;
 });
 
-export function ProjectCanvas({ scope, folderId, folderName, tiles, favoriteRatios, relations, tags, filtering, disabled, readBoards, previewTiles, onOpen, onPlace, onConnect, onBend, onLabel, onRelationMenu, onFavorite, onMenu, addMenuOpen, onAdd, onWorkspaceAi }: Props) {
+export function ProjectCanvas({ scope, folderId, folderName, tiles, favoriteRatios, relations, tags, filtering, disabled, readBoards, previewTiles, onOpen, onPlace, onConnect, onBend, onLabel, onRelationMenu, onFavorite, onMenu, onPreviewProjectMenu, addMenuOpen, onAdd, onWorkspaceAi }: Props) {
   const element = useRef<HTMLElement>(null);
   const { viewport, view, setView, takeCamera, persistView, expanded, scene, toggle, close } = useExpansion({
     host: element, scope, folderId, tiles, readBoards, previewTiles,
@@ -529,7 +530,10 @@ export function ProjectCanvas({ scope, folderId, folderName, tiles, favoriteRati
               onClick={event => clickTile(event, tile, owner)}
               onDoubleClick={() => { if (folder) onOpen(tile); }}
               onKeyDown={event => tileKeyDown(event, tile, owner)}
-              onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}>
+              onContextMenu={event => {
+                if (shown && !disabled && folder) onPreviewProjectMenu(event, tile.row.id);
+                else { event.preventDefault(); event.stopPropagation(); }
+              }}>
               <TileContent tile={tile} tags={tags} favoriteRatio={favoriteRatio} />
             </button>
             {tile.favorite && <span className="project-tile-star is-preview-star" role="img" aria-label="已收藏">

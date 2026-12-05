@@ -1,8 +1,8 @@
 {
-  "source_commit": "8f4f525b16d21c2c516e11a7e7931f9f0bfccc9c",
-  "export_date": "2026-12-02",
+  "source_commit": "d227998acaf61590a1fcbd73746f17cbff0ec402",
+  "export_date": "2026-12-06",
   "versions": {
-    "desktop": "0.4.29",
+    "desktop": "0.4.30",
     "android": "2.1.0-preview.8",
     "android_version_code": 23
   },

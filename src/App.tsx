@@ -6,6 +6,8 @@ import { TitleBar } from './components/TitleBar';
 import { ProjectCanvas } from './components/ProjectCanvas';
 import { ProjectCoverPicker } from './components/ProjectCoverPicker';
 import { ProjectPath } from './components/ProjectPath';
+import { CanvasTabs } from './components/CanvasTabs';
+import { canvasTabKey, loadLockedTabs, rememberCanvasTab, saveLockedTabs, type CanvasTab } from './canvasTabs';
 import { useCanvasNavigation } from './components/useCanvasNavigation';
 import { TagEditor, TagFilter } from './components/CatalogTags';
 import { ConfirmAction } from './components/ConfirmAction';
@@ -81,7 +83,17 @@ export default function App() {
   const platform = appInfo?.platform ?? '';
   const titlebarHeight = appInfo?.mac_titlebar_height;
   const surfaceStyle = titlebarHeight ? { '--titlebar-height': `${titlebarHeight}px` } as CSSProperties : undefined;
-  const [root, setRoot] = useState<string | null>(null);
+  const [{ root, tabs }, setLibrary] = useState<{ root: string | null; tabs: CanvasTab[] }>({ root: null, tabs: [] });
+  const setRoot = useCallback((root: string | null) => {
+    setLibrary(previous => previous.root === root ? previous : { root, tabs: root ? loadLockedTabs(root) : [] });
+  }, []);
+  const setTabs = useCallback((update: (tabs: CanvasTab[]) => CanvasTab[]) => {
+    setLibrary(previous => {
+      const tabs = update(previous.tabs);
+      return tabs.length === previous.tabs.length && tabs.every((tab, index) => tab === previous.tabs[index])
+        ? previous : { ...previous, tabs };
+    });
+  }, []);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [layout, setLayout] = useState(EMPTY_PROJECT_LAYOUT);
   const [covers, setCovers] = useState(EMPTY_COVERS);
@@ -132,7 +144,14 @@ export default function App() {
     [projects, layout, boardIdsByProject, favorites]);
   const rememberBoardIds = useCallback((projectId: string, rows: BoardMeta[]) => {
     setBoardIdsByProject(previous => ({ ...previous, [projectId]: rows.map(row => row.id) }));
-  }, []);
+    const names = new Map(rows.map(row => [row.id, row.name]));
+    setTabs(tabs => tabs.flatMap(tab => {
+      if (tab.projectId !== projectId || !tab.boardId) return [tab];
+      const name = names.get(tab.boardId);
+      if (name === undefined) return [];
+      return [tab.name === name ? tab : { ...tab, name }];
+    }));
+  }, [setTabs]);
   const toggleFavorite = (kind: 'projects' | 'boards', id: string) => {
     if (!root) return;
     const owner = kind === 'boards' ? activeProject?.id ?? null : null;
@@ -157,7 +176,10 @@ export default function App() {
   const setActiveBoard = useCallback((board: BoardFile | null) => {
     activeBoardRef.current = board;
     setActiveBoardState(board);
-  }, []);
+    if (board) setTabs(tabs => rememberCanvasTab(tabs, { projectId: board.projectId, boardId: board.id, name: board.name }));
+  }, [setTabs]);
+  const currentTab = activeProject ? canvasTabKey({ projectId: activeProject.id, boardId: activeBoard?.id }) : undefined;
+  const visibleTab = !knowledgeOpen && tabs.some(tab => canvasTabKey(tab) === currentTab) ? currentTab : undefined;
   const [boardGeneration,setBoardGeneration] = useState(0);
   const [syncLocked,setSyncLocked] = useState(false);
   const syncLockRef = useRef(false);
@@ -165,6 +187,11 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!root || phase !== 'ready') return;
+    try { saveLockedTabs(root, tabs); }
+    catch (error) { setError(`未能保存锁定标签页：${String(error)}`); }
+  }, [phase, root, tabs]);
   const [archiveStatus, setArchiveStatus] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<{ text: string; fading: boolean } | null>(null);
   useEffect(() => {
@@ -174,7 +201,7 @@ export default function App() {
     }, exportNotice.fading ? 240 : 3000);
     return () => window.clearTimeout(timer);
   }, [exportNotice]);
-  const reportExport = (text: string) => setExportNotice({ text, fading: false });
+  const reportNotice = (text: string) => setExportNotice({ text, fading: false });
   const onKnowledgeEditingChange = useCallback((editing: boolean) => {
     knowledgeEditing.current = editing;
     if (!editing) setError(previous => previous === '当前写作尚未保存，请保存或取消写作后再关闭窗口。' ? null : previous);
@@ -231,7 +258,17 @@ export default function App() {
     setCovers(current.covers);
     setCanvasScope(current.scope);
     if (current.boardIdsByProject) setBoardIdsByProject(current.boardIdsByProject);
-  }, []);
+    const names = new Map(current.rows.map(row => [row.id, row.name]));
+    setTabs(tabs => tabs.flatMap(tab => {
+      const name = names.get(tab.projectId);
+      if (name === undefined) return [];
+      if (tab.boardId) {
+        const ids = current.boardIdsByProject?.[tab.projectId];
+        return ids && !ids.includes(tab.boardId) ? [] : [tab];
+      }
+      return [tab.name === name ? tab : { ...tab, name }];
+    }));
+  }, [setTabs]);
 
   const refreshProjects = useCallback(async () => acceptCatalog(await readCatalog()), [acceptCatalog, readCatalog]);
 
@@ -366,7 +403,7 @@ export default function App() {
       }));
     });
     return()=>{disposed=true;unregisterRefresh();stops.forEach(stop=>stop());window.removeEventListener('lumen:sync-edit-lock',onLock);window.removeEventListener('lumen:library-changed',onChanged);};
-  },[flushBoards, readCatalog, acceptCatalog]);
+  },[flushBoards, readCatalog, acceptCatalog, setActiveBoard]);
 
   /* 启动：读平台信息 + 配置 */
   useEffect(() => {
@@ -386,7 +423,7 @@ export default function App() {
         setError(String(e));
         setPhase('setup');
       });
-  }, [refreshProjects]);
+  }, [refreshProjects, setRoot]);
 
   /* 屏蔽 WebView 自带的原生右键菜单（刷新/打印/另存为…）。
      应用内的右键交互由各元素的 onContextMenu 显式弹出，不受影响。 */
@@ -473,7 +510,7 @@ export default function App() {
 
   // ── AI 引用跳转（M5-6）：切到目标白板并高亮节点 ──
   const jumpTo = useCallback(
-    (projectId: string, boardId: string, nodeId: string | null) =>
+    (projectId: string, boardId: string, nodeId: string | null, onEntered?: () => void) =>
       leaveKnowledge(() => navigateCanvas(async () => {
         routeGeneration.current++;
         await flushBoards();
@@ -489,12 +526,13 @@ export default function App() {
           setActiveBoard(nextBoard);
           if (nodeId) setTagFilters(old => ({ ...old, [JSON.stringify([catalog.scope, 'board', boardId])]: [] }));
           setFocusNode(nodeId ? { id: nodeId, nonce: Date.now() } : null);
+          onEntered?.();
         };
-        if (nodeId || knowledgeOpen || activeBoardRef.current?.id === boardId) commit();
+        if (nodeId || knowledgeOpen || (activeBoardRef.current?.id === boardId && activeBoardRef.current.projectId === projectId)) commit();
         else await switchCanvas(commit);
         void api.snapshotCreate(projectId, boardId, false).catch(() => {});
       })),
-    [leaveKnowledge, flushBoards, readCatalog, acceptCatalog, rememberBoardIds, knowledgeOpen, switchCanvas],
+    [leaveKnowledge, flushBoards, readCatalog, acceptCatalog, rememberBoardIds, knowledgeOpen, setActiveBoard, switchCanvas],
   );
 
   useEffect(() => {
@@ -658,11 +696,13 @@ export default function App() {
         const renamed = await api.projectRename(cur.id, name);
         finish(); setProjects(rows => rows.map(row => row.id === cur.id ? renamed : row));
         setActiveProject(row => row?.id === cur.id ? renamed : row);
+        setTabs(tabs => tabs.map(tab => !tab.boardId && tab.projectId === cur.id ? { ...tab, name: renamed.name } : tab));
       } else if (cur.kind === 'rename-board') {
         if (!activeProject) throw new Error('请先选择项目');
         await withBoardEditLock(async () => {
           const renamed = await api.boardRename(activeProject.id, cur.id, name);
           finish(); setBoards(rows => rows.map(row => row.id === cur.id ? renamed : row));
+          setTabs(tabs => tabs.map(tab => tab.projectId === activeProject.id && tab.boardId === cur.id ? { ...tab, name: renamed.name } : tab));
           if (activeBoardRef.current?.id === cur.id) {
             setActiveBoard(renamed);
           }
@@ -673,7 +713,7 @@ export default function App() {
     if (editingRef.current === cur) editRef.current?.focus();
   };
 
-  const navigateProject = (id: string | null) =>
+  const navigateProject = (id: string | null, { inTab, onEntered }: { inTab?: boolean; onEntered?: () => void } = {}) =>
     leaveKnowledge(() => navigateCanvas(async () => {
       routeGeneration.current++;
       await flushBoards();
@@ -687,12 +727,35 @@ export default function App() {
         setBoards(nextBoards);
         setActiveBoard(null);
         setFocusNode(null);
+        if (folder && inTab) setTabs(tabs => rememberCanvasTab(tabs, { projectId: folder.id, name: folder.name }));
+        onEntered?.();
       };
       const fromBoard = !!activeBoardRef.current;
       const sameFolder = (activeProjectRef.current?.id ?? null) === id;
       if (knowledgeOpen || (sameFolder && !fromBoard)) commit();
       else await switchCanvas(commit);
     }));
+
+  const openTab = (tab: CanvasTab, onEntered?: () => void) => {
+    if (!knowledgeOpen && !navigation.current && currentTab === canvasTabKey(tab)) return;
+    if (tab.boardId) jumpTo(tab.projectId, tab.boardId, null, onEntered);
+    else navigateProject(tab.projectId, { inTab: true, onEntered });
+  };
+
+  const closeTab = (tab: CanvasTab) => {
+    if (tab.locked) return;
+    const key = canvasTabKey(tab);
+    const remove = () => setTabs(tabs => tabs.filter(item => item.locked || canvasTabKey(item) !== key));
+    if (key !== currentTab) {
+      remove();
+      return;
+    }
+    // Close the current tab once its board has been saved and the replacement view is ready.
+    const index = tabs.findIndex(item => canvasTabKey(item) === key);
+    const neighbor = tabs[index + 1] ?? tabs[index - 1];
+    if (neighbor) openTab(neighbor, remove);
+    else navigateProject(null, { onEntered: remove });
+  };
 
   const moveProject = (id: string, parentId: string | null) => withBusy(async () => {
     if (!canvasScope) throw new Error('请先恢复项目画布，再移动项目。');
@@ -773,23 +836,55 @@ export default function App() {
 
   /* ── 右键菜单与按钮菜单 ── */
   const openAt = (
-    e: React.MouseEvent,
+    e: React.MouseEvent | React.KeyboardEvent,
     items: ContextMenuState['items'],
     { atPointer, source }: { atPointer?: boolean; source?: AppMenuState['source'] } = {},
   ) => {
     e.preventDefault();
     e.stopPropagation();
     const bounds = e.currentTarget.getBoundingClientRect();
-    const trigger = e.type === 'click' && !atPointer ? e.currentTarget : undefined;
-    const atControl = trigger || (!e.clientX && !e.clientY);
+    const mouse = 'clientX' in e ? e : undefined;
+    const trigger = (e.type === 'click' && !atPointer) || !mouse ? e.currentTarget : undefined;
+    const atControl = trigger || !mouse || (!mouse.clientX && !mouse.clientY);
     const next: AppMenuState = {
-      x: atControl ? bounds.left : e.clientX,
-      y: atControl ? bounds.bottom + 4 : e.clientY,
+      x: atControl ? bounds.left : mouse.clientX,
+      y: atControl ? bounds.bottom + 4 : mouse.clientY,
       items,
       trigger,
       source,
     };
     setMenu(current => trigger && current?.trigger === trigger ? null : next);
+  };
+
+  const tabMenu = (event: React.MouseEvent | React.KeyboardEvent, tab: CanvasTab) => openAt(event, [
+    { type: 'item', label: tab.locked ? '解锁标签页' : '锁定标签页', onClick: () => {
+      const key = canvasTabKey(tab);
+      setTabs(tabs => tabs.map(item => canvasTabKey(item) === key ? { ...item, locked: !item.locked } : item));
+    } },
+    ...(!tab.locked ? [{ type: 'item' as const, label: '关闭标签页', onClick: () => closeTab(tab) }] : []),
+  ]);
+
+  const copyProjectPath = async (path: string) => {
+    try {
+      try { await navigator.clipboard.writeText(path); }
+      catch {
+        const focus = document.activeElement;
+        const input = document.createElement('textarea');
+        input.value = path;
+        input.readOnly = true;
+        input.style.cssText = 'position:fixed;inset:0;opacity:0;pointer-events:none';
+        document.body.append(input);
+        try {
+          input.focus({ preventScroll: true });
+          input.select();
+          if (!document.execCommand('copy')) throw new Error('剪贴板不可用');
+        } finally {
+          input.remove();
+          if (focus instanceof HTMLElement) focus.focus({ preventScroll: true });
+        }
+      }
+      reportNotice('已复制完整路径');
+    } catch (error) { setError(`未能复制路径：${String(error)}`); }
   };
 
   /* ── 导出（M6-7）：写入白板 exports/ 目录，完成后提示路径 ── */
@@ -827,7 +922,7 @@ export default function App() {
             saved = await api.exportBinary(activeProject.id, b.id, `${base}.png`, b64);
           }
         }
-        if (saved) reportExport(`已导出到：${saved}`);
+        if (saved) reportNotice(`已导出到：${saved}`);
       } catch (err) {
         setError(`导出失败：${String(err)}`);
       }
@@ -837,7 +932,7 @@ export default function App() {
     if (knowledgeEditing.current) throw Error('请先保存或取消知识草稿，再导出已保存内容。');
     const result = await exportLibraryPackage(project, setArchiveStatus);
     setArchiveStatus(null);
-    if (result) reportExport(`已导出 ${result.projects} 个项目、${result.boards} 块白板、${result.files} 个文件到：${result.path}`);
+    if (result) reportNotice(`已导出 ${result.projects} 个项目、${result.boards} 块白板、${result.files} 个文件到：${result.path}`);
   });
   const restoreLibrary = () => void withBusy(async () => {
     if (knowledgeEditing.current) throw Error('请先保存或取消知识草稿，再恢复资料。');
@@ -891,7 +986,7 @@ export default function App() {
               {type:'item',label:'备份全部内容…',onClick:()=>exportLibrary()},
               {type:'item',label:'导出当前项目…',disabled:!activeProject,onClick:()=>activeProject&&exportLibrary(activeProject)},
               ...(activeBoard ? [
-              {type:'item',label:'完整白板资料包（含原件）',onClick:()=>void withBusy(async()=>{const saved=await exportBoardPackage(activeBoard.projectId,activeBoard.id,activeBoard.name);if(saved)reportExport(`已导出到：${saved}`);})},
+              {type:'item',label:'完整白板资料包（含原件）',onClick:()=>void withBusy(async()=>{const saved=await exportBoardPackage(activeBoard.projectId,activeBoard.id,activeBoard.name);if(saved)reportNotice(`已导出到：${saved}`);})},
               { type: 'item', label: 'Markdown · 保留层级', onClick: () => doExport('md') },
               { type: 'item', label: 'HTML · 离线阅读', onClick: () => doExport('html') },
               { type: 'item', label: 'SVG · 矢量图', onClick: () => doExport('svg') },
@@ -924,6 +1019,10 @@ export default function App() {
     });
   };
 
+  const openInTabItem = (projectId: string) => ({
+    type: 'item' as const, label: '在新标签页中打开', onClick: () => navigateProject(projectId, { inTab: true }),
+  });
+
   const projectItemMenu = (e: React.MouseEvent, p: ProjectMeta) => {
     const sourceParent = parentProject(layout, p.id);
     const destinations = projects.flatMap(project => {
@@ -939,6 +1038,7 @@ export default function App() {
     const hasChildren = projects.some(row => parentProject(layout, row.id) === p.id);
     openAt(e, [
       { type: 'item', label: '打开', onClick: () => navigateProject(p.id) },
+      openInTabItem(p.id),
       coverMenuItem(e, { kind: 'project', id: p.id }, p.name),
       {type:'item',label:favorites.projects.includes(p.id)?'取消收藏置顶':'收藏并置顶',onClick:()=>toggleFavorite('projects',p.id)},
       { type: 'item', label: '编辑标签…', onClick: () => setTagEdit({ target: { kind: 'project', id: p.id }, name: p.name }) },
@@ -1077,13 +1177,16 @@ export default function App() {
           onChange={ids => setTagFilters(old => ({ ...old, [filterKey]: ids }))} />}
         onToggleIndex={knowledgeOpen ? () => setKnowledgeIndexCollapsed(value => !value) : undefined}
         indexCollapsed={knowledgeIndexCollapsed}
-        path={<ProjectPath path={knowledgeOpen ? [] : projectTrail} board={knowledgeOpen ? '知识库' : activeBoard?.name} onNavigate={navigateProject} />}
+        path={<ProjectPath path={knowledgeOpen ? [] : projectTrail} board={knowledgeOpen ? '知识库' : activeBoard?.name} onNavigate={navigateProject}
+          onCopy={copyProjectPath} onMenu={(event, path) => openAt(event, [{ type: 'item', label: '复制完整路径', onClick: () => void copyProjectPath(path) }])} />}
+        tabs={<CanvasTabs tabs={tabs} activeKey={visibleTab} onOpen={openTab} onClose={closeTab} onMenu={tabMenu} />}
       />
 
-      <div className="workspace" ref={workspace}>
+      <div className="workspace" id="canvas-workspace" ref={workspace} role={visibleTab ? 'tabpanel' : undefined}
+        aria-label={visibleTab ? activeBoard?.name ?? activeProject?.name : undefined}>
         {knowledgeOpen ? <KnowledgeLibrary boardId={activeBoard?.id} boardName={activeBoard?.name} boardPolicy={activeBoard?._sync_content_policy} indexCollapsed={knowledgeIndexCollapsed} {...knowledgeTarget} onEditingChange={onKnowledgeEditingChange} onNavigationReady={registerKnowledgeNavigation} onClose={() => { setKnowledgeOpen(false); setError(null); }} /> : activeBoard ? (
           <BoardCanvas
-            key={`${activeBoard.id}:${boardGeneration}`}
+            key={`${currentTab}:${boardGeneration}`}
             board={activeBoardRef.current ?? activeBoard}
             scope={canvasScope || root || ''}
             syncMutationLock={syncLockRef}
@@ -1135,6 +1238,7 @@ export default function App() {
               else if (tile.kind === 'project') projectItemMenu(event, tile.row);
               else boardItemMenu(event, tile.row);
             }}
+            onPreviewProjectMenu={(event, projectId) => openAt(event, [openInTabItem(projectId)])}
             addMenuOpen={menu?.source === 'create'}
             onAdd={event => activeProject ? openAt(event, createItems(), { source: 'create' }) : setEditing({ kind: 'new-project', parentId: null })}
           />

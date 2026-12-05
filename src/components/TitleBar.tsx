@@ -24,6 +24,7 @@ export function TitleBar({
   onToggleIndex,
   indexCollapsed,
   path,
+  tabs,
   boardAction,
   filter,
 }: {
@@ -39,6 +40,7 @@ export function TitleBar({
   onToggleIndex?: () => void;
   indexCollapsed?: boolean;
   path?: ReactNode;
+  tabs?: ReactNode;
   boardAction?: ReactNode;
   filter?: ReactNode;
 }) {
@@ -80,7 +82,7 @@ export function TitleBar({
           <img src={icon} width="26" height="26" alt="" data-tauri-drag-region /><span data-tauri-drag-region>{brand}</span>
         </span>
       )}
-      {path}
+      {path && <div className="titlebar-navigation">{path}{tabs}</div>}
       <div className="titlebar-actions">
         {boardAction}
         <TitleBarButton className="titlebar-btn titlebar-menu titlebar-fullscreen"

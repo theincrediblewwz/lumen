@@ -5,7 +5,9 @@
 
 ## 当前版本
 
-[0.4.29 源码预览](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.29) · [下载 Mac 0.4.0 安装包](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.0) · [白板编辑与保存](./docs/CANVAS_AUTHORING.md)
+[0.4.30 源码预览](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.30) · [下载 Mac 0.4.0 安装包](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.0) · [白板编辑与保存](./docs/CANVAS_AUTHORING.md)
+
+**0.4.30 白板和项目标签。** 打开白板会保留标签，点脉络图标可回到项目首页。项目可以右键在新标签页中打开。选中标签时，左侧显示对应路径。长路径可横向滑动或复制。锁定的标签在重启后仍会保留。
 
 **0.4.29 节点外观与热力图操作。** 单个节点可设置字体、字号、底色和三款背景特效。从热力块、名称和连线提示上也能拖动画布。连线名称随画布移动，越过窗口边缘时保持原来的换行。文件夹收藏新增海浪，流光和荧光也已调整。
 
