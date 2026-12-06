@@ -1,5 +1,7 @@
-import { Component, lazy, Suspense, type ReactNode } from "react";
+import { Component, lazy, Suspense, useState, type ReactNode } from "react";
 import { ReaderView } from "./ReaderView";
+import { DocumentEditor } from "./DocumentEditor";
+import { isQuestionDoc } from "../canvas/presentation";
 import type { DocumentPayload } from "../documents/core";
 import { api } from "../api";
 import { exportDocument } from "../documents/client";
@@ -73,6 +75,11 @@ export function DocumentReaderView({
   guessMath?: boolean;
   platform?: string;
 }) {
+  const [editing, setEditing] = useState<{ key: string; scope: string }>();
+  const [projectId, boardId, ...parts] = props.docKey.split("/");
+  const path = parts.join("/");
+  const scope = payload.scope;
+  const canEdit = scope && /^docs\/[^/\\]+\.(md|markdown)$/.test(path) && !isQuestionDoc(path);
   return payload.attachment?.kind === "pdf" ? (
     <PdfBoundary key={props.docKey} payload={payload} {...props}>
       <Suspense
@@ -86,7 +93,11 @@ export function DocumentReaderView({
       {...props}
       markdown={payload.markdown}
       attachment={payload.attachment}
-      scope={payload.scope}
-    />
+      scope={scope}
+      onEdit={canEdit ? () => setEditing({ key: props.docKey, scope }) : undefined}
+    >
+      {editing?.key === props.docKey && <DocumentEditor title={props.title} projectId={projectId}
+        boardId={boardId} path={path} expectedScope={editing.scope} onClose={() => setEditing(undefined)} />}
+    </ReaderView>
   );
 }

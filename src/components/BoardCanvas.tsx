@@ -24,6 +24,7 @@ import { dropPointToClient, detectMacOS } from '../canvas/dropPoint';
 import { pickMarkdownFiles, type BoardFile, type BoardNode, type BoardEdge } from '../api';
 import { openReaderWindow } from '../reader/windowManager';
 import {attachDocument,stickerDimensions} from '../documents/client';
+import { watchDocumentChanges } from '../documents/events';
 import { api, type DocRef } from '../api';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -222,6 +223,11 @@ export function BoardCanvas({
   const [appearanceNodeId, setAppearanceNodeId] = useState<string | null>(null);
   const closeNodeAppearance = useCallback(() => setAppearanceNodeId(null), []);
   const [docVersions,setDocVersions]=useState<Record<string,number>>({});
+  useEffect(() => watchDocumentChanges(change => {
+    if (change.projectId === board.projectId && change.boardId === board.id) {
+      setDocVersions(versions => ({ ...versions, [change.path]: (versions[change.path] ?? 0) + 1 }));
+    }
+  }), [board.projectId, board.id]);
   const [documentEditor,setDocumentEditor]=useState<{nodeId:string;path:string;title:string;kind?:'question'}>();
   const [canvasSize,setCanvasSize]=useState({width:1280,height:800});
   useEffect(()=>{const el=wrapRef.current;if(!el)return;const report=()=>setCanvasSize({width:el.clientWidth,height:el.clientHeight});report();const observer=new ResizeObserver(report);observer.observe(el);return()=>observer.disconnect();},[]);
@@ -596,7 +602,7 @@ export function BoardCanvas({
   useEffect(() => {
     const hit = (id: string, e: KeyboardEvent) => matchShortcut(e, shortcut(id)!);
     const onKey = (e: KeyboardEvent) => {
-      if (mutationsBlocked() || wrapRef.current?.closest('.workspace[data-canvas-navigation="leaving"]')) return;
+      if (mutationsBlocked()) return;
       if (branchRootRef.current) {
         if (isEditableTarget(e.target) || e.defaultPrevented) return;
         if (e.key === 'Escape' && !document.querySelector('.ctx-menu')) {
@@ -1732,7 +1738,7 @@ export function BoardCanvas({
     if(!documentEditor)return;
     const g=graphRef.current,next={...g,nodes:g.nodes.map(n=>n.id===documentEditor.nodeId?{...n,docs:n.docs.map(d=>d.path===documentEditor.path?{...d,bytes}:d)}:n)};
     const state=replacePresent(historyRef.current,next);historyRef.current=state;graphRef.current=next;setHistory(state);
-    setDocVersions(v=>({...v,[documentEditor.path]:(v[documentEditor.path]??0)+1}));onChange(next.nodes,next.edges,engine.viewport);
+    onChange(next.nodes,next.edges,engine.viewport);
   },[documentEditor?.nodeId,documentEditor?.path,onChange,engine]);
 
 

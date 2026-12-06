@@ -272,6 +272,7 @@ fn apply_at(
             extra: BTreeMap::new(),
         }
     };
+    crate::markdown_board::ensure_graph(&board)?;
     let base = format!("{p}/{}", board.id);
     if let Some(parent) = &import.attach_node_id {
         if b.is_none() || !board.nodes.iter().any(|n| &n.id == parent) {

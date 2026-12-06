@@ -11,9 +11,10 @@ export function renderRichMarkdown(
   markdown: string,
   metadata: DocumentMetadata,
   urls: Record<string, string>,
+  foldHeadings = false,
 ): RenderResult {
   const engine = createEngine(true);
-  const rendered = renderMarkdown(markdown, engine);
+  const rendered = renderMarkdown(markdown, engine, { foldHeadings });
   const purifier = createDOMPurify(window);
   purifier.addHook("uponSanitizeAttribute", (_node, data) => {
     if (data.attrName === "src") {

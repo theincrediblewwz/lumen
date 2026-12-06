@@ -541,15 +541,32 @@ pub(crate) fn preserve_folders(
     let projected: BTreeSet<_> = incoming.projects.iter().map(|p| p.id.clone()).collect();
     let mut changed = false;
     for folder in storage::read_index(root)?.projects {
+        let mut content = storage::read_project(root, &folder.id)?;
+        let path = format!("{}/project.json", folder.id);
+        let local_documents: Vec<_> = content.boards.iter().filter(|board| board.kind == Some(storage::BoardKind::Markdown)).cloned().collect();
+        for document in &local_documents {
+            let prefix = format!("{}/{}/", folder.id, document.id);
+            if writes.keys().any(|key| key.starts_with(&prefix)) {
+                return Err("同步白板与本机 Markdown 文档的标识冲突，原件保留".into());
+            }
+        }
         if projected.contains(&folder.id) {
+            if !local_documents.is_empty() {
+                let bytes = writes.get(&path).ok_or("同步缺少项目文件")?;
+                let mut projected: storage::ProjectFile = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+                if projected.boards.iter().any(|board| local_documents.iter().any(|document| document.id == board.id)) {
+                    return Err("同步白板与本机 Markdown 文档的标识冲突，原件保留".into());
+                }
+                projected.boards.extend(local_documents);
+                writes.insert(path, serde_json::to_vec_pretty(&projected).map_err(|e| e.to_string())?);
+            }
             continue;
         }
-        let mut content = storage::read_project(root, &folder.id)?;
-        if !content.boards.is_empty() {
-            content.boards.clear();
+        if content.boards.len() != local_documents.len() {
+            content.boards = local_documents;
             content.updated_at = storage::now_iso();
             writes.insert(
-                format!("{}/project.json", folder.id),
+                path,
                 serde_json::to_vec_pretty(&content).map_err(|e| e.to_string())?,
             );
         }

@@ -123,7 +123,7 @@ const TileContent = memo(function TileContent({ tile, tags, drop, favoriteRatio 
 }) {
   return <>
     <span className="project-tile-visual" aria-hidden="true" data-drop-project={drop}>
-      <ProjectTileArtwork kind={tile.kind} cover={coverPreset(tile.coverId)} favoriteRatio={favoriteRatio} />
+      <ProjectTileArtwork kind={tile.kind} cover={coverPreset(tile.coverId)} favoriteRatio={favoriteRatio} markdown={tile.kind === 'board' && tile.row.kind === 'markdown'} />
     </span>
     <span className="project-tile-title">{tile.row.name}</span>
     <TagDots tags={tags.filter(tag => tile.tagIds.includes(tag.id))} />

@@ -9,16 +9,10 @@ const PRESETS = [
   ['桃粉', '#FF85C5'], ['浅紫', '#BE9DFF'], ['橙色', '#FFC265'],
 ] as const;
 
-type Selection = {
-  field: HTMLTextAreaElement;
-  source: string;
-  start: number;
-  end: number;
-  x: number;
-  y: number;
-};
+type SelectedText = { field: HTMLElement; text: string; replace: (text: string) => void };
+type Selection = SelectedText & { x: number; y: number };
 
-export function useSelectionHighlight(onChange: (value: string) => void) {
+export function useSelectionHighlight(onChange?: (value: string) => void) {
   const [selection, setSelection] = useState<Selection | null>(null);
   const [palette, setPalette] = useState(false);
   const [color, setColor] = useState(DEFAULT_HIGHLIGHT);
@@ -52,20 +46,35 @@ export function useSelectionHighlight(onChange: (value: string) => void) {
     };
   }, [selection]);
 
-  const onMouseUp = (event: MouseEvent<HTMLTextAreaElement>) => {
+  const onMouseSelection = (event: Pick<MouseEvent, 'button' | 'clientX' | 'clientY'>, read: () => SelectedText | undefined) => {
     if (event.button !== 0) return;
-    const field = event.currentTarget;
     const { clientX: x, clientY: y } = event;
     cancelAnimationFrame(frame.current ?? 0);
     frame.current = requestAnimationFrame(() => {
-      if (!field.isConnected || document.activeElement !== field) return;
-      const { selectionStart: start, selectionEnd: end, value: source } = field;
-      const selected = source.slice(start, end);
-      if (!selected.trim() || /[\r\n]/.test(selected)) { close(); return; }
+      const selected = read();
+      if (!selected?.text.trim() || /[\r\n]/.test(selected.text)) { close(); return; }
       try { setColor(highlightColor(localStorage.getItem(RECENT_COLOR)) ?? DEFAULT_HIGHLIGHT); }
       catch { /* The in-memory color still works with storage disabled. */ }
       setPalette(false);
-      setSelection({ field, start, end, source, x, y });
+      setSelection({ ...selected, x, y });
+    });
+  };
+
+  const onMouseUp = (event: MouseEvent<HTMLTextAreaElement>) => {
+    const field = event.currentTarget;
+    onMouseSelection(event, () => {
+      if (!field.isConnected || document.activeElement !== field) return;
+      const { selectionStart: start, selectionEnd: end, value: source } = field;
+      return { field, text: source.slice(start, end), replace: markup => {
+        if (field.value !== source) return;
+        const next = source.slice(0, start) + markup + source.slice(end);
+        onChange?.(next);
+        frame.current = requestAnimationFrame(() => {
+          if (!field.isConnected || field.value !== next) return;
+          field.focus({ preventScroll: true });
+          field.setSelectionRange(start + markup.length, start + markup.length);
+        });
+      } };
     });
   };
 
@@ -76,17 +85,8 @@ export function useSelectionHighlight(onChange: (value: string) => void) {
 
   const apply = () => {
     if (!selection) return;
-    const { field, start, end, source } = selection;
     close();
-    if (!field.isConnected || field.value !== source) return;
-    const markup = highlightMarkup(source.slice(start, end), color);
-    const value = `${source.slice(0, start)}${markup}${source.slice(end)}`;
-    onChange(value);
-    frame.current = requestAnimationFrame(() => {
-      if (!field.isConnected || field.value !== value) return;
-      field.focus({ preventScroll: true });
-      field.setSelectionRange(start + markup.length, start + markup.length);
-    });
+    if (selection.field.isConnected) selection.replace(highlightMarkup(selection.text, color));
   };
 
   const above = !!selection && selection.y >= (palette ? 130 : 58);
@@ -113,5 +113,5 @@ export function useSelectionHighlight(onChange: (value: string) => void) {
       </div>}
     </div>, document.body);
 
-  return { onMouseUp, menu };
+  return { onMouseUp, onMouseSelection, menu };
 }

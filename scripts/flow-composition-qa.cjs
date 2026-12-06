@@ -119,6 +119,29 @@ const base=process.env.LSQ_UI_URL||'http://127.0.0.1:5198',out=path.resolve(proc
   await page.locator('.np-markdown-open').click();const body=Array.from({length:35},(_,i)=>`第${i+1}行完整问题，公式 $x_${i}^2$。`).join('\n\n');await page.getByRole('textbox',{name:'完整问题Markdown',exact:true}).fill(body);await page.getByRole('button',{name:'保存并关闭',exact:true}).click();await saved();await page.waitForFunction(()=>Number(document.querySelector('[data-node-id="grow"] .node-preview').dataset.previewPages)>1);assert.ok((await card('grow').boundingBox()).height<1000);assert.match(await card('grow').locator('.node-question').innerText(),/第35行/);await blank();await page.getByRole('button',{name:'整理布局',exact:true}).click();await page.waitForFunction(()=>!document.querySelector('.arrange-progress'));await saved();s=await state();const grown=s.boards.board.nodes.find(n=>n.id==='grow');assert.ok(grown.h>=280&&grown.h<1000);assert.equal(s.documents['docs/question_grow.md']??grown.summary,body);await page.getByRole('button',{name:'适配全部内容到屏幕',exact:true}).click();await saved();check('typing grows titles; long Markdown stays paginated; auto-arrange fits the page and preserves every source line');
   // Untitled blank nodes are corrected; no titled content can be resized below its measured content minimum.
   await seed([{id:'empty',title:'不可全空'}]);await blank();await card('empty').click();await page.locator('.np-title').fill('');await saved();assert.equal((await state()).boards.board.nodes.find(n=>n.id==='empty').title,'新问题');await page.keyboard.insertText('清空后重写中文标题');await saved();assert.equal(await page.locator('.np-title').inputValue(),'清空后重写中文标题');assert.equal((await state()).boards.board.nodes.find(n=>n.id==='empty').title,'清空后重写中文标题');check('a node with neither title nor resources is never saved as invisible');
+
+  const longPanelTitle = '很长的节点标题下面仍然可以阅读正文和关联文档。'.repeat(50);
+  const panelDoc = { path: 'docs/panel-scroll.md', title: '滚动测试文档', bytes: 24 };
+  await seed([{ id: 'long-panel', title: longPanelTitle, docs: [panelDoc] }], [], { [panelDoc.path]: '# 合成文档' });
+  await card('long-panel').click({ position: { x: 40, y: 24 } });
+  const panelTitle = page.locator('.np-title');
+  await page.waitForFunction(() => document.querySelector('.np-title')?.offsetHeight > document.querySelector('.np-body')?.clientHeight);
+  const titleBounds = await panelTitle.boundingBox();
+  const canvasWorld = page.locator('.board-canvas-live > .canvas-world');
+  const cameraBeforeScroll = await canvasWorld.evaluate(el => el.style.transform);
+  await page.mouse.move(titleBounds.x + 30, titleBounds.y + 25);
+  await page.mouse.wheel(0, 480);
+  await page.waitForFunction(() => document.querySelector('.np-body').scrollTop > 200);
+  await page.mouse.wheel(0, 6000);
+  await page.waitForFunction(() => {
+    const button = document.querySelector('.np-body .doc-card-open');
+    const bounds = button?.getBoundingClientRect();
+    return bounds && button.contains(document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2));
+  });
+  assert.equal(await canvasWorld.evaluate(el => el.style.transform), cameraBeforeScroll);
+  assert.equal(await panelTitle.inputValue(), longPanelTitle);
+  check('wheel scrolling over a long node title reaches the attached document without moving the canvas');
+
   // Native ZIP drop bridge, using the exact actual-exporter fixture bytes verified by Rust.
   await seed([{id:'zip-neighbor',title:'保留原节点',x:50,y:500}]);await blank();
   const zip=fs.readFileSync(path.join(__dirname,'fixtures/answer-export-0.1.13.zip'));

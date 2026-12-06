@@ -676,6 +676,7 @@ impl<'a> Draft<'a> {
             if (board.project_id.as_str(), board.id.as_str()) != (key.0.as_str(), key.1.as_str()) {
                 return Err("白板文件的标识不一致".into());
             }
+            crate::markdown_board::ensure_graph(&board)?;
             board.extra.remove("_disk_revision");
             self.boards.insert(
                 key.clone(),

@@ -1,26 +1,86 @@
 import { memo, useLayoutEffect, useMemo, useRef } from 'react';
 import DOMPurify from 'dompurify';
 import katex from 'katex';
-import { renderMarkdown } from '../reader/engine';
+import { renderMarkdown, type LinkReferences } from '../reader/engine';
 import { restoreHighlightColor } from '../reader/highlight';
-import { typesetMath } from '../reader/reader';
+import { scrollToSlug, typesetMath } from '../reader/reader';
+
+const preparedPreviews = new Map<string, string>();
+const PREPARED_LIMIT = 1_500_000;
+let preparedSize = 0;
+
+function rememberPreview(source: string, html: string) {
+  const size = source.length + html.length;
+  if (size > PREPARED_LIMIT / 4) return;
+  const old = preparedPreviews.get(source);
+  if (old !== undefined) {
+    preparedPreviews.delete(source);
+    preparedSize -= source.length + old.length;
+  }
+  preparedPreviews.set(source, html);
+  preparedSize += size;
+  while (preparedSize > PREPARED_LIMIT || preparedPreviews.size > 48) {
+    const oldest = preparedPreviews.keys().next().value!;
+    preparedSize -= oldest.length + preparedPreviews.get(oldest)!.length;
+    preparedPreviews.delete(oldest);
+  }
+}
 
 /** Shared, offline Markdown for titles, question documents and live previews. */
-export const MarkdownView = memo(function MarkdownView({value, className='', inline=false}: {
-  value:string; className?:string; inline?:boolean;
+export const MarkdownView = memo(function MarkdownView({value, className='', inline=false, references, foldHeadings=false, boardPreview=false}: {
+  value:string; className?:string; inline?:boolean; references?:LinkReferences; foldHeadings?:boolean; boardPreview?:boolean;
 }) {
   const ref=useRef<HTMLDivElement>(null);
-  const html=useMemo(()=>DOMPurify.sanitize(renderMarkdown(value,undefined,{guessMath:true}).html,
-    {FORBID_TAGS:['img','iframe','style','script','input','form'],FORBID_ATTR:['style']}),[value]);
+  const closed = useRef(new Set<string>());
+  const canReusePreview = boardPreview && !references && !foldHeadings;
+  const html = useMemo(() => (canReusePreview ? preparedPreviews.get(value) : undefined) ??
+    DOMPurify.sanitize(renderMarkdown(value, undefined, { guessMath: true, references, foldHeadings }).html,
+      { FORBID_TAGS: ['img', 'iframe', 'style', 'script', 'input', 'form'], FORBID_ATTR: ['style'] }),
+  [value, references, foldHeadings, canReusePreview]);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element || !foldHeadings) return;
+    const slug = (details: HTMLDetailsElement) => details.firstElementChild?.querySelector('.md-heading')?.id;
+    if (closed.current.size) for (const details of element.querySelectorAll<HTMLDetailsElement>('details.markdown-fold')) {
+      if (closed.current.has(slug(details) ?? '')) details.open = false;
+    }
+    const onToggle = (event: Event) => {
+      const details = event.target;
+      if (!(details instanceof HTMLDetailsElement)) return;
+      const id = slug(details);
+      if (!id) return;
+      if (details.open) closed.current.delete(id);
+      else closed.current.add(id);
+    };
+    element.addEventListener('toggle', onToggle, true);
+    return () => element.removeEventListener('toggle', onToggle, true);
+  }, [html, foldHeadings]);
   useLayoutEffect(()=>{
-    if(html.includes('data-lumen-highlight'))ref.current?.querySelectorAll('mark[data-lumen-highlight]').forEach(restoreHighlightColor);
-    if(ref.current && ref.current.querySelectorAll('[data-tex]').length>24){const job=typesetMath(ref.current,16);return()=>job.cancel();}
-    ref.current?.querySelectorAll<HTMLElement>('[data-tex]').forEach(el=>{
+    const element = ref.current;
+    if (!element) return;
+    if (html.includes('data-lumen-highlight')) element.querySelectorAll('mark[data-lumen-highlight]').forEach(restoreHighlightColor);
+    const formulas = element.querySelectorAll<HTMLElement>('.math[data-tex]:not([data-done])');
+    if (canReusePreview) {
+      if (!formulas.length) { rememberPreview(value, html); return; }
+      const job = typesetMath(element, 16, formulas.length > 24 ? 'html' : 'htmlAndMathml');
+      let active = true;
+      // A preview is reusable once its sanitized Markdown and trusted math have both been laid out.
+      void job.done.then(() => { if (active) rememberPreview(value, element.innerHTML); });
+      return () => { active = false; job.cancel(); };
+    }
+    if (formulas.length > 24) { const job = typesetMath(element, 16); return () => job.cancel(); }
+    formulas.forEach(el=>{
       try { katex.render(el.dataset.tex??'',el,{displayMode:el.classList.contains('math-block'),throwOnError:false,trust:false,strict:false}); el.setAttribute('data-done','1'); }
       catch { el.textContent=el.dataset.tex??''; el.setAttribute('data-done','1'); }
     });
-  },[html]);
+  },[html, canReusePreview, value]);
   return <div ref={ref} className={`markdown-body markdown-live${inline?' is-inline':''} ${className}`} dangerouslySetInnerHTML={{__html:html}} onClick={e=>{
-    if((e.target as HTMLElement).closest('a'))e.preventDefault();
+    const link = (e.target as HTMLElement).closest('a');
+    if (!link) return;
+    e.preventDefault();
+    const href = link.getAttribute('href');
+    if (foldHeadings && ref.current && href?.startsWith('#') && href.length > 1) {
+      try { scrollToSlug(ref.current, decodeURIComponent(href.slice(1))); } catch { /* Malformed fragment. */ }
+    }
   }}/>;
 });

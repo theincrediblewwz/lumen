@@ -91,7 +91,28 @@ async function drag(dx, dy) {
   await board('重命名白板').waitFor(); await page.locator('.sync-edit-lock').waitFor({ state: 'hidden' });
   await page.evaluate(() => { window.__fixtureNavigationDelay = 0; });
   checks.push('failed rename keeps the draft; retry holds an edit lock until the renamed board is reloaded');
-  await board('重命名白板').click(); await page.locator('.node-card').waitFor(); await drag(25, 15);
+  await page.evaluate(() => {
+    const samples = { minimum: 1, complete: false };
+    window.__canvasNavigationOpacity = samples;
+    let entered;
+    const sample = now => {
+      const surface = document.querySelector('.workspace')?.firstElementChild;
+      const canvas = surface?.querySelector('.board-canvas-live');
+      if (surface) {
+        const opacity = Number(getComputedStyle(surface).opacity) * (canvas ? Number(getComputedStyle(canvas).opacity) : 1);
+        samples.minimum = Math.min(opacity, samples.minimum);
+      }
+      if (canvas && entered === undefined) entered = now;
+      if (entered !== undefined && now - entered > 240) samples.complete = true;
+      else requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  await board('重命名白板').click(); await page.locator('.node-card').waitFor();
+  await page.waitForFunction(() => window.__canvasNavigationOpacity.complete);
+  assert.ok(await page.evaluate(() => window.__canvasNavigationOpacity.minimum >= .9), 'Canvas navigation must keep a visible scene');
+  checks.push('Opening a board keeps the scene visible throughout the transition');
+  await drag(25, 15);
   await crumb('学习项目').click();
   await rename(board('重命名白板'), '最终白板'); await input().press('Enter'); await board('最终白板').waitFor();
   await page.reload(); await project('学习项目').dblclick(); await board('最终白板').click(); await page.locator('.node-card').waitFor();

@@ -5,8 +5,11 @@ import App from '/src/App.tsx';
 import { AiApp } from '/src/AiApp.tsx';
 import { AiFab } from '/src/components/AiFab.tsx';
 import { ReaderApp } from '/src/ReaderApp.tsx';
+import { EditorView } from '@codemirror/view';
 import { emptyKnowledgeLibrary, saveKnowledgeInLibrary, knowledgeReferenceLinks } from '/src/knowledge/core.ts';
 import '/src/styles.css';import '/src/ui.css';import '/src/components/ai.css';import '/src/reader/reader.css';import 'katex/dist/katex.min.css';
+import '/src/reader/headingSections.css';
+window.__fixtureMarkdownEditor = element => EditorView.findFromDOM(element.closest('.cm-editor'));
 const material=saveKnowledgeInLibrary(emptyKnowledgeLibrary(),{kind:'material',title:'注意力的材料',body:'# 原始材料\n\n注意力根据相关性组合信息。',source:'合成样本，第 2 页'});
 const own=saveKnowledgeInLibrary(material.library,{kind:'understanding',title:'我怎样理解注意力',body:'# 我的理解\n\n我把注意力看作选择记忆的过程。\n\n$$\\frac{QK^{T}}{\\sqrt{d_k}}$$',basisIds:[material.entry.id]});
 let library=saveKnowledgeInLibrary(own.library,{id:own.entry.id,expectedRevision:own.entry.revision_id,kind:own.entry.kind,title:own.entry.title,body:'这是更新后的理解，旧引用应保留原来的正文。',basisIds:[material.entry.id]}).library,revision=1;
@@ -37,11 +40,13 @@ const reference={entryId:own.entry.id,revisionId:own.entry.revision_id,title:own
 const answer='这是一条已保存的合成回答，未调用 AI。'+knowledgeReferenceLinks([reference]);
 let chats={version:1,conversations:[{id:'synthetic-conversation',title:'引用验收（合成）',createdAt:now,updatedAt:now,messages:[{id:'synthetic-question',role:'user',content:'怎样理解注意力？',at:now},{id:'synthetic-answer',role:'assistant',content:answer,at:now}]}]};
 const captureState=fixtureParams.has('captureQA')?JSON.parse(localStorage.getItem('lumen.fixture-capture')??'{"documents":{},"boards":{},"chats":null}'):null;
+const linkedDocumentQA = fixtureParams.has('linkedDocumentQA');
+const fixtureDocumentStore = () => linkedDocumentQA ? JSON.parse(localStorage.getItem('lumen.fixture-capture') ?? 'null') : captureState;
 if(captureState&&!captureState.chats){chats.conversations[0].id='c_capture_123';chats.conversations[0].messages.forEach((message,index)=>{message.id='c_message_'+index;});chats.conversations[0].messages[1].content+='\n\n| 项目 | 内容 |\n|---|---|\n| 示例 | 保留表格 |\n\n公式 $x_i^2$。\n\n$$\n\\frac{1}{2}\n$$\n\n```js\nconst x_i = 2;\n```';}
 if(captureState){if(captureState.chats)chats=captureState.chats;for(let i=0;i<fixtureBoards.length;i++)if(captureState.boards[fixtureBoards[i].id])fixtureBoards[i]=captureState.boards[fixtureBoards[i].id];}
 if(captureState)for(const saved of Object.values(captureState.boards))if(!fixtureBoards.some(b=>b.id===saved.id))fixtureBoards.push(saved);
 let fixtureLayout = { version: 1, projects: {}, boards: {} };
-const keepNavigation = fixtureParams.has('navigationQA') || fixtureParams.has('projectCanvasQA') || fixtureParams.has('catalogTagsQA');
+const keepNavigation = fixtureParams.has('navigationQA') || fixtureParams.has('projectCanvasQA') || fixtureParams.has('catalogTagsQA') || fixtureParams.has('markdownBoardQA');
 if (fixtureParams.has('catalogTagsQA')) {
   fixtureProjects[0].name = '理论';
   fixtureProjects[1].name = '论文';
@@ -131,6 +136,8 @@ const catalogueProposal={schema:'lumen.catalog-proposal/v1',summary:'合成官�
 let callbackId=0;const callbacks=new Map(),listeners=new Map();
 const fixtureRevision=id=>JSON.stringify(fixtureBoards.find(row=>row.id===id), (key,value)=>key==='_disk_revision'?undefined:value);
 const emitFixture=(event,payload)=>{for(const [id,listener]of [...listeners])if(listener.event===event)callbacks.get(id)?.({event,id,payload});};
+const fixtureDocumentBus = linkedDocumentQA ? new BroadcastChannel('lumen-fixture-document-edits') : undefined;
+if (fixtureDocumentBus) fixtureDocumentBus.onmessage = event => emitFixture('lumen://document-changed', event.data);
 window.__fixtureEmit=emitFixture;window.__fixtureWindowCommands=[];
 let fixtureFullscreen = false;
 window.__fixtureFullscreenRequests = [];
@@ -296,7 +303,58 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
     if(command==='board_delete'){const i=fixtureBoards.findIndex(b=>b.id===args.boardId&&b.projectId===args.projectId);if(i<0)throw Error('白板不存在');fixtureBoards.splice(i,1);saveNavigation();return;}
   }
   if(command==='projects_list')return structuredClone(fixtureProjects);
-  if(command==='boards_list')return fixtureBoards.filter(row=>row.projectId===args.projectId).map(row=>({id:row.id,name:row.name,created_at:now,updated_at:now}));
+  if(command==='boards_list')return fixtureBoards.filter(row=>row.projectId===args.projectId).map(row=>({id:row.id,name:row.name,created_at:now,updated_at:now,kind:row.markdownDocument?'markdown':undefined}));
+  if (command === 'markdown_bridge_inbox') {
+    const pending = window.__fixtureReview;
+    return pending ? [{ target: pending.target, name: pending.name, reviewId: pending.id }] : [];
+  }
+  if (command === 'markdown_bridge_review') {
+    const pending = window.__fixtureReview;
+    if (!pending || pending.target.boardId !== args.target.boardId) return null;
+    const document = fixtureBoards.find(row => row.id === args.target.boardId).markdownDocument;
+    return { id: pending.id, current: document.edited ?? document.original, text: pending.text, conflict: pending.conflict };
+  }
+  if (command === 'markdown_bridge_apply_review' || command === 'markdown_bridge_ignore_review') {
+    const pending = window.__fixtureReview;
+    const board = fixtureBoards.find(row => row.id === args.target.boardId);
+    if (!pending || pending.id !== args.reviewId || !board || board.id !== pending.target.boardId) throw Error('合成待审稿不匹配');
+    if (command === 'markdown_bridge_ignore_review') { window.__fixtureReview = undefined; return; }
+    if (pending.conflict || args.expectedRevision !== fixtureRevision(board.id)) throw Error('合成待审发生冲突');
+    board.markdownDocument.edited = pending.text;
+    window.__fixtureReview = undefined;
+    saveNavigation();
+    return fixtureRevision(board.id);
+  }
+  if (fixtureParams.has('markdownBoardQA') && ['markdown_board_import', 'markdown_board_edit', 'markdown_board_export'].includes(command)) {
+    if (args.expectedScope !== fixtureCanvasScope()) throw Error('合成资料目录已切换');
+    if (command === 'markdown_board_import') {
+      const fileName = args.srcPath.split('/').at(-1);
+      const original = window.__fixtureMarkdownSource;
+      if (typeof original !== 'string') throw Error('缺少合成 Markdown');
+      const projectId = args.projectId ?? 'markdown-docs';
+      if (!fixtureProjects.some(row => row.id === projectId)) fixtureProjects.push({ id: projectId, name: 'Markdown 文档', created_at: now });
+      const created = { ...structuredClone(board), id: `b_${crypto.randomUUID()}`, name: fileName.replace(/\.(md|markdown)$/i, ''),
+        projectId, nodes: [], edges: [], markdownDocument: { version: 1, fileName, original } };
+      fixtureBoards.push(created); saveNavigation();
+      return { ...structuredClone(created), _disk_revision: fixtureRevision(created.id) };
+    }
+    const current = fixtureBoards.find(row => row.projectId === args.projectId && row.id === args.boardId);
+    const document = current.markdownDocument;
+    const source = document.edited ?? document.original;
+    if (command === 'markdown_board_export') { window.__fixtureExports.push({ ...args, content: source }); return; }
+    if (window.__fixtureMarkdownWriteFailure || args.expectedRevision !== fixtureRevision(current.id)) throw Error('合成章节保存失败');
+    const bytes = new TextEncoder().encode(source);
+    const decoder = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true });
+    const { start, end, replacement } = args.edit;
+    const next = decoder.decode(bytes.slice(0, start)) + replacement + decoder.decode(bytes.slice(end));
+    document.edited = next === document.original ? undefined : next;
+    saveNavigation();
+    return fixtureRevision(current.id);
+  }
+  if (command === 'export_text' && fixtureParams.has('markdownBoardQA')) {
+    window.__fixtureExports.push(structuredClone(args));
+    return `E:/synthetic/${args.filename}`;
+  }
   if(command==='sync_settings_get')return{enabled:false,endpoint:'',username:'',libraryId:storageRoot.endsWith('other-library')?'other-fixture':'original-fixture',deviceId:'synthetic'};
   if(command==='plugin:window|is_maximized')return false;
   if(command==='plugin:window|is_fullscreen')return fixtureFullscreen;
@@ -336,8 +394,13 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
   if(command==='document_update'){
     if(args.expectedScope!=='synthetic-scope')throw Error('资料库变化');
     if(window.__fixtureFailDocumentSave)throw Error('合成文档写入失败');
-    if(captureState.documents[args.path]!==args.expectedContent)throw Error('文档已修改，当前草稿保留');
-    captureState.documents[args.path]=args.content;localStorage.setItem('lumen.fixture-capture',JSON.stringify(captureState));return{markdown:args.content,attachment:null,scope:'synthetic-scope'};
+    const disk = fixtureDocumentStore();
+    if (disk.documents[args.path] !== args.expectedContent) throw Error('文档已被其他窗口修改，当前草稿已保留，请重新打开后合并');
+    const updated = { markdown: args.content, attachment: disk.richDocuments?.[args.path]?.attachment ?? null, scope: 'synthetic-scope' };
+    disk.documents[args.path] = args.content;
+    if (disk.richDocuments?.[args.path]) disk.richDocuments[args.path] = updated;
+    localStorage.setItem('lumen.fixture-capture', JSON.stringify(disk));
+    return updated;
   }
   if(command==='image_document'){
     if(args.expectedScope!=='synthetic-scope')throw Error('资料库变化');
@@ -353,7 +416,7 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
     const payload=structuredClone(window.__fixtureImportedDocument);if(!payload)throw Error('Missing synthetic import fixture');
     const path='docs/imported-answer.md';captureState.richDocuments??={};captureState.richDocuments[path]=payload;captureState.documents[path]=payload.markdown;localStorage.setItem('lumen.fixture-capture',JSON.stringify(captureState));return{path,title:'Answer Export 合成原文',bytes:new TextEncoder().encode(payload.markdown).length};
   }
-  if(command==='document_payload'){if(captureState?.richDocuments?.[args.path])return structuredClone(captureState.richDocuments[args.path]);if(window.__fixtureDocumentPayload)return structuredClone(window.__fixtureDocumentPayload);const markdown=await window.__TAURI_INTERNALS__.invoke('doc_read',args);return{markdown,attachment:null,scope:'synthetic-scope'};}
+  if(command==='document_payload'){const disk=fixtureDocumentStore();if(disk?.richDocuments?.[args.path])return structuredClone(disk.richDocuments[args.path]);if(window.__fixtureDocumentPayload)return structuredClone(window.__fixtureDocumentPayload);const markdown=linkedDocumentQA?disk.documents[args.path]:await window.__TAURI_INTERNALS__.invoke('doc_read',args);if(markdown===undefined)throw Error('合成文档不存在');return{markdown,attachment:null,scope:'synthetic-scope'};}
   if(command==='document_asset_read'){if(args.expectedScope&&args.expectedScope!=='synthetic-scope')throw Error('合成资料目录变化');if(window.__fixtureMissingAsset===args.assetPath)throw Error('合成附件缺失');const bytes=(window.__fixtureDocumentAssets??JSON.parse(sessionStorage.getItem('lumen.fixture-assets')??'{}'))[args.assetPath];if(!bytes)throw Error('合成附件不存在');return bytes;}
   if(command==='document_export'){window.__fixtureDocumentExport=structuredClone(args);return;}
   if(command==='attachment_source')return window.__fixturePdfSource??[];
@@ -361,7 +424,7 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
   if(command==='doc_read'){(window.__fixtureDocReads??=[]).push(args.path);if(captureState){const content=captureState.documents[args.path];if(content===undefined)throw Error('合成文档不存在');return content;}return '# 合成阅读材料\n\n'+answer+Array.from({length:50},(_,i)=>`\n\n第 ${i+1} 段合成阅读内容，用于验证打开知识后阅读位置仍然保留。`).join('');}
   if(command==='plugin:event|listen'){listeners.set(args.handler,args);return args.handler;}
   if(command==='plugin:event|unlisten'){listeners.delete(args.eventId);return;}
-  if(command==='plugin:event|emit_to'||command==='plugin:event|emit'){window.__fixtureEvents.push({event:args.event,payload:args.payload});for(const [id,listener]of listeners)if(listener.event===args.event)callbacks.get(id)?.({event:args.event,id,payload:args.payload});return;}
+  if(command==='plugin:event|emit_to'||command==='plugin:event|emit'){window.__fixtureEvents.push({event:args.event,payload:args.payload});if(args.event==='lumen://document-changed')fixtureDocumentBus?.postMessage(args.payload);emitFixture(args.event,args.payload);return;}
   if(command.startsWith('plugin:event|'))return 1;
   if(command==='ai_cancel'){window.__fixtureAiCancelled.push(args.requestId);streamCompletionGates.get(args.requestId)?.();return;}
   if(command==='ai_chat_stream'){

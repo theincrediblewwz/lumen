@@ -9,6 +9,8 @@ mod storage;
 mod project_canvas;
 mod documents;
 mod workspace_editing;
+mod markdown_board;
+mod markdown_bridge;
 mod workspace_ai;
 mod portable_documents;
 mod library_package;
@@ -193,12 +195,25 @@ pub fn run() {
                     }
                 }
             }
+            _app.manage(markdown_bridge::Bridge::start(_app.handle().clone()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             documents::attachment_source,
             documents::attachment_attach,
             workspace_editing::document_update,
+            markdown_board::markdown_board_import,
+            markdown_board::markdown_board_edit,
+            markdown_board::markdown_board_export,
+            markdown_bridge::markdown_bridge_check,
+            markdown_bridge::markdown_bridge_inbox,
+            markdown_bridge::markdown_bridge_status,
+            markdown_bridge::markdown_bridge_send,
+            markdown_bridge::review::markdown_bridge_review,
+            markdown_bridge::review::markdown_bridge_apply_review,
+            markdown_bridge::review::markdown_bridge_ignore_review,
+            markdown_bridge::markdown_bridge_return,
+            markdown_bridge::markdown_bridge_open_comparison,
             workspace_editing::document_import,
             workspace_editing::image_document,
             documents::document_payload,

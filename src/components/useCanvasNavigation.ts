@@ -8,42 +8,20 @@ export function useCanvasNavigation(workspace: RefObject<HTMLDivElement>) {
 
   return useCallback(async (commit: () => void) => {
     const host = workspace.current;
-    const outgoing = host?.firstElementChild;
-    if (!host || !(outgoing instanceof HTMLElement) || motionDisabled() || document.hidden) {
-      active.current?.cancel();
+    active.current?.cancel();
+    if (!host?.firstElementChild || motionDisabled() || document.hidden) {
       commit();
       return;
     }
 
-    // Keep the live scene usable as soon as it mounts, including pointer capture for pan and drag.
-    const from = Number(getComputedStyle(outgoing).opacity);
-    active.current?.cancel();
-    host.dataset.canvasNavigation = 'leaving';
-    outgoing.inert = true;
-    const leave = outgoing.animate([{ opacity: from }, { opacity: 0 }], { duration: 115 * from, easing: 'ease-in', fill: 'both' });
-    active.current = leave;
-    try {
-      await leave.finished.catch(() => {});
-      if (workspace.current !== host) return;
-      flushSync(commit);
-    } finally {
-      leave.cancel();
-      outgoing.inert = false;
-      active.current = undefined;
-      delete host.dataset.canvasNavigation;
-    }
+    // Swap the live canvases in the same paint and keep the incoming canvas readable during the animation.
+    const outgoing = host.firstElementChild;
+    flushSync(commit);
     const incoming = host.firstElementChild;
-    if (!incoming || motionDisabled()) return;
-    host.dataset.canvasNavigation = 'entering';
-    const enter = incoming.animate([{ opacity: 0 }, { opacity: 1 }], {
-      duration: 205, easing: 'cubic-bezier(0.2, 0, 0, 1)', fill: 'backwards',
-    });
+    if (!incoming || incoming === outgoing) return;
+    const enter = incoming.animate([{ opacity: .92 }, { opacity: 1 }], { duration: 145, easing: 'ease-out' });
     active.current = enter;
-    const clear = () => {
-      if (active.current !== enter) return;
-      active.current = undefined;
-      delete host.dataset.canvasNavigation;
-    };
-    void enter.finished.then(clear, clear);
+    const finish = () => { if (active.current === enter) active.current = undefined; };
+    void enter.finished.then(finish, finish);
   }, [workspace]);
 }

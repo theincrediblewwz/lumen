@@ -121,8 +121,9 @@ pub fn board_load(project_id: String, board_id: String, expected_scope: Option<S
     board_snapshot(&root, &project_id, &board_id)
 }
 
-fn board_snapshot(root: &std::path::Path, project_id: &str, board_id: &str) -> Result<serde_json::Value, String> {
+pub(crate) fn board_snapshot(root: &std::path::Path, project_id: &str, board_id: &str) -> Result<serde_json::Value, String> {
     let board = storage::load_board(root, project_id, board_id)?;
+    crate::markdown_board::validate(&board)?;
     let mut value = serde_json::to_value(board).map_err(|e| e.to_string())?;
     value["_disk_revision"] = serde_json::Value::String(crate::sync::board_revision(root, project_id, board_id)?);
     Ok(value)
@@ -344,7 +345,7 @@ pub fn open_doc_external(
 }
 
 #[cfg(target_os = "windows")]
-fn open_path_os(p: &std::path::Path) -> Result<(), String> {
+pub(crate) fn open_path_os(p: &std::path::Path) -> Result<(), String> {
     // 用 explorer 打开，避免 cmd start 的引号/转义问题
     std::process::Command::new("explorer")
         .arg(p)
@@ -354,7 +355,7 @@ fn open_path_os(p: &std::path::Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn open_path_os(p: &std::path::Path) -> Result<(), String> {
+pub(crate) fn open_path_os(p: &std::path::Path) -> Result<(), String> {
     std::process::Command::new("open")
         .arg(p)
         .spawn()
@@ -363,7 +364,7 @@ fn open_path_os(p: &std::path::Path) -> Result<(), String> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn open_path_os(p: &std::path::Path) -> Result<(), String> {
+pub(crate) fn open_path_os(p: &std::path::Path) -> Result<(), String> {
     std::process::Command::new("xdg-open")
         .arg(p)
         .spawn()

@@ -9,6 +9,7 @@ import { isQuestionDoc } from '../canvas/presentation';
 import { TagDots } from './CatalogTags';
 import { SYSTEM_TAGS, type CatalogTag } from '../projectCanvas/tags';
 import { useSelectionHighlight } from './SelectionHighlight';
+import { useGrowingTextarea } from './useGrowingTextarea';
 
 const COLLAPSED_KEY = 'lumen.nodePanel.collapsed.v1';
 
@@ -34,15 +35,7 @@ function GrowArea({
   const [draft,setDraft]=useState(value);
   const change = (text: string) => { setDraft(text); onCommit(text); };
   const highlight = useSelectionHighlight(change);
-  const grow = () => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${el.scrollHeight}px`;
-  };
-  useEffect(() => {
-    grow();
-  }, [value]);
+  useGrowingTextarea(ref, draft, true);
   useEffect(()=>{if(document.activeElement!==ref.current)setDraft(value);},[value]);
   return <>
     <textarea
@@ -53,7 +46,6 @@ function GrowArea({
       onMouseUp={highlight.onMouseUp}
       placeholder={placeholder}
       rows={1}
-      onInput={grow}
       onBlur={(e) => {onCommit(e.target.value);setDraft(value);}}
       onKeyDown={(e) => {
         if (e.key === 'Escape') (e.target as HTMLTextAreaElement).blur();
@@ -114,6 +106,9 @@ export function NodePanel({
 
   /* ── 面板位置与尺寸（可拖动 + 可四边/四角拉伸），持久化到 localStorage ── */
   const asideRef = useRef<HTMLElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const topRef = useRef<HTMLDivElement>(null);
+  const docsRef = useRef<HTMLDivElement>(null);
   const heightBeforeToggle = useRef<number>();
   const heightAnimation = useRef<Animation>();
   const MIN_W = 280;
@@ -128,6 +123,25 @@ export function NodePanel({
       return null;
     }
   });
+
+  useLayoutEffect(() => {
+    const body = bodyRef.current, top = topRef.current, docs = docsRef.current;
+    if (!body || !top || !docs) return;
+    const updateScroll = () => {
+      const available = body.getBoundingClientRect().bottom - docs.getBoundingClientRect().top - body.scrollTop;
+      const minimum = Number.parseFloat(getComputedStyle(docs).minHeight);
+      body.classList.toggle('is-content-scroll', available < minimum - 1);
+    };
+    updateScroll();
+    const observer = new ResizeObserver(updateScroll);
+    observer.observe(body);
+    observer.observe(top);
+    return () => observer.disconnect();
+  }, [collapsed]);
+
+  useLayoutEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [node.id]);
 
   /** 夹紧到可视区内。
    *  坐标系统一为「视口坐标」：与 getBoundingClientRect() 同口径，配合
@@ -343,8 +357,8 @@ export function NodePanel({
       </div>
 
       {!collapsed && <>
-      <div className="np-body">
-        <div className="np-top">
+      <div className="np-body" ref={bodyRef}>
+        <div className="np-top" ref={topRef}>
         <button type="button" className="btn np-ask" onClick={()=>void openAiWindow({projectId,boardId,boardName:node.title,nodeId:node.id}).catch(e=>setActionStatus(String(e)))}><MessageCircle size={16} strokeWidth={1.7}/> 与 AI 对话</button>
         {actionStatus && <p className="np-empty" role="status">{actionStatus}</p>}
         <label className="np-label">概括标题</label>
@@ -390,7 +404,7 @@ export function NodePanel({
         </div>
         </div>
 
-        <div className="np-docs-section">
+        <div className="np-docs-section" ref={docsRef}>
         <label className="np-label">
           关联文档 {docCount > 0 && <span className="np-count">{docCount}</span>}
           <button

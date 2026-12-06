@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   useCallback,
+  type ReactNode,
   type PointerEvent as ReactPointerEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
@@ -15,7 +16,7 @@ import { parseConversationLink } from '../ai/chatCapture';
 import { generatedDocument } from '../reader/documentPolicy';
 import { localDocumentPath } from '../reader/documentLink';
 import { openReaderWindow } from '../reader/windowManager';
-import { Download } from 'lucide-react';
+import { Download, Pencil } from 'lucide-react';
 import { api,type BoardNode } from '../api';
 import type {DocumentMetadata} from '../documents/core';
 import {useDocumentImages} from '../documents/useDocumentImages';
@@ -67,6 +68,8 @@ export function ReaderView({
   markdown,
   docKey,
   onClose,
+  onEdit,
+  children,
   standalone = false,
   guessMath = false,
   platform = '',
@@ -77,6 +80,8 @@ export function ReaderView({
   markdown: string;
   docKey: string;
   onClose?: () => void;
+  onEdit?: () => void;
+  children?: ReactNode;
   standalone?: boolean;
   guessMath?: boolean;
   /** 独立窗口时用于自绘标题栏（'macos' 留红绿灯位；其它画 Win 三键） */
@@ -119,8 +124,13 @@ export function ReaderView({
   const tocCollapsed = !!prefs.tocCollapsed;
 
   const { html, toc } = useMemo(
-    () => {const masked=maskNodeRefs(markdown);const rendered=attachment?renderRichMarkdown(masked.text,attachment,images.urls):renderMarkdown(masked.text, undefined, { guessMath: guessMath && !generatedDocument(docKey) });return {...rendered,html:unmaskNodeRefs(rendered.html,masked.ids,id=>referenceNodes.find(n=>n.id===id)?.title??null)};},
-    [markdown, guessMath, docKey,referenceNodes,attachment,images.urls],
+    () => {
+      const masked = maskNodeRefs(markdown);
+      const rendered = attachment ? renderRichMarkdown(masked.text, attachment, images.urls, !double)
+        : renderMarkdown(masked.text, undefined, { guessMath: guessMath && !generatedDocument(docKey), foldHeadings: !double });
+      return { ...rendered, html: unmaskNodeRefs(rendered.html, masked.ids, id => referenceNodes.find(n => n.id === id)?.title ?? null) };
+    },
+    [markdown, guessMath, docKey, referenceNodes, attachment, images.urls, double],
   );
 
   useEffect(() => savePrefs(prefs), [prefs]);
@@ -324,8 +334,11 @@ export function ReaderView({
     const heads = contentRef.current?.querySelectorAll<HTMLElement>('.md-heading');
     if (heads) {
       let cur = '';
-      for (const h of Array.from(heads)) {
-        if (h.offsetTop - el.scrollTop <= 80) cur = h.id;
+      const top = el.getBoundingClientRect().top;
+      for (const h of heads) {
+        const rect = h.getBoundingClientRect();
+        if (!rect.height) continue;
+        if (rect.top - top <= 80) cur = h.id;
         else break;
       }
       if (cur) setActiveSlug(cur);
@@ -462,6 +475,9 @@ export function ReaderView({
         )}
         <h1 className="reader-title" title={title} {...(standalone ? { 'data-tauri-drag-region': true } : {})}>{title}</h1>
         <div className="reader-tools">
+          {onEdit && <button type="button" className="reader-btn reader-edit-button" title="编辑关联文档" onClick={onEdit}>
+            <Pencil size={15} aria-hidden="true" />编辑
+          </button>}
           <button type="button" className="reader-btn" aria-label={attachment?'导出 Markdown 与图片包':'导出 Markdown'} title={attachment?'导出 Markdown 与图片包':'导出 Markdown'} onClick={()=>void (attachment?exportDocument(projectId,boardId,docKey.split('/').slice(2).join('/'),title):exportMarkdown(projectId,boardId,docKey.split('/').slice(2).join('/'),title)).then(path=>path&&setSourceStatus(`已导出：${path}`)).catch(e=>setSourceStatus(String(e)))}><Download size={17} strokeWidth={1.7}/></button>
           <button type="button" className="reader-btn" title={attachment?'摘录正文；图片与原件仍在来源节点':'存入知识库'} onClick={() => void openKnowledge(undefined, undefined, { title: title.slice(0,200), body: markdown, source: `学习文档：${title} · ${docKey}${attachment?'（文字摘录，图片与原件保留在来源文档）':''}`, authorship: 'source' })}>{attachment?'摘录文字':'存入知识库'}</button>
           <div className="reader-seg">
@@ -581,12 +597,13 @@ export function ReaderView({
               {toc.map((item: TocItem, i) => (
                 <li
                   key={`${item.slug}-${i}`}
-                  className={`reader-toc-item lvl-${item.level}${activeSlug === item.slug ? ' is-active' : ''}`}
+                  className={`reader-toc-item lvl-${Math.min(item.level, 6)}${activeSlug === item.slug ? ' is-active' : ''}`}
                 >
                   <button
                     type="button"
                     onClick={() => jump(item.slug)}
                     title={item.text}
+                    data-heading-level={item.level > 6 ? item.level : undefined}
                     dangerouslySetInnerHTML={{ __html: item.html }}
                   />
                 </li>
@@ -619,6 +636,10 @@ export function ReaderView({
           <div ref={bodyRef} className="reader-body" onScroll={onScroll} onClick={event=>{
             const node=(event.target as HTMLElement).closest<HTMLElement>('.node-ref')?.dataset.nodeId;if(node){event.preventDefault();void jumpToNode({projectId,boardId,nodeId:node});return;}
             const href = (event.target as HTMLElement).closest('a')?.getAttribute('href');
+            if (!double && href?.startsWith('#') && href.length > 1 && contentRef.current) {
+              try { if (scrollToSlug(contentRef.current, decodeURIComponent(href.slice(1)))) event.preventDefault(); } catch { /* Malformed fragment. */ }
+              return;
+            }
             if(href && !/^[a-z][a-z0-9+.-]*:/i.test(href) && /\.md(?:#|$)/i.test(href)){
               event.preventDefault();const path=localDocumentPath(href);
               if(!path){setSourceStatus('文档链接不在当前白板内，当前阅读已保留。');return;}
@@ -660,6 +681,7 @@ export function ReaderView({
           )}
         </div>
       </div>
+      {children}
     </div>
   );
 }

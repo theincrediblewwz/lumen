@@ -613,6 +613,7 @@ fn apply_full_at(
         return Err("白板已被修改，本批未写入，请重新发送".into());
     }
     let mut board = storage::load_board(root, p, b)?;
+    crate::markdown_board::ensure_graph(&board)?;
     let previous_edges = board
         .edges
         .iter()

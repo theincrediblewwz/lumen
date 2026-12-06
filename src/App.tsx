@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Minimize2 } from 'lucide-react';
-import { api, pickStorageDir, type AppInfo, type BoardEdge, type BoardFile, type BoardMeta, type BoardNode, type ProjectMeta } from './api';
+import { FileText, Minimize2 } from 'lucide-react';
+import { open, save } from '@tauri-apps/plugin-dialog';
+import { api, pickStorageDir, rememberBoardRevision, type AppInfo, type BoardEdge, type BoardFile, type BoardMeta, type BoardNode, type MarkdownBridgeIncoming, type ProjectMeta } from './api';
 import { ContextMenu, type ContextMenuState } from './components/ContextMenu';
 import { TitleBar } from './components/TitleBar';
 import { ProjectCanvas } from './components/ProjectCanvas';
 import { ProjectCoverPicker } from './components/ProjectCoverPicker';
 import { ProjectPath } from './components/ProjectPath';
 import { CanvasTabs } from './components/CanvasTabs';
-import { canvasTabKey, loadLockedTabs, rememberCanvasTab, saveLockedTabs, type CanvasTab } from './canvasTabs';
+import { canvasTabKey, loadLockedTabs, moveCanvasTab, rememberCanvasTab, saveLockedTabs, type CanvasTab } from './canvasTabs';
 import { useCanvasNavigation } from './components/useCanvasNavigation';
 import { TagEditor, TagFilter } from './components/CatalogTags';
 import { ConfirmAction } from './components/ConfirmAction';
 import { BoardCanvas } from './components/BoardCanvas';
+import { MarkdownDocumentCanvas } from './components/MarkdownDocumentCanvas';
 import { ReaderOverlay } from './components/ReaderOverlay';
 import { AiFab } from './components/AiFab';
 import { WorkspaceAssistant } from './components/WorkspaceAssistant';
@@ -30,6 +32,8 @@ import { getSyncStatus, startForegroundSync } from './sync/service';
 import { KnowledgeLibrary } from './components/KnowledgeLibrary';
 import type { KnowledgeDraft } from './knowledge/store';
 import {exportBoardPackage,importBoardPackage} from './documents/client';
+import { applyMarkdownPatch, bytePatch, documentText, type MarkdownPatch } from './documents/structure';
+import { exportMarkdownDocumentHtml } from './documents/exportHtml';
 import {exportLibraryPackage,restoreLibraryPackage,applyLibraryPreferences} from './libraryPackages';
 
 import { applyPins, loadFavorites, saveFavorites } from './favorites';
@@ -39,7 +43,7 @@ import { EMPTY_COVERS, readCover, type CoverTarget } from './projectCanvas/cover
 import { allTags, assignedTags, colorTag, NO_TAGS, tagKey, type TagDefinition, type TagTarget } from './projectCanvas/tags';
 
 type Phase = 'loading' | 'setup' | 'ready';
-type AppMenuState = ContextMenuState & { source?: 'titlebar' | 'create' };
+type AppMenuState = ContextMenuState & { source?: 'titlebar' | 'create' | 'import' };
 type CoverEdit = { target: CoverTarget; name: string; current: string | null; scope: string; trigger?: HTMLElement | null };
 
 type Editing =
@@ -144,12 +148,12 @@ export default function App() {
     [projects, layout, boardIdsByProject, favorites]);
   const rememberBoardIds = useCallback((projectId: string, rows: BoardMeta[]) => {
     setBoardIdsByProject(previous => ({ ...previous, [projectId]: rows.map(row => row.id) }));
-    const names = new Map(rows.map(row => [row.id, row.name]));
+    const known = new Map(rows.map(row => [row.id, row]));
     setTabs(tabs => tabs.flatMap(tab => {
       if (tab.projectId !== projectId || !tab.boardId) return [tab];
-      const name = names.get(tab.boardId);
-      if (name === undefined) return [];
-      return [tab.name === name ? tab : { ...tab, name }];
+      const row = known.get(tab.boardId);
+      if (!row) return [];
+      return [tab.name === row.name && tab.kind === row.kind ? tab : { ...tab, name: row.name, kind: row.kind }];
     }));
   }, [setTabs]);
   const toggleFavorite = (kind: 'projects' | 'boards', id: string) => {
@@ -176,8 +180,15 @@ export default function App() {
   const setActiveBoard = useCallback((board: BoardFile | null) => {
     activeBoardRef.current = board;
     setActiveBoardState(board);
-    if (board) setTabs(tabs => rememberCanvasTab(tabs, { projectId: board.projectId, boardId: board.id, name: board.name }));
+    if (board) setTabs(tabs => rememberCanvasTab(tabs, { projectId: board.projectId, boardId: board.id,
+      name: board.name, kind: board.markdownDocument ? 'markdown' : undefined }));
   }, [setTabs]);
+  const activeMarkdown = activeBoard?.markdownDocument;
+  const markdownBoardId = activeMarkdown ? activeBoard?.id : undefined;
+  const boardProjectId = activeBoard?.projectId;
+  const bridgeTarget = useMemo(() => markdownBoardId && boardProjectId && canvasScope
+    ? { boardId: markdownBoardId, projectId: boardProjectId, scope: canvasScope } : undefined,
+  [markdownBoardId, boardProjectId, canvasScope]);
   const currentTab = activeProject ? canvasTabKey({ projectId: activeProject.id, boardId: activeBoard?.id }) : undefined;
   const visibleTab = !knowledgeOpen && tabs.some(tab => canvasTabKey(tab) === currentTab) ? currentTab : undefined;
   const [boardGeneration,setBoardGeneration] = useState(0);
@@ -201,7 +212,7 @@ export default function App() {
     }, exportNotice.fading ? 240 : 3000);
     return () => window.clearTimeout(timer);
   }, [exportNotice]);
-  const reportNotice = (text: string) => setExportNotice({ text, fading: false });
+  const reportNotice = useCallback((text: string) => setExportNotice({ text, fading: false }), []);
   const onKnowledgeEditingChange = useCallback((editing: boolean) => {
     knowledgeEditing.current = editing;
     if (!editing) setError(previous => previous === '当前写作尚未保存，请保存或取消写作后再关闭窗口。' ? null : previous);
@@ -300,7 +311,7 @@ export default function App() {
   useEffect(()=>{const flush=()=>{if(pendingBoards.current.size&&!syncLockRef.current)void flushBoards().catch(e=>setError(String(e)));};window.addEventListener('blur',flush);return()=>window.removeEventListener('blur',flush);},[flushBoards]);
   useEffect(()=>registerEditorFlush(async()=>{
     if(syncLockRef.current)throw new Error('主窗口正在保存或同步，请稍后重试');
-    if(pointerActiveRef.current||(isEditableTarget(document.activeElement)&&!document.activeElement?.closest('.ai-root,.conversation-import')))throw new Error('正在编辑内容，请先完成本次操作后重试');
+    if(pointerActiveRef.current||document.querySelector('.markdown-section-editor, .markdown-document-canvas[aria-busy="true"]')||(isEditableTarget(document.activeElement)&&!document.activeElement?.closest('.ai-root,.conversation-import')))throw new Error('正在编辑内容，请先完成本次操作后重试');
     window.dispatchEvent(new CustomEvent('lumen:sync-edit-lock',{detail:true}));
     try{await flushBoards();}catch(error){window.dispatchEvent(new CustomEvent('lumen:sync-edit-lock',{detail:false}));throw error;}
   }),[flushBoards]);
@@ -380,7 +391,7 @@ export default function App() {
         let expiry: ReturnType<typeof setTimeout> | undefined;
         try {
           if (!Number.isFinite(deadline) || Date.now() >= deadline) throw new Error('保存请求已过期，请重试');
-          if (syncLockRef.current || pointerActiveRef.current || (isEditableTarget(document.activeElement) && !document.activeElement?.closest('.ai-root,.conversation-import')))
+          if (syncLockRef.current || pointerActiveRef.current || document.querySelector('.markdown-section-editor, .markdown-document-canvas[aria-busy="true"]') || (isEditableTarget(document.activeElement) && !document.activeElement?.closest('.ai-root,.conversation-import')))
             throw new Error('主窗口正在操作或同步，请稍后保存');
           remoteLockId = requestId;
           window.dispatchEvent(new CustomEvent('lumen:sync-edit-lock', { detail: true }));
@@ -534,6 +545,45 @@ export default function App() {
       })),
     [leaveKnowledge, flushBoards, readCatalog, acceptCatalog, rememberBoardIds, knowledgeOpen, setActiveBoard, switchCanvas],
   );
+
+  const [bridgeReview, setBridgeReview] = useState<{ id: string; boardId: string; projectId: string; scope: string; nonce: number }>();
+  const onBridgeIncoming = useRef<(rows: MarkdownBridgeIncoming[]) => void>(() => {});
+  onBridgeIncoming.current = rows => {
+    const incoming = rows.at(-1);
+    if (!incoming) return;
+    setTabs(current => rows.reduce((tabs, { target, name }) => rememberCanvasTab(tabs, {
+      projectId: target.projectId, boardId: target.boardId, name, kind: 'markdown',
+    }), current));
+    if (incoming.reviewId) setBridgeReview({ ...incoming.target, id: incoming.reviewId, nonce: Date.now() });
+    const description = incoming.reviewId ? `「${incoming.name}」收到待审回传`
+      : rows.length === 1 ? `已收到 TextCompare 稿件「${incoming.name}」` : `已收到 ${rows.length} 份 TextCompare 稿件`;
+    if (busyRef.current || syncLockRef.current || knowledgeOpen || editingRef.current || deletion || settingsOpen
+        || document.querySelector('.document-editor-modal, .reader-overlay, .board-canvas-live[aria-busy="true"], [aria-modal="true"]')) {
+      reportNotice(`${description}，可从标签页打开`);
+      return;
+    }
+    const board = activeBoardRef.current;
+    if (board?.id === incoming.target.boardId && board.projectId === incoming.target.projectId) {
+      reportNotice(description);
+      return;
+    }
+    jumpTo(incoming.target.projectId, incoming.target.boardId, null, () => reportNotice(description));
+  };
+
+  useEffect(() => {
+    if (phase !== 'ready' || !canvasScope || !('__TAURI_INTERNALS__' in window)) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    const drain = () => void api.markdownBridgeInbox(canvasScope).then(rows => {
+      if (active) onBridgeIncoming.current(rows);
+    }).catch(error => { if (active) setError(String(error)); });
+    void import('@tauri-apps/api/event').then(({ listen }) => listen('lumen://markdown-bridge-incoming', drain)).then(stop => {
+      if (!active) { stop(); return; }
+      unlisten = stop;
+      drain();
+    }).catch(error => { if (active) setError(String(error)); });
+    return () => { active = false; unlisten?.(); };
+  }, [phase, canvasScope]);
 
   useEffect(() => {
     const onCustom = (e: Event) => {
@@ -893,6 +943,64 @@ export default function App() {
 
   const safeName = (s: string) => s.replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || 'board';
 
+  const importMarkdown = () => leaveKnowledge(() => void withBusy(async () => {
+    if (!canvasScope) throw new Error('请先打开资料库');
+    const path = await open({ title: '选择 Markdown 文档', multiple: false,
+      filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }] });
+    if (typeof path !== 'string') return;
+    await flushBoards();
+    routeGeneration.current++;
+    const board = await api.markdownBoardImport(activeProjectRef.current?.id ?? null, path, canvasScope);
+    const [catalog, rows] = await Promise.all([readCatalog(false), api.boardsList(board.projectId)]);
+    const project = catalog.rows.find(row => row.id === board.projectId);
+    if (!project) throw new Error('文档已导入，请刷新项目列表后打开');
+    await switchCanvas(() => {
+      acceptCatalog(catalog);
+      rememberBoardIds(project.id, rows);
+      activeProjectRef.current = project;
+      setActiveProject(project);
+      setBoards(rows);
+      setActiveBoard(board);
+      setFocusNode(null);
+    });
+  }));
+
+  const editMarkdown = async (patch: MarkdownPatch, reviewId?: string) => {
+    const board = activeBoardRef.current;
+    if (!board?.markdownDocument || !board._disk_revision || !canvasScope || syncLockRef.current) {
+      throw new Error('当前文档正在同步或已切换，请先保留章节草稿');
+    }
+    const source = documentText(board.markdownDocument);
+    const next = applyMarkdownPatch(source, patch);
+    const revision = reviewId
+      ? await api.markdownBridgeApplyReview({ projectId: board.projectId, boardId: board.id, scope: canvasScope }, reviewId, board._disk_revision)
+      : await api.markdownBoardEdit(board.projectId, board.id, canvasScope, board._disk_revision, bytePatch(source, patch));
+    const updated = { ...board, _disk_revision: revision, markdownDocument: {
+      ...board.markdownDocument, edited: next === board.markdownDocument.original ? undefined : next,
+    } };
+    rememberBoardRevision(updated);
+    if (activeBoardRef.current === board) setActiveBoard(updated);
+  };
+
+  const exportCombinedMarkdown = () => void withBusy(async () => {
+    const board = activeBoardRef.current;
+    if (!board?.markdownDocument || !canvasScope) return;
+    const destination = await save({ title: '合成为 Markdown', defaultPath: `${safeName(board.name)}-文档.md`,
+      filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }] });
+    if (!destination) return;
+    await api.markdownBoardExport(board.projectId, board.id, destination, canvasScope);
+    reportNotice(`已导出到：${destination}`);
+  });
+
+  const checkTextCompare = async () => {
+    try {
+      const status = await api.markdownBridgeCheck(bridgeTarget);
+      const message = status.listenerProblem ? `${status.message}。${status.listenerProblem}。` : status.message;
+      if (status.online && !status.listenerProblem) { setError(null); reportNotice(message); }
+      else setError(message);
+    } catch (error) { setError(String(error)); }
+  };
+
   const doExport = (kind: 'md' | 'html' | 'svg' | 'png') =>
     withBusy(async () => {
       const b = activeBoard;
@@ -903,7 +1011,8 @@ export default function App() {
         if (kind === 'md') {
           saved = await api.exportText(activeProject.id, b.id, `${base}.md`, exportMarkdown(b));
         } else if (kind === 'html') {
-          saved = await api.exportText(activeProject.id, b.id, `${base}.html`, exportHtml(b));
+          const html = b.markdownDocument ? exportMarkdownDocumentHtml(b.name, documentText(b.markdownDocument)) : exportHtml(b);
+          saved = await api.exportText(b.projectId, b.id, `${base}.html`, html);
         } else {
           // SVG/PNG 用当前主题色
           const themed = {
@@ -965,6 +1074,22 @@ export default function App() {
     ];
   };
 
+  const importItems = (): Extract<ContextMenuState['items'][number], { type: 'item' }>[] => {
+    const target = activeBoard && !activeMarkdown ? activeBoard : null;
+    return [
+      { type: 'item', label: '文档展开模式…', disabled: phase !== 'ready' || !canvasScope, onClick: importMarkdown },
+      { type: 'item', label: '检查 TextCompare 在线状态', onClick: () => void checkTextCompare() },
+      { type: 'item', label: '项目/全库资料包（恢复到新目录）…', onClick: restoreLibrary },
+      { type: 'item', label: '白板资料包…', disabled: !activeProject, onClick: () => activeProject && leaveKnowledge(() => void withBusy(async () => {
+        const board = await importBoardPackage(activeProject.id);
+        if (board) { await refreshBoards(activeProject.id); setActiveBoard(board); setBoardGeneration(n => n + 1); }
+      })) },
+      { type: 'item', label: target ? '对话 → 当前白板…' : '对话 → 新白板…', disabled: !activeProject,
+        onClick: () => activeProject && leaveKnowledge(() => setImportTarget({ projectId: activeProject.id,
+          ...(target ? { boardId: target.id, boardName: target.name } : {}) })) },
+    ];
+  };
+
   const appMenu = (e: React.MouseEvent) =>
     openAt(e, [
       { type: 'info', text: '脉络 Lumen' },
@@ -977,20 +1102,21 @@ export default function App() {
           else { setKnowledgeTarget({}); setKnowledgeOpen(true); }
         } },
       ] : []),
-      { type: 'group', label: '导入', items: [
-        {type:'item',label:'项目/全库资料包（恢复到新目录）…',onClick:restoreLibrary},
-        {type:'item',label:'白板资料包…',disabled:!activeProject,onClick:()=>activeProject&&leaveKnowledge(()=>void withBusy(async()=>{const board=await importBoardPackage(activeProject.id);if(board){await refreshBoards(activeProject.id);setActiveBoard(board);setBoardGeneration(n=>n+1);}}))},
-        {type:'item',label:activeBoard?'对话 → 当前白板…':'对话 → 新白板…',disabled:!activeProject,onClick:()=>activeProject&&leaveKnowledge(()=>setImportTarget({projectId:activeProject.id,...(activeBoard?{boardId:activeBoard.id,boardName:activeBoard.name}:{})}))},
-      ] },
+      { type: 'group', label: '导入', items: importItems() },
       { type: 'group', label: '导出', items: [
               {type:'item',label:'备份全部内容…',onClick:()=>exportLibrary()},
               {type:'item',label:'导出当前项目…',disabled:!activeProject,onClick:()=>activeProject&&exportLibrary(activeProject)},
               ...(activeBoard ? [
               {type:'item',label:'完整白板资料包（含原件）',onClick:()=>void withBusy(async()=>{const saved=await exportBoardPackage(activeBoard.projectId,activeBoard.id,activeBoard.name);if(saved)reportNotice(`已导出到：${saved}`);})},
-              { type: 'item', label: 'Markdown · 保留层级', onClick: () => doExport('md') },
-              { type: 'item', label: 'HTML · 离线阅读', onClick: () => doExport('html') },
-              { type: 'item', label: 'SVG · 矢量图', onClick: () => doExport('svg') },
-              { type: 'item', label: 'PNG · 图片', onClick: () => doExport('png') },
+              ...(activeMarkdown ? [
+                { type: 'item', label: '合成为 Markdown…', onClick: exportCombinedMarkdown },
+                { type: 'item', label: 'HTML · 可折叠离线阅读', onClick: () => doExport('html') },
+              ] : [
+                { type: 'item', label: 'Markdown · 保留层级', onClick: () => doExport('md') },
+                { type: 'item', label: 'HTML · 离线阅读', onClick: () => doExport('html') },
+                { type: 'item', label: 'SVG · 矢量图', onClick: () => doExport('svg') },
+                { type: 'item', label: 'PNG · 图片', onClick: () => doExport('png') },
+              ]),
               ] as Extract<ContextMenuState['items'][number], {type:'item'}>[] : []),
             ] },
       ...(activeBoard ? [{ type: 'item', label: '快照与恢复…', onClick: () => setSnapshotOpen(true) }] as ContextMenuState['items'] : []),
@@ -1064,7 +1190,7 @@ export default function App() {
         if (activeProject) setTagEdit({ target: { kind: 'board', id: b.id, projectId: activeProject.id }, name: b.name });
       } },
       ...(activeProject ? linkMenu(boardCardId(activeProject.id, b.id)) : []),
-      { type:'item',label:'导入对话生成树…',onClick:()=>activeProject&&leaveKnowledge(()=>setImportTarget({projectId:activeProject.id,boardId:b.id,boardName:b.name})) },
+      ...(b.kind !== 'markdown' ? [{ type:'item' as const,label:'导入对话生成树…',onClick:()=>activeProject&&leaveKnowledge(()=>setImportTarget({projectId:activeProject.id,boardId:b.id,boardName:b.name})) }] : []),
       {
         type: 'item',
         label: '重命名',
@@ -1167,24 +1293,36 @@ export default function App() {
         brand="脉络"
         onMenu={appMenu}
         menuOpen={menu?.source === 'titlebar'}
+        onImport={event => openAt(event, importItems(), { source: 'import' })}
+        importOpen={menu?.source === 'import'}
         onHome={() => navigateProject(null)}
         onSettings={() => setSettingsOpen(true)}
         onFullscreen={enterFullscreen}
         fullscreen={fullscreen}
         fadeToCanvas={!knowledgeOpen}
-        boardAction={activeBoard && !knowledgeOpen && <span className="titlebar-board-action" ref={setBoardActionSlot}/>}
-        filter={!knowledgeOpen && !branchFocusActive && <TagFilter key={filterKey} tags={tags} active={tagFilter}
+        boardAction={activeBoard && !knowledgeOpen && (activeMarkdown
+          ? <span className="titlebar-markdown-kind" title="Markdown 文档白板" aria-label="Markdown 文档白板" role="img"><FileText size={17} /><span>Markdown</span></span>
+          : <span className="titlebar-board-action" ref={setBoardActionSlot}/>)}
+        filter={!activeMarkdown && !knowledgeOpen && !branchFocusActive && <TagFilter key={filterKey} tags={tags} active={tagFilter}
           onChange={ids => setTagFilters(old => ({ ...old, [filterKey]: ids }))} />}
         onToggleIndex={knowledgeOpen ? () => setKnowledgeIndexCollapsed(value => !value) : undefined}
         indexCollapsed={knowledgeIndexCollapsed}
         path={<ProjectPath path={knowledgeOpen ? [] : projectTrail} board={knowledgeOpen ? '知识库' : activeBoard?.name} onNavigate={navigateProject}
           onCopy={copyProjectPath} onMenu={(event, path) => openAt(event, [{ type: 'item', label: '复制完整路径', onClick: () => void copyProjectPath(path) }])} />}
-        tabs={<CanvasTabs tabs={tabs} activeKey={visibleTab} onOpen={openTab} onClose={closeTab} onMenu={tabMenu} />}
+        tabs={<CanvasTabs tabs={tabs} activeKey={visibleTab} onOpen={openTab} onClose={closeTab} onMenu={tabMenu}
+          onReorder={(from, to) => setTabs(tabs => moveCanvasTab(tabs, from, to))} />}
       />
 
       <div className="workspace" id="canvas-workspace" ref={workspace} role={visibleTab ? 'tabpanel' : undefined}
         aria-label={visibleTab ? activeBoard?.name ?? activeProject?.name : undefined}>
-        {knowledgeOpen ? <KnowledgeLibrary boardId={activeBoard?.id} boardName={activeBoard?.name} boardPolicy={activeBoard?._sync_content_policy} indexCollapsed={knowledgeIndexCollapsed} {...knowledgeTarget} onEditingChange={onKnowledgeEditingChange} onNavigationReady={registerKnowledgeNavigation} onClose={() => { setKnowledgeOpen(false); setError(null); }} /> : activeBoard ? (
+        {knowledgeOpen ? <KnowledgeLibrary boardId={activeBoard?.id} boardName={activeBoard?.name} boardPolicy={activeBoard?._sync_content_policy} indexCollapsed={knowledgeIndexCollapsed} {...knowledgeTarget} onEditingChange={onKnowledgeEditingChange} onNavigationReady={registerKnowledgeNavigation} onClose={() => { setKnowledgeOpen(false); setError(null); }} /> : activeBoard && activeMarkdown ? (
+          <MarkdownDocumentCanvas key={`${currentTab}:${boardGeneration}`} name={activeBoard.name} source={documentText(activeMarkdown)}
+            storageKey={`lumen.markdown-view.v1:${JSON.stringify([canvasScope || root, activeBoard.projectId, activeBoard.id])}`}
+            syncLocked={syncLocked} fullscreen={fullscreen} onEdit={editMarkdown} onExport={exportCombinedMarkdown}
+            bridgeTarget={bridgeTarget} bridgeTransferId={activeBoard.markdownBridgeTransferId} onNotice={reportNotice}
+            reviewSignal={bridgeReview?.boardId === activeBoard.id && bridgeReview.projectId === activeBoard.projectId
+              && bridgeReview.scope === canvasScope ? bridgeReview : undefined} />
+        ) : activeBoard ? (
           <BoardCanvas
             key={`${currentTab}:${boardGeneration}`}
             board={activeBoardRef.current ?? activeBoard}
@@ -1247,7 +1385,7 @@ export default function App() {
       {(error || archiveStatus) && <div className={`error-bar${error ? '' : ' is-information'}`} role="status">{error || archiveStatus}</div>}
       {!error && !archiveStatus && exportNotice && <div className={`error-bar is-information export-notice${exportNotice.fading ? ' is-fading' : ''}`} role="status">{exportNotice.text}</div>}
       {fullscreenExit}
-      {activeBoard&&!knowledgeOpen&&!branchFocusActive&&<button className={`board-save-state is-${saveState}`} title="内容自动保存 · Cmd/Ctrl+S立即保存" onClick={()=>void flushBoards().catch(e=>setError(String(e)))}>{saveState==='saved'?'已保存':saveState==='saving'?'保存中…':saveState==='error'?'保存失败 · 点击重试':'等待保存…'}</button>}
+      {activeBoard&&!activeMarkdown&&!knowledgeOpen&&!branchFocusActive&&<button className={`board-save-state is-${saveState}`} title="内容自动保存 · Cmd/Ctrl+S立即保存" onClick={()=>void flushBoards().catch(e=>setError(String(e)))}>{saveState==='saved'?'已保存':saveState==='saving'?'保存中…':saveState==='error'?'保存失败 · 点击重试':'等待保存…'}</button>}
       {syncLocked&&<div className="sync-edit-lock" role="status">正在保存并同步资料…</div>}
 
       {menu && <ContextMenu state={menu} onClose={() => setMenu(null)} />}
@@ -1296,13 +1434,13 @@ export default function App() {
         projectId={activeProject?.id ?? null}
         boardId={activeBoard?.id ?? null}
         boardName={activeBoard?.name ?? null}
-        suspended={knowledgeOpen || !activeBoard || branchFocusActive}
+        suspended={knowledgeOpen || !activeBoard || !!activeMarkdown || branchFocusActive}
         onBoardSettings={()=>window.dispatchEvent(new CustomEvent('lumen:board-settings',{detail:activeBoard?.id}))}
       />
       <WorkspaceAssistant key={canvasScope} open={workspaceAiOpen} scope={canvasScope} onClose={() => setWorkspaceAiOpen(false)}
         context={{
           project: activeProject ? { id: activeProject.id, path: projectTrail.map(project => project.name).join(' / ') } : undefined,
-          board: activeBoard ? { id: activeBoard.id, name: activeBoard.name } : undefined,
+          board: activeBoard && !activeMarkdown ? { id: activeBoard.id, name: activeBoard.name } : undefined,
         }}
         onOpenLocation={location => location.boardId ? void openBoard(location.projectId, location.boardId) : navigateProject(location.projectId)} />
     </div>

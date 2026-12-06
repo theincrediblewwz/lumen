@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api } from './api';
 import { DocumentReaderView } from './components/DocumentReaderView';
 import { documentPayload } from './documents/client';
@@ -6,6 +7,7 @@ import type { DocumentPayload } from './documents/core';
 import { loadSettings, applySettings, subscribeSettings } from './settings';
 import { REFRESH_READER_EVENT, type OpenReaderArgs } from './reader/windowManager';
 import { loadWritePolicy } from './ai/boardOperations';
+import { watchDocumentChanges } from './documents/events';
 
 /**
  * 独立阅读窗口的根组件（M4-4）。从 URL query 读取 project/board/path，
@@ -42,11 +44,33 @@ export function ReaderApp() {
   }, []);
 
   useEffect(() => {
+    if (!('__TAURI_INTERNALS__' in window)) return;
+    let active = true;
+    let closing = false;
+    let stop: (() => void) | undefined;
+    void getCurrentWindow().onCloseRequested(async event => {
+      if (closing) { event.preventDefault(); return; }
+      closing = true;
+      const pending: Promise<void>[] = [];
+      const allowed = window.dispatchEvent(new CustomEvent('lumen:before-window-close', { cancelable: true, detail: { pending } }));
+      try {
+        await Promise.all(pending);
+        if (!allowed) { event.preventDefault(); closing = false; }
+      } catch {
+        event.preventDefault();
+        closing = false;
+      }
+    }).then(unlisten => { if (active) stop = unlisten; else unlisten(); }).catch(() => {});
+    return () => { active = false; stop?.(); };
+  }, []);
+
+  useEffect(() => {
     document.title = `${title} — 脉络 Lumen`;
     let alive = true,epoch=0;const stops:Array<()=>void>=[];
     const scope=loadWritePolicy().then(policy=>policy.scope??undefined);
-    const read=()=>{const current=++epoch;void scope.then(s=>documentPayload(projectId,boardId,path,s)).then(payload=>{if(alive&&current===epoch)setState({kind:'ok',payload});}).catch(e=>{if(alive&&current===epoch)setState({kind:'error',msg:String(e)});});};
-    const refresh=(target?:OpenReaderArgs)=>{if(!target||(target.projectId===projectId&&target.boardId===boardId&&target.path===path))read();};
+    const read=()=>{const current=++epoch;void scope.then(s=>documentPayload(projectId,boardId,path,s)).then(payload=>{if(alive&&current===epoch)setState({kind:'ok',payload});}).catch(e=>{if(alive&&current===epoch)setState(previous=>previous.kind==='ok'?previous:{kind:'error',msg:String(e)});});};
+    const refresh=(target?:Pick<OpenReaderArgs,'projectId'|'boardId'|'path'>)=>{if(!target||(target.projectId===projectId&&target.boardId===boardId&&target.path===path))read();};
+    const stopDocuments = watchDocumentChanges(change => refresh(change));
     const local=(event:Event)=>refresh((event as CustomEvent<OpenReaderArgs>).detail);
     window.addEventListener(REFRESH_READER_EVENT,local);read();
     if('__TAURI_INTERNALS__' in window)void import('@tauri-apps/api/event').then(async({listen})=>{
@@ -54,7 +78,7 @@ export function ReaderApp() {
       await Promise.all([listen<OpenReaderArgs>(REFRESH_READER_EVENT,e=>refresh(e.payload)).then(retain),listen('lumen://library-changed',()=>read()).then(retain)]);
     }).catch(e=>{if(alive)setState({kind:'error',msg:`无法监听文档更新：${String(e)}`});});
     return () => {
-      alive = false;epoch++;stops.forEach(stop=>stop());window.removeEventListener(REFRESH_READER_EVENT,local);
+      alive = false;epoch++;stopDocuments();stops.forEach(stop=>stop());window.removeEventListener(REFRESH_READER_EVENT,local);
     };
   }, [projectId, boardId, path, title]);
 

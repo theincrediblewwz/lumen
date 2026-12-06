@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DocumentReaderView } from './DocumentReaderView';
 import { documentPayload } from '../documents/client';
 import type { DocumentPayload } from '../documents/core';
+import { watchDocumentChanges } from '../documents/events';
 import { OPEN_READER_EVENT, type OpenReaderArgs } from '../reader/windowManager';
 
 /**
@@ -11,6 +12,7 @@ import { OPEN_READER_EVENT, type OpenReaderArgs } from '../reader/windowManager'
  * 拉取文档内容并以浮层呈现 ReaderView。真机 Tauri 下正常路径走独立窗口，不经这里。
  */
 export function ReaderOverlay({ guessMath = false, suspended = false }: { guessMath?: boolean; suspended?: boolean }) {
+  const overlay = useRef<HTMLDivElement>(null);
   const [args, setArgs] = useState<OpenReaderArgs | null>(null);
   const [state, setState] = useState<
     { kind: 'loading' } | { kind: 'ok'; payload: DocumentPayload } | { kind: 'error'; msg: string }
@@ -29,27 +31,47 @@ export function ReaderOverlay({ guessMath = false, suspended = false }: { guessM
   useEffect(() => {
     if (!args) return;
     let alive = true;
-    documentPayload(args.projectId, args.boardId, args.path)
-      .then((payload) => alive && setState({ kind: 'ok', payload }))
-      .catch((err) => alive && setState({ kind: 'error', msg: String(err) }));
+    let generation = 0;
+    let scope: string | undefined;
+    const read = () => {
+      const request = ++generation;
+      void documentPayload(args.projectId, args.boardId, args.path, scope).then(payload => {
+        if (!alive || request !== generation) return;
+        scope = payload.scope;
+        setState({ kind: 'ok', payload });
+      }).catch(error => {
+        if (alive && request === generation) setState(previous => previous.kind === 'ok' ? previous : { kind: 'error', msg: String(error) });
+      });
+    };
+    const stop = watchDocumentChanges(change => {
+      if (change.projectId === args.projectId && change.boardId === args.boardId && change.path === args.path) read();
+    });
+    read();
     return () => {
       alive = false;
+      stop();
     };
   }, [args]);
 
   useEffect(() => {
     if (!args || suspended) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setArgs(null);
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || overlay.current?.querySelector('.document-editor-modal')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setArgs(null);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [args, suspended]);
 
   if (!args) return null;
 
   return createPortal(
-    <div className="reader-overlay" style={suspended ? { visibility: 'hidden', pointerEvents: 'none' } : undefined} onMouseDown={(e) => e.target === e.currentTarget && setArgs(null)}>
+    <div ref={overlay} className="reader-overlay" style={suspended ? { visibility: 'hidden', pointerEvents: 'none' } : undefined} onMouseDown={(e) => e.target === e.currentTarget && setArgs(null)}>
       {state.kind === 'ok' ? (
         <DocumentReaderView
+          key={`${args.projectId}/${args.boardId}/${args.path}`}
           title={args.title}
           payload={state.payload}
           docKey={`${args.projectId}/${args.boardId}/${args.path}`}

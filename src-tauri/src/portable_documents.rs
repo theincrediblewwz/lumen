@@ -145,7 +145,9 @@ pub fn export_at(root: &Path, p: &str, b: &str) -> Result<Vec<u8>, String> {
         serde_json::to_vec_pretty(&board).map_err(err)?,
     )]);
     // Include orphaned local documents too: an older conversation or undo may reference them.
-    for entry in fs::read_dir(storage::docs_dir(root, p, b)).map_err(err)? {
+    let docs = storage::docs_dir(root, p, b);
+    let entries = if docs.exists() { Some(fs::read_dir(docs).map_err(err)?) } else { None };
+    for entry in entries.into_iter().flatten() {
         let entry = entry.map_err(err)?;
         let name = entry
             .file_name()
@@ -188,6 +190,7 @@ fn validate_documents(
     board: &storage::BoardFile,
     files: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(), String> {
+    crate::markdown_board::validate(board)?;
     let mut ids = BTreeSet::new();
     for n in &board.nodes {
         storage::safe_id(&n.id)?;
@@ -462,6 +465,7 @@ pub fn import_at(root: &Path, p: &str, bytes: &[u8]) -> Result<storage::BoardFil
     board.created_at = storage::now_iso();
     board.updated_at = board.created_at.clone();
     board.extra.remove("_disk_revision");
+    board.extra.remove(crate::markdown_bridge::TRANSFER_KEY);
     if storage::board_dir(root, p, &board.id).exists()
         || project.boards.iter().any(|b| b.id == board.id)
     {
@@ -500,6 +504,7 @@ pub fn import_at(root: &Path, p: &str, bytes: &[u8]) -> Result<storage::BoardFil
         id: board.id.clone(),
         name: board.name.clone(),
         updated_at: board.updated_at.clone(),
+        kind: crate::markdown_board::kind(&board),
     });
     project.updated_at = board.updated_at.clone();
     writes.insert(

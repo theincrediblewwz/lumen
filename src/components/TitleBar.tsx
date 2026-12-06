@@ -1,6 +1,6 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Maximize2, Menu, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react';
+import { FileInput, Maximize2, Menu, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react';
 import icon from '../../app-icon.png';
 import { TitleBarButton } from './TitleBarButton';
 
@@ -16,6 +16,8 @@ export function TitleBar({
   brand,
   onMenu,
   menuOpen,
+  onImport,
+  importOpen,
   onHome,
   onSettings,
   onFullscreen,
@@ -32,6 +34,8 @@ export function TitleBar({
   brand: string;
   onMenu: (e: React.MouseEvent) => void;
   menuOpen: boolean;
+  onImport?: (e: React.MouseEvent) => void;
+  importOpen?: boolean;
   onHome?: () => void;
   onSettings: () => void;
   onFullscreen: () => void;
@@ -98,6 +102,8 @@ export function TitleBar({
             {indexCollapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}
           </TitleBarButton>
         )}
+        {onImport && <TitleBarButton className="titlebar-btn titlebar-menu" aria-label="导入" hint="导入 Markdown 文档或资料包"
+          aria-haspopup="menu" aria-expanded={importOpen} onClick={onImport}><FileInput size={17} aria-hidden="true" /></TitleBarButton>}
         <TitleBarButton
           className="titlebar-btn titlebar-menu"
           hint="打开应用设置"

@@ -3,6 +3,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import type { ProjectLayout, ProjectLayoutSnapshot, ProjectRelation, RelationBend } from './projectCanvas/layout';
 import type { CoverStore, CoverTarget } from './projectCanvas/covers';
 import type { TagDefinition, TagTarget } from './projectCanvas/tags';
+import type { MarkdownDocument, MarkdownPatch } from './documents/structure';
 
 /* ── 与 src-tauri/src/storage.rs 的数据模型一一对应 ── */
 
@@ -18,6 +19,7 @@ export type BoardMeta = {
   id: string;
   name: string;
   updated_at: string;
+  kind?: 'markdown';
 };
 
 export type Viewport = { x: number; y: number; zoom: number };
@@ -72,7 +74,16 @@ export type BoardFile = {
   nodes: BoardNode[];
   edges: BoardEdge[];
   appearance?: import('./canvas/presentation').BoardAppearance;
+  markdownDocument?: MarkdownDocument;
+  markdownBridgeTransferId?: string;
 };
+
+export type MarkdownBridgeTarget = { projectId: string; boardId: string; scope: string };
+export type MarkdownBridgeIncoming = { target: MarkdownBridgeTarget; name: string; reviewId?: string };
+export type MarkdownBridgeReview = { id: string; current: string; text: string; conflict: boolean };
+export type MarkdownBridgeComparison = { transferId: string; returnId: string; comparisonUrl: string; openedInDesktop: boolean };
+export type MarkdownBridgeStatus = { linked: boolean; pending: boolean; comparison: MarkdownBridgeComparison | null };
+type MarkdownBridgeCheck = { online: boolean; message: string; listenerPort: number | null; listenerProblem: string | null };
 
 const boardRevisions = new Map<string, string>();
 const boardLabels = new Map<string, string>();
@@ -165,6 +176,30 @@ export const api = {
     invoke<void>('board_delete', { projectId, boardId }),
   boardRename: (projectId: string, boardId: string, name: string) =>
     invoke<BoardFile>('board_rename', { projectId, boardId, name }).then(board => { rememberBoardRevision(board); return board; }),
+  markdownBoardImport: (projectId: string | null, srcPath: string, expectedScope: string) =>
+    invoke<BoardFile>('markdown_board_import', { projectId, srcPath, expectedScope }).then(board => { rememberBoardRevision(board); return board; }),
+  markdownBoardEdit: (projectId: string, boardId: string, expectedScope: string, expectedRevision: string, edit: MarkdownPatch) =>
+    invoke<string>('markdown_board_edit', { projectId, boardId, expectedScope, expectedRevision, edit }),
+  markdownBoardExport: (projectId: string, boardId: string, destination: string, expectedScope: string) =>
+    invoke<void>('markdown_board_export', { projectId, boardId, destination, expectedScope }),
+  markdownBridgeCheck: (target?: MarkdownBridgeTarget) =>
+    invoke<MarkdownBridgeCheck>('markdown_bridge_check', { target: target ?? null }),
+  markdownBridgeInbox: (expectedScope: string) =>
+    invoke<MarkdownBridgeIncoming[]>('markdown_bridge_inbox', { expectedScope }),
+  markdownBridgeStatus: (target: MarkdownBridgeTarget) =>
+    invoke<MarkdownBridgeStatus>('markdown_bridge_status', { target }),
+  markdownBridgeSend: (target: MarkdownBridgeTarget) =>
+    invoke<void>('markdown_bridge_send', { target }),
+  markdownBridgeReview: (target: MarkdownBridgeTarget, reviewId?: string) =>
+    invoke<MarkdownBridgeReview | null>('markdown_bridge_review', { target, reviewId: reviewId ?? null }),
+  markdownBridgeApplyReview: (target: MarkdownBridgeTarget, reviewId: string, expectedRevision: string) =>
+    invoke<string>('markdown_bridge_apply_review', { target, reviewId, expectedRevision }),
+  markdownBridgeIgnoreReview: (target: MarkdownBridgeTarget, reviewId: string) =>
+    invoke<void>('markdown_bridge_ignore_review', { target, reviewId }),
+  markdownBridgeReturn: (target: MarkdownBridgeTarget, retry: boolean) =>
+    invoke<MarkdownBridgeComparison>('markdown_bridge_return', { target, retry }),
+  markdownBridgeOpenComparison: (target: MarkdownBridgeTarget) =>
+    invoke<void>('markdown_bridge_open_comparison', { target }),
 
   /* ── 文档（M4） ── */
   docsList: (projectId: string, boardId: string) =>

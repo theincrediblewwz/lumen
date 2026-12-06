@@ -21,7 +21,7 @@ type Token = ReturnType<MD['parse']>[number];
 type PluginSimple = (md: MD) => void;
 
 export interface TocItem {
-  level: number; // 1..6
+  level: number;
   text: string; // 纯文本（tooltip / 无障碍用）
   /** 标题内联渲染后的 HTML（含公式占位元素），供 TOC 也能显示/排版公式 */
   html: string;
@@ -170,6 +170,28 @@ const mathPlugin: PluginSimple = (md) => {
   md.block.ruler.after('blockquote', 'math_block', mathBlock, {
     alt: ['paragraph', 'reference', 'blockquote', 'list'],
   });
+  // Keep line boundaries intact for the document outline as well as the reader.
+  md.block.ruler.before('fence', 'math_environment', (state, start, end, silent) => {
+    const first = state.src.slice(state.bMarks[start] + state.tShift[start], state.eMarks[start]);
+    const environment = /^\\begin\{((?:equation|align|gather|multline|displaymath)\*?)\}/.exec(first);
+    const bracket = first.startsWith('\\[');
+    const closing = environment ? `\\end{${environment[1]}}` : bracket ? '\\]' : '';
+    if (!closing || state.sCount[start] - state.blkIndent >= 4) return false;
+    for (let line = start; line < end; line++) {
+      const last = state.src.slice(state.bMarks[line] + state.tShift[line], state.eMarks[line]);
+      if (!last.trimEnd().endsWith(closing)) continue;
+      if (!silent) {
+        state.line = line + 1;
+        const token = state.push('math_block', 'math', 0);
+        token.block = true;
+        token.map = [start, state.line];
+        const content = state.getLines(start, state.line, state.sCount[start], false).trim();
+        token.content = bracket ? content.slice(2, -2).trim() : content;
+      }
+      return true;
+    }
+    return false;
+  }, { alt: ['paragraph', 'reference', 'blockquote', 'list'] });
 
   // 渲染为占位元素：真正的 KaTeX 排版由 reader（DOM 层）分批完成
   md.renderer.rules.math_inline = (tokens: Token[], idx: number) =>
@@ -551,22 +573,86 @@ function guessParsedText(tokens: Token[]): void {
 }
 
 /** 创建配置好的 markdown-it 实例（含公式插件）。 */
-export function createEngine(allowSanitizedHtml = false): MD {
+export function createEngine(html: boolean | 'escaped' = false): MD {
   const md = new MarkdownIt({
-    html: allowSanitizedHtml, // Rich-document callers must sanitize before DOM insertion.
+    html: !!html, // Rich-document callers that pass true must sanitize before DOM insertion.
     linkify: true,
     breaks: false,
     typographer: true,
   });
   md.use(mathPlugin);
   md.use(highlightPlugin);
-  if(!allowSanitizedHtml)md.renderer.rules.image=(tokens,index)=>`<span class="document-image-missing" role="img">${escapeAttr(tokens[index].content||'图片')}（请导入含图片的 ZIP）</span>`;
+  md.block.ruler.before('heading', 'deep_heading', (state, start, _end, silent) => {
+    if (state.sCount[start] - state.blkIndent >= 4) return false;
+    const markerStart = state.bMarks[start] + state.tShift[start];
+    const lineEnd = state.eMarks[start];
+    const markerEnd = state.skipChars(markerStart, 0x23);
+    const level = markerEnd - markerStart;
+    const space = (position: number) => /[ \t]/.test(state.src.charAt(position));
+    if (level <= 6 || (markerEnd < lineEnd && !space(markerEnd))) return false;
+    if (silent) return true;
+
+    let contentEnd = state.skipSpacesBack(lineEnd, markerEnd);
+    const closingStart = state.skipCharsBack(contentEnd, 0x23, markerEnd);
+    if (closingStart > markerEnd && space(closingStart - 1)) contentEnd = closingStart;
+    const markup = state.src.slice(markerStart, markerEnd);
+    state.line = start + 1;
+    const heading = state.push('heading_open', 'h6', 1);
+    heading.map = [start, state.line];
+    heading.markup = markup;
+    heading.attrSet('aria-level', String(level));
+    heading.attrSet('data-heading-level', String(level));
+    const inline = state.push('inline', '', 0);
+    inline.map = heading.map;
+    inline.content = state.src.slice(markerEnd, contentEnd).replace(/^[ \t]+|[ \t]+$/g, '');
+    inline.children = [];
+    state.push('heading_close', 'h6', -1).markup = markup;
+    return true;
+  }, { alt: ['paragraph', 'reference', 'blockquote'] });
+  if (html === 'escaped') {
+    const escapeHtml = (tokens: Token[], index: number) => md.utils.escapeHtml(tokens[index].content);
+    md.renderer.rules.html_inline = escapeHtml;
+    md.renderer.rules.html_block = (tokens, index) => tokens[index].content.trimStart().startsWith('<!--') ? '' : escapeHtml(tokens, index);
+  }
+  if (html !== true) md.renderer.rules.image = (tokens, index) => `<span class="document-image-missing" role="img">${escapeAttr(tokens[index].content || '图片')}（请导入含图片的 ZIP）</span>`;
   return md;
 }
+
+export const headingLevel = (token: Token) => Number(token.attrGet('data-heading-level') ?? token.tag.slice(1));
+
+export type LinkReferences = Record<string, { href: string; title: string }>;
 
 export interface RenderOptions {
   /** 猜测渲染：把无分界符但明显是数学的片段自动当公式渲染（M4，用户设置） */
   guessMath?: boolean;
+  references?: LinkReferences;
+  foldHeadings?: boolean;
+}
+
+function renderFoldedSections(md: MD, tokens: Token[], headings: { index: number; level: number }[], env: Parameters<MD['renderer']['render']>[2]): string {
+  const stack: number[] = [];
+  const html: string[] = [];
+  const render = (start: number, end: number) => md.renderer.render(tokens.slice(start, end), md.options, env);
+  let start = 0;
+  for (const [position, { index, level }] of headings.entries()) {
+    html.push(render(start, index));
+    while ((stack.at(-1) ?? 0) >= level) {
+      stack.pop();
+      html.push('</div></details>\n');
+    }
+    start = index + 3;
+    const next = headings[position + 1];
+    if (start === (next?.index ?? tokens.length) && (next?.level ?? 0) <= level) {
+      html.push('<div class="markdown-fold-static">', render(index, start), '</div>\n');
+      continue;
+    }
+    const indentation = stack.length < 4 ? ' markdown-fold-indent' : '';
+    html.push(`<details class="markdown-fold${indentation}" open><summary class="markdown-fold-summary">`,
+      render(index, start), '</summary><div class="markdown-fold-body">');
+    stack.push(level);
+  }
+  html.push(render(start, tokens.length), '</div></details>\n'.repeat(stack.length));
+  return html.join('');
 }
 
 /**
@@ -574,21 +660,24 @@ export interface RenderOptions {
  * 解析期一次遍历给标题打去重 slug 并收集目录，再渲染为 HTML。
  */
 export function renderMarkdown(src: string, engine?: MD, opts?: RenderOptions): RenderResult {
-  const md = engine ?? createEngine();
+  const md = engine ?? createEngine(opts?.foldHeadings ? 'escaped' : false);
   // 始终先归一化 \(\) \[\] 定界符（修复公式标红不渲染）；再按需猜测渲染
   // 两步归一化，与 guessMath 无关、始终执行：
   // 先救数学定界符 \(\) \[\]，再救表格（分隔用了形近字符时整张表会降级成段落）
   const normalized = normalizeTablePipes(normalizeMathDelims(src));
-  const env = {};
+  const env = opts?.references ? { references: Object.assign(Object.create(null), opts.references) } : {};
   const tokens = md.parse(normalized, env);
   if (opts?.guessMath) guessParsedText(tokens);
   const toc: TocItem[] = [];
   const used = new Map<string, number>();
+  const slugs = new Set<string>();
+  const rootHeadings: { index: number; level: number }[] = [];
 
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     if (t.type !== 'heading_open') continue;
-    const level = Number(t.tag.slice(1)); // h2 -> 2
+    const level = headingLevel(t);
+    if (opts?.foldHeadings && t.level === 0) rootHeadings.push({ index: i, level });
     const inline = tokens[i + 1];
     const text = inline && inline.type === 'inline' ? inline.content : '';
     // 用 markdown-it 的 inline 渲染器把标题渲染成 HTML（含公式占位），
@@ -597,21 +686,18 @@ export function renderMarkdown(src: string, engine?: MD, opts?: RenderOptions): 
       inline && inline.type === 'inline'
         ? md.renderer.renderInline(inline.children ?? [], md.options, env)
         : escapeAttr(text);
-    let slug = slugify(text);
-    // 去重：重复标题追加 -2 / -3 …
-    if (used.has(slug)) {
-      const n = (used.get(slug) as number) + 1;
-      used.set(slug, n);
-      slug = `${slug}-${n}`;
-    } else {
-      used.set(slug, 1);
-    }
+    const base = slugify(text);
+    let n = used.get(base) ?? 0;
+    let slug: string;
+    do { slug = ++n === 1 ? base : `${base}-${n}`; } while (slugs.has(slug));
+    used.set(base, n);
+    slugs.add(slug);
     t.attrSet('id', slug);
     // 便于点击标题复制锚点（可选样式）
     t.attrJoin('class', 'md-heading');
     toc.push({ level, text, html: headHtml, slug });
   }
 
-  const html = md.renderer.render(tokens, md.options, env);
+  const html = rootHeadings.length ? renderFoldedSections(md, tokens, rootHeadings, env) : md.renderer.render(tokens, md.options, env);
   return { html, toc };
 }

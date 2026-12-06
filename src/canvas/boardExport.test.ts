@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildForest, exportMarkdown, exportHtml, exportSvg } from './boardExport';
+import { parseDocumentOutline } from '../documents/structure';
 import type { BoardFile, BoardNode, BoardEdge } from '../api';
 
 const node = (id: string, title: string, extra: Partial<BoardNode> = {}): BoardNode => ({
@@ -59,6 +60,18 @@ describe('buildForest', () => {
 });
 
 describe('exportMarkdown', () => {
+  it('retains the depth of a 30-node branch in both Markdown and offline HTML', () => {
+    const nodes = Array.from({ length: 30 }, (_, index) => node(`node-${index}`, `分支 ${index + 1}`));
+    const edges = nodes.slice(1).map((next, index) => edge(nodes[index].id, next.id));
+    const source = board(nodes, edges);
+    const markdown = exportMarkdown(source);
+    expect(markdown).toContain(`${'#'.repeat(31)} 分支 30`);
+    const outline = parseDocumentOutline(markdown);
+    const last = outline.sections.find(section => section.title === '分支 30')!;
+    expect(outline.byId.get(last.parent!)?.title).toBe('分支 29');
+    expect(exportHtml(source)).toContain('data-heading-level="31" role="heading" aria-level="31"');
+  });
+
   it('保留层级：子节点标题级别更深', () => {
     const md = exportMarkdown(
       board([node('a', '根题'), node('b', '子题')], [edge('a', 'b')]),

@@ -12,6 +12,56 @@ import { imageDoc } from '../canvas/composition';
 
 const GAP = 24;
 const ignorePageCount = () => {};
+type PageLayout = { width: number; height: number; pages: number };
+type PageMeasure = { inner: HTMLDivElement; finish: (layout: PageLayout) => void };
+const pendingPages = new Map<HTMLDivElement, PageMeasure>();
+let pageFrame = 0;
+
+function schedulePages() {
+  if (pageFrame || !pendingPages.size) return;
+  pageFrame = requestAnimationFrame(() => {
+    pageFrame = 0;
+    const batch = [];
+    for (const [view, request] of pendingPages) {
+      pendingPages.delete(view);
+      const width = view.clientWidth;
+      if (!width) continue;
+      batch.push({ ...request, width, original: request.inner.style.cssText, height: 0 });
+      if (batch.length === 6) break;
+    }
+
+    // Read and write in separate phases so a group of cards only lays out twice.
+    for (const { inner, width } of batch) {
+      inner.style.cssText += `;column-count:auto;column-width:auto;height:auto;transform:none;width:${width}px`;
+    }
+    for (const item of batch) {
+      let atomic = 0;
+      for (const block of item.inner.querySelectorAll<HTMLElement>('.math-block,.katex-display,img,tr')) {
+        atomic = Math.max(atomic, block.offsetHeight);
+      }
+      item.height = Math.ceil(Math.max(Math.min(280, Math.max(1, item.inner.scrollHeight) + 8), atomic + 8));
+    }
+    for (const { inner, original, height, width } of batch) {
+      inner.style.cssText = original;
+      inner.style.height = `${height}px`;
+      inner.style.width = `${width}px`;
+      // WKWebView needs an explicit width, even with column-count:1.
+      inner.style.columnWidth = `${width}px`;
+    }
+    const layouts = batch.map(({ inner, width, height }) => {
+      const origin = inner.getBoundingClientRect(), scale = origin.width / width || 1;
+      // Count actual fragments rather than an empty trailing column in scrollWidth.
+      let pages = 1;
+      for (const rect of inner.firstElementChild?.getClientRects() ?? []) {
+        pages = Math.max(pages, 1 + Math.round((rect.left - origin.left) / ((width + GAP) * scale)));
+      }
+      return { width, height, pages };
+    });
+    batch.forEach((item, index) => item.finish(layouts[index]));
+    schedulePages();
+  });
+}
+
 type PageProps = { page: number; onPages: (count: number) => void };
 export type StagedDocumentPreview = { markdown: string; source?: { projectId: string; boardId: string } };
 /** Only the current resource is loaded; source order and original bytes are untouched. */
@@ -54,54 +104,43 @@ export function DocumentPages({ markdown, html, page, onPages, waiting = false, 
   markdown: string; html?: string; waiting?: boolean; error?: string; question?: boolean;
 } & PageProps) {
   const viewport = useRef<HTMLDivElement>(null), content = useRef<HTMLDivElement>(null);
-  const [layout, setLayout] = useState({ width: 0, height: 280, pages: 1 });
+  const [layout, setLayout] = useState<PageLayout>({ width: 0, height: 280, pages: 1 });
   useLayoutEffect(() => {
     if (content.current && html !== undefined) { const job = typesetMath(content.current, 24); return () => job.cancel(); }
   }, [html]);
   useLayoutEffect(() => {
     const view = viewport.current, inner = content.current; if (!view || !inner) return;
-    let frame = 0, alive = true, measuredWidth = 0, needsMeasure = true;
-    const measure = () => {
-      if (!alive || !view.clientWidth) return;
-      const width = view.clientWidth, previous = inner.style.cssText;
-      measuredWidth = width;
+    let alive = true, measuredWidth = 0, needsMeasure = true;
+    const finish = (next: PageLayout) => {
+      measuredWidth = next.width;
       needsMeasure = false;
-      // Read the ordinary flow before fragmenting. Short notes stay compact, and
-      // indivisible figures/formulas get enough height instead of being cropped.
-      inner.style.cssText += `;column-count:auto;column-width:auto;height:auto;transform:none;width:${width}px`;
-      const natural = Math.max(1, inner.scrollHeight);
-      const atomic = Math.max(0, ...Array.from(inner.querySelectorAll<HTMLElement>('.math-block,.katex-display,img,tr')).map(el => el.offsetHeight));
-      const height = Math.ceil(Math.max(Math.min(280, natural + 8), atomic + 8));
-      inner.style.cssText = previous;
-      inner.style.height = `${height}px`; inner.style.width = `${width}px`;
-      // macOS WKWebView does not fragment column-count:1 without an explicit
-      // column width, even though recent standalone WebKit does.
-      inner.style.columnWidth = `${width}px`;
-      // WKWebView can include an empty trailing column in scrollWidth. Count
-      // the Markdown block's actual fragment positions so it never becomes a
-      // blank extra page. Rectangles share the canvas transform/zoom.
-      const origin = inner.getBoundingClientRect(), scale = origin.width / width || 1;
-      const fragments = Array.from(inner.firstElementChild?.getClientRects() ?? []);
-      const pages = Math.max(1, ...fragments.map(rect => 1 + Math.round((rect.left - origin.left) / ((width + GAP) * scale))));
-      setLayout(old => old.width === width && old.height === height && old.pages === pages ? old : { width, height, pages });
-      if (!waiting) onPages(pages);
+      setLayout(old => old.width === next.width && old.height === next.height && old.pages === next.pages ? old : next);
+      if (!waiting && !inner.querySelector('.math[data-tex]:not([data-done])')) onPages(next.pages);
     };
-    const schedule = () => { needsMeasure = true; cancelAnimationFrame(frame); frame = requestAnimationFrame(measure); };
+    const schedule = () => {
+      if (!alive) return;
+      needsMeasure = true;
+      pendingPages.set(view, { inner, finish });
+      schedulePages();
+    };
     const resize = new ResizeObserver(() => {
       if (view.clientWidth && (needsMeasure || view.clientWidth !== measuredWidth)) schedule();
     });
     resize.observe(view);
-    const mutations = new MutationObserver(schedule); mutations.observe(inner, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-done', 'src'] });
+    const mutations = new MutationObserver(records => {
+      if (!records.some(record => record.attributeName === 'data-done') || !inner.querySelector('.math[data-tex]:not([data-done])')) schedule();
+    });
+    mutations.observe(inner, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-done', 'src'] });
     const appearance = new MutationObserver(schedule), board = view.closest('.board-canvas-live');
     if (board) appearance.observe(board, { attributes:true, attributeFilter:['style'] });
     inner.addEventListener('load', schedule, true); document.fonts.addEventListener('loadingdone', schedule); void document.fonts.ready.then(schedule); schedule();
-    return () => { alive = false; cancelAnimationFrame(frame); resize.disconnect(); mutations.disconnect(); appearance.disconnect(); inner.removeEventListener('load', schedule, true); document.fonts.removeEventListener('loadingdone', schedule); };
+    return () => { alive = false; pendingPages.delete(view); resize.disconnect(); mutations.disconnect(); appearance.disconnect(); inner.removeEventListener('load', schedule, true); document.fonts.removeEventListener('loadingdone', schedule); };
   }, [markdown, html, onPages, waiting]);
   const current = Math.min(page, layout.pages - 1);
   return <div ref={viewport} className={`node-document-opening node-page-viewport${question ? ' node-question' : ''}`} data-content-status={error ? 'error' : waiting || !layout.width ? 'loading' : 'ready'} style={{ height: layout.height }}>
     <div ref={content} className="node-page-columns" style={{ width: layout.width || undefined, columnWidth: layout.width || undefined, height: layout.height, transform: `translateX(${-current * (layout.width + GAP)}px)` }}>
       {html !== undefined ? <div className="markdown-body markdown-live" dangerouslySetInnerHTML={{ __html: html }} onClick={e => { if ((e.target as HTMLElement).closest('a')) e.preventDefault(); }}/>
-        : <MarkdownView value={markdown}/>}
+        : <MarkdownView value={markdown} boardPreview/>}
     </div>
     {error && <span className="node-resource-error">部分图片暂时无法读取</span>}
   </div>;

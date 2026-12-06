@@ -82,6 +82,13 @@
   gap: 10px;
 }
 
+.reader-tools .reader-edit-button {
+  gap: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
 .reader-seg {
   display: inline-flex;
   align-items: center;

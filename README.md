@@ -5,7 +5,9 @@
 
 ## 当前版本
 
-[0.4.30 源码预览](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.30) · [下载 Mac 0.4.0 安装包](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.0) · [白板编辑与保存](./docs/CANVAS_AUTHORING.md)
+[0.4.40 源码](https://github.com/theincrediblewwz/lumen/tree/main) · [下载 Mac 0.4.0 安装包](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.0) · [白板编辑与保存](./docs/CANVAS_AUTHORING.md)
+
+**0.4.40 节点面板滚动。** 长标题下方的正文和关联文档可以继续往下滑。此版本也包含白板切换与文档预览优化、Markdown 文档白板及其与 TextCompare 的互传。
 
 **0.4.30 白板和项目标签。** 打开白板会保留标签，点脉络图标可回到项目首页。项目可以右键在新标签页中打开。选中标签时，左侧显示对应路径。长路径可横向滑动或复制。锁定的标签在重启后仍会保留。
 

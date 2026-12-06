@@ -1,4 +1,4 @@
-import type { BoardFile } from '../api';
+import type { BoardFile, BoardMeta } from '../api';
 import { readHeatLabel } from '../canvas/presentation';
 import { readNodeAppearance } from '../canvas/nodeAppearance';
 import { emptyKnowledgeLibrary, validateKnowledgeLibrary } from '../knowledge/core';
@@ -39,11 +39,14 @@ export async function captureDesktop(snapshot:DesktopSnapshot):Promise<{entities
   const entityBlobs = new Map<string,BlobRef[]>();
   const index = parse<{projects:{id:string;name:string;created_at:string}[]}>(snapshot.files,'index.json',{projects:[]});
   for(const group of index.projects) {
-    const project = parse<{boards:{id:string}[]}>(snapshot.files,`${group.id}/project.json`,{boards:[]});
+    const project = parse<{boards:BoardMeta[]}>(snapshot.files,`${group.id}/project.json`,{boards:[]});
     for(const meta of project.boards) {
+      // Markdown document boards use one editable source and stay in the desktop library.
+      if (meta.kind === 'markdown') continue;
       const base=`${safeId(group.id)}/${safeId(meta.id)}`;
       const board=parse<BoardFile|null>(snapshot.files,`${base}/board.json`,null);
       if(!board) throw new Error('白板目录不完整');
+      if (board.markdownDocument) continue;
       const boardId=board.id; const now=board.updated_at||date;
       const oldProject=previous[entityKey({kind:'projects',id:boardId})]?.data;
       emit('projects',boardId,boardId,{id:boardId,title:board.name,source_text:oldProject?.source_text??'',created_at:board.created_at,updated_at:now,layout_direction:oldProject?.layout_direction??'vertical',topic_id:oldProject?.topic_id??null,mode:oldProject?.mode??'learning',explanation_style:oldProject?.explanation_style??'plain_language',detail_level:oldProject?.detail_level??'detailed',allow_outside_knowledge:oldProject?.allow_outside_knowledge??1,graph_kind:oldProject?.graph_kind??'free',_lumen_project:group,_lumen_viewport:board.viewport,...(board.appearance?{_lumen_appearance:board.appearance}:{})});

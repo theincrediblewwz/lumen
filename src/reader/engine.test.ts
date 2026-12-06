@@ -78,6 +78,22 @@ describe('renderMarkdown - 基础', () => {
 });
 
 describe('renderMarkdown - 标题锚点与 TOC', () => {
+  it('recognizes only valid extended heading blocks and preserves the true heading level', () => {
+    const source = [
+      '###### 标准标题', '####### 七级 ##', '', `${'#'.repeat(30)} 三十级`, '',
+      '#######紧贴文字', '\\####### 转义', '', '    ######## 缩进代码', '',
+      '```md', '######## 围栏代码', '```', '', '<!--', '######## 注释', '-->', '',
+      '\\begin{align}', '######## 公式', '\\end{align}', '', '> ####### 引用标题',
+    ].join('\n');
+    const { html, toc } = renderMarkdown(source, undefined, { foldHeadings: true });
+    expect(toc.map(({ level, text }) => [level, text])).toEqual([[6, '标准标题'], [7, '七级'], [30, '三十级'], [7, '引用标题']]);
+    expect(html).toContain('aria-level="30" data-heading-level="30"');
+    expect(html.match(/<details\b/g)).toHaveLength(3);
+    expect(html).toContain('#######紧贴文字');
+    expect(html).toContain('<div class="math math-block"');
+    expect(html).not.toContain('######## 注释');
+  });
+
   it('标题带 id 且收集进 toc', () => {
     const { html, toc } = renderMarkdown('# 标题一\n\n## 小节 A\n\n## 小节 B');
     expect(html).toContain('id="标题一"');

@@ -44,6 +44,12 @@ const names = {
     const tile = name => page.locator('.project-canvas').getByRole('button', { name, exact: true });
     const tab = name => page.getByRole('tab', { name, exact: true });
     const tabItem = name => tab(name).locator('..');
+    const tabStrip = page.getByRole('tablist', { name: '已打开的白板和项目' });
+    const tabOrder = () => tabStrip.getByRole('tab').allTextContents();
+    const tabCenter = async name => {
+      const box = await tab(name).boundingBox();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    };
     const close = name => page.getByRole('button', { name: `关闭标签页 ${name}`, exact: true });
     const menu = name => page.getByRole('menuitem', { name, exact: true });
     const world = page.locator('.board-canvas-live > .canvas-world');
@@ -142,15 +148,64 @@ const names = {
     await page.setViewportSize({ width: 1440, height: 920 });
     await page.locator('.titlebar').screenshot({ path: path.join(output, 'locked-tabs-wide.png'), animations: 'disabled' });
 
+    await select(names.boardA);
+    assert.deepEqual(await tabOrder(), [names.boardA, names.layer, names.boardB]);
+    const right = await tabCenter(names.boardB);
+    const left = await tabCenter(names.boardA);
+    const start = (await tabItem(names.layer).boundingBox()).x;
+    await page.mouse.move(right.x, right.y);
+    await page.mouse.down();
+    await page.mouse.move(left.x, left.y);
+    const samples = await tabItem(names.layer).evaluate(async element => {
+      const xs = [];
+      for (let frame = 0; frame < 12; frame++) {
+        await new Promise(requestAnimationFrame);
+        xs.push(element.getBoundingClientRect().left);
+      }
+      return xs;
+    });
+    assert.ok(samples.some(x => x > start + 1 && x < samples.at(-1) - 1), 'Neighbor should interpolate across multiple frames');
+    await page.mouse.up();
+    assert.deepEqual(await tabOrder(), [names.boardB, names.boardA, names.layer]);
+    assert.equal(await tab(names.boardA).getAttribute('aria-selected'), 'true');
+    assert.equal(await close(names.boardB).count(), 0);
+
+    const beforeCancel = await tabCenter(names.layer);
+    await page.mouse.move(beforeCancel.x, beforeCancel.y);
+    await page.mouse.down();
+    await page.mouse.move(left.x, left.y, { steps: 3 });
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    assert.deepEqual(await tabOrder(), [names.boardB, names.boardA, names.layer]);
+    await onPage(names.boardA);
+
+    await page.setViewportSize({ width: 845, height: 820 });
+    await tabStrip.evaluate(element => { element.scrollLeft = 0; });
+    const viewport = await tabStrip.boundingBox();
+    const middle = await tabCenter(names.boardA);
+    await page.mouse.move(middle.x, middle.y);
+    await page.mouse.down();
+    await page.mouse.move(viewport.x + viewport.width - 2, middle.y, { steps: 3 });
+    await page.waitForFunction(() => {
+      const strip = document.querySelector('.canvas-tabs');
+      return strip.scrollLeft > 10 && strip.scrollWidth - strip.clientWidth - strip.scrollLeft < 2;
+    });
+    await page.mouse.up();
+    assert.deepEqual(await tabOrder(), [names.boardB, names.layer, names.boardA]);
+    assert.equal(await tab(names.boardA).getAttribute('aria-selected'), 'true');
+    await page.setViewportSize({ width: 1440, height: 920 });
+    checks.push('Locked and unlocked tabs reorder without navigating, neighbors slide, cancel preserves order, and narrow strips scroll during drag');
+
     await page.reload();
     await onPage('项目首页');
     await tabItem(names.boardB).locator('.canvas-tab-lock').waitFor();
     await tabItem(names.layer).locator('.canvas-tab-lock').waitFor();
+    assert.deepEqual(await tabOrder(), [names.boardB, names.layer]);
     assert.equal(await tab(names.boardA).count(), 0);
     await select(names.layer);
     await select(names.boardB);
     await tabMenu(names.boardB, '解锁标签页');
-    checks.push('The close X fades in on hover, locking replaces it, and both board and folder locks survive reload');
+    checks.push('The close X fades in on hover, locking replaces it, and the user-arranged locked tab order survives reload');
 
     await page.locator('.node-card').click();
     await page.evaluate(() => { window.__fixtureFailBoardSave = true; });

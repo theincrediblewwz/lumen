@@ -7,6 +7,7 @@ import 'katex/dist/katex.min.css';
 import './styles.css';
 import './ui.css';
 import './reader/reader.css';
+import './reader/headingSections.css';
 import './components/ai.css';
 
 // 独立阅读窗口通过 ?reader=1 复用同一 index.html（M4-4）

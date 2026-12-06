@@ -49,12 +49,26 @@ fn safe_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
 
 /// ReplaceFile semantics on Windows, rename on Unix; never unlink the old file first.
 pub fn atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    atomic_bytes_with_options(path, bytes, &fs::OpenOptions::new().write(true).create_new(true))
+}
+
+fn atomic_bytes_with_options(path: &Path, bytes: &[u8], options: &fs::OpenOptions) -> Result<(), String> {
     fs::create_dir_all(path.parent().ok_or("文件缺少父目录")?).map_err(err)?;
     let tmp = path.with_extension(format!("{}.tmp", storage::new_id("sync")));
-    let mut file = fs::File::create(&tmp).map_err(err)?;
+    let mut file = options.open(&tmp).map_err(err)?;
     file.write_all(bytes).and_then(|_| file.sync_all()).map_err(err)?;
     drop(file);
     commit_temp_file(&tmp,path)
+}
+
+fn write_journal(path: &Path, journal: &Journal) -> Result<(), String> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)] {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    atomic_bytes_with_options(path, &serde_json::to_vec(journal).map_err(err)?, &options)
 }
 pub(crate) fn commit_temp_file(tmp:&Path,path:&Path)->Result<(),String>{
     #[cfg(windows)]
@@ -106,7 +120,7 @@ pub(crate) fn transaction_changes(root: &Path, files: BTreeMap<String, Option<Ve
     if entries.is_empty() { return Ok(()); }
     let journal = safe_path(root, &format!("{META}/pending.json"))?;
     let mut record=Journal{committed:false,entries};
-    atomic_bytes(&journal, &serde_json::to_vec(&record).map_err(err)?)?;
+    write_journal(&journal, &record)?;
     for e in &record.entries {
         let result = safe_path(root, &e.path).and_then(|path| {
             if removals.contains(&e.path) {
@@ -126,7 +140,7 @@ pub(crate) fn transaction_changes(root: &Path, files: BTreeMap<String, Option<Ve
     // Durable commit marker prevents a resurrected directory entry after power loss rolling
     // back an acknowledged commit. A crash before the marker restores all before-images.
     record.committed=true;
-    if let Err(error)=atomic_bytes(&journal,&serde_json::to_vec(&record).map_err(err)?){recover(root)?;return Err(error);}
+    if let Err(error)=write_journal(&journal,&record){recover(root)?;return Err(error);}
     // The data is already committed. Recovery can remove a leftover marker.
     let _ = fs::remove_file(journal);
     Ok(())
@@ -288,6 +302,7 @@ fn capture_at(root: &Path, project_id: String, board_id: String, key: String, ti
     crate::chat_history::ensure_live(root,&project_id,&board_id,&conversation_id)?;
     if key.len() != 64 || !key.chars().all(|c| c.is_ascii_hexdigit()) || message_ids.is_empty() || markdown.trim().is_empty() || title.trim().is_empty() { return Err("保存内容无效".into()); }
     let mut board = storage::load_board(&root, &project_id, &board_id)?;
+    crate::markdown_board::ensure_graph(&board)?;
     let selection_key=format!("chat:{}:{}",conversation_id,message_ids.join(","));
     let base = format!("{project_id}/{board_id}");
     let captures_path = format!("{base}/chat-captures.json");

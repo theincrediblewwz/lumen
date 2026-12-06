@@ -1,7 +1,7 @@
 {
   "name": "lumen",
   "private": true,
-  "version": "0.4.30",
+  "version": "0.4.40",
   "type": "module",
   "description": "脉络 Lumen — 本地优先的极简白板，把 AI 辅助学习的过程结构化为问题树",
   "scripts": {
@@ -17,8 +17,13 @@
     "check:secrets": "node scripts/check_secrets.js"
   },
   "dependencies": {
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.2",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2",
+    "diff": "9.0.0",
     "dompurify": "3.4.17",
     "katex": "^0.18.7",
     "lucide-react": "1.61.0",

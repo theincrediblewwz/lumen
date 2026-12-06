@@ -1,4 +1,4 @@
-import { Archive, BookOpen, Bookmark, Folder, FolderClosed, FolderOpen, GitFork, Grid2X2, Network, Orbit, Spline, Workflow, type LucideIcon } from 'lucide-react';
+import { Archive, BookOpen, Bookmark, FileText, Folder, FolderClosed, FolderOpen, GitFork, Grid2X2, Network, Orbit, Spline, Workflow, type LucideIcon } from 'lucide-react';
 import { useEffect, useRef, type CSSProperties } from 'react';
 import type { CoverTarget } from '../projectCanvas/covers';
 import type { CoverPreset } from '../projectCanvas/coverPresets';
@@ -44,8 +44,8 @@ function FolderWaves({ favoriteRatio }: { favoriteRatio: number }) {
     style={{ left: x, top: y, width, height }} />;
 }
 
-export function ProjectTileArtwork({ kind, cover, favoriteRatio = 0 }: {
-  kind: CoverTarget['kind']; cover?: CoverPreset; favoriteRatio?: number;
+export function ProjectTileArtwork({ kind, cover, favoriteRatio = 0, markdown }: {
+  kind: CoverTarget['kind']; cover?: CoverPreset; favoriteRatio?: number; markdown?: boolean;
 }) {
   const folder = kind === 'project';
   const containsFavorites = favoriteRatio > 0;
@@ -74,7 +74,8 @@ export function ProjectTileArtwork({ kind, cover, favoriteRatio = 0 }: {
       </svg>}
     </span>;
   }
+  const BoardIcon = markdown ? FileText : GitFork;
   return <span className="project-board-icon" aria-hidden="true">
-    {artwork ?? <GitFork size={43} strokeWidth={1.35} />}
+    {artwork ?? <BoardIcon size={43} strokeWidth={1.35} />}
   </span>;
 }

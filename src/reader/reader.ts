@@ -18,55 +18,64 @@ export interface TypesetHandle {
   done: Promise<void>;
 }
 
+type MathOutput = 'html' | 'htmlAndMathml';
+type MathJob = { nodes: HTMLElement[]; next: number; batch: number; output: MathOutput; finish: () => void };
+const mathJobs = new Set<MathJob>();
+let mathFrame = 0;
+
+function renderMathElement(el: HTMLElement, output: MathOutput) {
+  if (el.hasAttribute('data-done')) return;
+  const tex = el.dataset.tex ?? '';
+  try {
+    katex.render(tex, el, { displayMode: el.classList.contains('math-block'), throwOnError: false, output, strict: false });
+  } catch {
+    el.textContent = tex;
+    el.classList.add('math-error');
+  }
+  el.setAttribute('data-done', '1');
+}
+
+function scheduleMath() {
+  if (mathFrame || !mathJobs.size) return;
+  mathFrame = requestAnimationFrame(() => {
+    mathFrame = 0;
+    // The frame budget is shared by every visible document, including when several cards mount together.
+    const deadline = performance.now() + 6;
+    for (const job of [...mathJobs]) {
+      mathJobs.delete(job);
+      const end = Math.min(job.next + job.batch, job.nodes.length);
+      do { renderMathElement(job.nodes[job.next++], job.output); }
+      while (job.next < end && performance.now() < deadline);
+      if (job.next === job.nodes.length) job.finish();
+      else mathJobs.add(job);
+      if (performance.now() >= deadline) break;
+    }
+    scheduleMath();
+  });
+}
+
 /**
  * 对容器内所有 `.math[data-tex]` 占位元素做 KaTeX 排版，分批进行。
  */
-export function typesetMath(root: HTMLElement, batchSize = 24): TypesetHandle {
+export function typesetMath(root: HTMLElement, batchSize = 24, output: MathOutput = 'html'): TypesetHandle {
   const nodes = Array.from(
     root.querySelectorAll<HTMLElement>('.math[data-tex]:not([data-done])'),
   );
-  let cancelled = false;
-  let raf = 0;
-  let settle=()=>{};
-
-  const done = new Promise<void>((resolve) => {
-    settle=resolve;
-    let i = 0;
-    const step = () => {
-      if (cancelled) return resolve();
-      const end = Math.min(i + batchSize, nodes.length);
-      for (; i < end; i++) {
-        const el = nodes[i];
-        const tex = el.getAttribute('data-tex') ?? '';
-        const displayMode = el.classList.contains('math-block');
-        try {
-          katex.render(tex, el, {
-            displayMode,
-            throwOnError: false,
-            output: 'html',
-            strict: false,
-          });
-        } catch {
-          el.textContent = tex;
-          el.classList.add('math-error');
-        }
-        el.setAttribute('data-done', '1');
-      }
-      if (i < nodes.length) {
-        raf = requestAnimationFrame(step);
-      } else {
-        resolve();
-      }
-    };
-    if (nodes.length === 0) resolve();
-    else raf = requestAnimationFrame(step);
-  });
+  let finish!: () => void;
+  const done = new Promise<void>(resolve => { finish = resolve; });
+  if (!nodes.length) { finish(); return { cancel: finish, done }; }
+  const job: MathJob = { nodes, next: 0, batch: Math.max(1, batchSize), output, finish };
+  mathJobs.add(job);
+  scheduleMath();
 
   return {
     cancel: () => {
-      cancelled = true;
-      if (raf) cancelAnimationFrame(raf);
-      settle();
+      mathJobs.delete(job);
+      if (!mathJobs.size && mathFrame) {
+        cancelAnimationFrame(mathFrame);
+        mathFrame = 0;
+      }
+      finish();
     },
     done,
   };
@@ -78,6 +87,11 @@ export function typesetMath(root: HTMLElement, batchSize = 24): TypesetHandle {
 export function scrollToSlug(root: HTMLElement, slug: string) {
   const target = root.querySelector<HTMLElement>(`#${cssEscape(slug)}`);
   if (!target) return false;
+  // A heading inside a summary stays visible when its own section is closed.
+  // Expand only the ancestor sections whose bodies contain the target.
+  for (let parent = target.parentElement; parent && parent !== root; parent = parent.parentElement) {
+    if (parent instanceof HTMLDetailsElement && !parent.firstElementChild?.contains(target)) parent.open = true;
+  }
   target.scrollIntoView({ behavior: 'smooth', block: 'start' });
   target.classList.remove('anchor-flash');
   // 强制重排以重启动画

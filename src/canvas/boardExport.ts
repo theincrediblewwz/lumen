@@ -7,6 +7,7 @@
 
 import type { BoardFile, BoardNode, BoardEdge } from '../api';
 import {flowNodes,topLevelNodes} from './composition';
+import headingStyles from '../reader/headingSections.css?raw';
 
 interface TreeNode {
   node: BoardNode;
@@ -73,7 +74,7 @@ export function exportMarkdown(board: BoardFile): string {
   out.push('');
 
   const walk = (t: TreeNode) => {
-    const headingLevel = Math.min(t.depth + 2, 6); // h2 起，最深 h6
+    const headingLevel = t.depth + 2;
     const hashes = '#'.repeat(headingLevel);
     out.push(`${hashes} ${t.node.title}`);
     if (t.node.summary && t.node.summary.trim()) {
@@ -120,6 +121,8 @@ function escapeHtml(s: string): string {
 /** 导出为独立 HTML（自带内联样式，可离线打开；保留层级为嵌套列表）。 */
 export function exportHtml(board: BoardFile): string {
   const renderTree = (t: TreeNode): string => {
+    const level = t.depth + 2;
+    const title = `<span class="title md-heading"${level > 6 ? ` data-heading-level="${level}"` : ''} role="heading" aria-level="${level}">${escapeHtml(t.node.title)}</span>`;
     const summary = t.node.summary?.trim()
       ? `<p class="summary">${escapeHtml(t.node.summary.trim())}</p>`
       : '';
@@ -128,9 +131,11 @@ export function exportHtml(board: BoardFile): string {
         ? `<ul class="docs">${t.node.docs.map((d) => `<li>📄 ${escapeHtml(d.title)}</li>`).join('')}</ul>`
         : '';
     const kids = t.children.length
-      ? `<ul class="children">${t.children.map((c) => renderTree(c)).join('')}</ul>`
+      ? `<ul class="children${t.depth < 4 ? ' is-indented' : ''}">${t.children.map((c) => renderTree(c)).join('')}</ul>`
       : '';
-    return `<li><div class="node"><span class="title">${escapeHtml(t.node.title)}</span>${summary}${docs}</div>${kids}</li>`;
+    return `<li class="node">${summary || docs || kids
+      ? `<details class="markdown-fold" open><summary class="markdown-fold-summary">${title}</summary>${summary}${docs}${kids}</details>`
+      : title}</li>`;
   };
   const forest = buildForest(board.nodes, board.edges);
   const body = forest.length
@@ -145,8 +150,8 @@ export function exportHtml(board: BoardFile): string {
     max-width:820px;margin:40px auto;padding:0 20px;color:#1c1e21;line-height:1.6;}
   h1{font-size:26px;border-bottom:2px solid #e3ede8;padding-bottom:10px;}
   .meta{color:#7a8b84;font-size:13px;margin-bottom:24px;}
-  ul.tree,ul.children{list-style:none;padding-left:20px;border-left:1px solid #e3ede8;}
-  ul.tree{padding-left:0;border-left:none;}
+  ul.tree,ul.children{list-style:none;padding-inline-start:0;}
+  ul.children.is-indented{padding-inline-start:20px;border-inline-start:1px solid #e3ede8;}
   li{margin:8px 0;}
   .node .title{font-weight:600;font-size:15px;}
   .summary{margin:4px 0 4px;color:#42524b;font-size:14px;}
@@ -156,6 +161,7 @@ export function exportHtml(board: BoardFile): string {
   hr{border:none;border-top:1px solid #e3ede8;margin:28px 0;}
   h2{font-size:18px;}
   .rel{color:#42524b;font-size:14px;}
+  ${headingStyles}
 </style></head><body>
 <h1>${escapeHtml(board.name)}</h1>
 <div class="meta">导出自「脉络 Lumen」 · 节点 ${board.nodes.length} · 连线 ${board.edges.length}</div>

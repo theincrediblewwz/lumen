@@ -16,6 +16,7 @@ pub fn save_board(root: &Path, source: &storage::BoardFile) -> Result<(),String>
     let p=storage::safe_id(&source.project_id)?;let b=storage::safe_id(&source.id)?;
     let mut board=source.clone();board.extra.remove("_disk_revision");board.version=storage::FORMAT_VERSION;board.updated_at=storage::now_iso();
     let original=storage::load_board(root,p,b)?;
+    crate::markdown_board::ensure_graph(&original)?;
     let (mut files, changed_questions) = prepare_questions(root, &mut board, &original.nodes)?;
     files.insert(format!("{p}/{b}/board.json"),serde_json::to_vec_pretty(&board).map_err(|e|e.to_string())?);
     sync::transaction(root,files)?;

@@ -50,6 +50,14 @@ pub struct BoardMeta {
     pub id: String,
     pub name: String,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<BoardKind>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardKind {
+    Markdown,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -295,7 +303,7 @@ pub fn create_board(root: &Path, project_id: &str, name: &str) -> Result<BoardMe
 pub(crate) fn new_board(project: &mut ProjectFile, name: &str) -> (BoardMeta, BoardFile) {
     let id = new_id("b");
     let now = now_iso();
-    let meta = BoardMeta { id: id.clone(), name: name.to_string(), updated_at: now.clone() };
+    let meta = BoardMeta { id: id.clone(), name: name.to_string(), updated_at: now.clone(), kind: None };
 
     project.boards.push(meta.clone());
     project.updated_at = now.clone();

@@ -123,6 +123,7 @@
 }
 
 .canvas-tab {
+  position: relative;
   display: flex;
   flex: 0 0 auto;
   align-items: center;
@@ -132,6 +133,7 @@
   height: 28px;
   border: 1px solid transparent;
   border-radius: 7px;
+  touch-action: none;
   color: var(--text-secondary);
   transition: border-color var(--dur-fast) var(--ease-standard), background var(--dur-fast) var(--ease-standard);
 }
@@ -201,6 +203,27 @@
 
 .canvas-tab .canvas-tab-close:hover { background: var(--bg-hover); }
 .canvas-tab-lock { color: var(--accent); }
+
+.canvas-tabs.animates-reorder .canvas-tab:not(.is-dragged) {
+  transition: transform var(--dur-fast) var(--ease-standard);
+}
+
+.canvas-tabs.is-reordering,
+.canvas-tabs.is-reordering button {
+  cursor: grabbing;
+}
+
+.canvas-tabs.is-reordering .canvas-tab-close {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.canvas-tab.is-dragged {
+  z-index: 1;
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border-color));
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-node));
+  transition: none;
+}
 
 .project-canvas,
 .cover-picker {
