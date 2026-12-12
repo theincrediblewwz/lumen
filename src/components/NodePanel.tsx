@@ -341,7 +341,7 @@ export function NodePanel({
         title="按住此处拖动面板 · 双击复位到默认位置"
       >
         {collapsed
-          ? <MarkdownView className="np-compact-title" inline value={node.title || (node.sticker ? '贴图' : '问题节点')}/>
+          ? <MarkdownView className="np-compact-title" inline value={node.title?.replace(/\s+/g, ' ') || (node.sticker ? '贴图' : '问题节点')}/>
           : <span className="np-kicker">{node.sticker?'贴图':'问题节点'}</span>}
         <div className="np-head-actions">
           <button type="button" className="np-toggle" title={collapsed ? '展开问题面板' : '缩小问题面板'}

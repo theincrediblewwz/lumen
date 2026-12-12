@@ -5,7 +5,9 @@
 
 ## 当前版本
 
-[0.4.40 源码](https://github.com/theincrediblewwz/lumen/tree/main) · [下载 Mac 0.4.0 安装包](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.0) · [白板编辑与保存](./docs/CANVAS_AUTHORING.md)
+[0.4.42 源码](https://github.com/theincrediblewwz/lumen/tree/main) · [下载 Mac 0.4.0 安装包](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.0) · [白板编辑与保存](./docs/CANVAS_AUTHORING.md)
+
+**0.4.42 文档白板和节点预览。** 导图可向右或向下展开，开启阅读模式后从正文拖动就能平移。长公式适应卡片宽度，文字预览随高度重新分页。节点拖动中断后保留已移到的位置，长标题面板可以缩成一行。
 
 **0.4.40 节点面板滚动。** 长标题下方的正文和关联文档可以继续往下滑。此版本也包含白板切换与文档预览优化、Markdown 文档白板及其与 TextCompare 的互传。
 

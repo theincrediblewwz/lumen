@@ -461,12 +461,17 @@ export function BoardCanvas({
       if (syncMutationLock.current) return;
       const active=drag.current;
       if(active?.kind==='node'){
-        // An asynchronous document attachment is a separate change. Cancel only
-        // the drag coordinates, preserving new document/content fields.
-        const original=replacePresent(historyRef.current,{...historyRef.current.present,nodes:translateFromBaseline(historyRef.current.present.nodes,active.positions,0,0)});
-        historyRef.current=original;graphRef.current=original.present;setHistory(original);
-        next={...next,nodes:translateFromBaseline(next.nodes,active.positions,0,0)};
-        drag.current=null;setDraggingNodes(false);suppressClick.current=true;
+        // Keep the gesture live while an attachment finishes. Escape must undo only movement.
+        const base = { ...next, nodes: translateFromBaseline(next.nodes, active.positions, 0, 0) };
+        const updated = pushState(replacePresent(historyRef.current, active.baseline), base);
+        active.baseline = base;
+        const positions = new Map(historyRef.current.present.nodes.filter(n => active.positions.has(n.id)).map(n => [n.id, n]));
+        const current = { ...base, nodes: translateFromBaseline(base.nodes, positions, 0, 0) };
+        historyRef.current = replacePresent(updated, current);
+        graphRef.current = current;
+        setHistory(historyRef.current);
+        onChange(base.nodes, base.edges, engine.viewport);
+        return;
       }
       setMoveRoot(null);
       const nextHistory=pushState(historyRef.current,next);historyRef.current=nextHistory;graphRef.current=next;setHistory(nextHistory);
@@ -729,7 +734,7 @@ export function BoardCanvas({
     | null
     | { kind: 'pan'; pointerId: number; startX: number; startY: number; vx: number; vy: number; moved: boolean; allowsNewNode: boolean; nodeId?: string; control?: Element }
     | { kind: 'node'; id: string; pointerId:number;startX:number;startY:number;zoom:number; moved: boolean; baseline: Graph; positions:Map<string,{x:number;y:number}>;group:boolean }
-    | { kind: 'resize'; id:string; pointerId:number; startX:number;startY:number;zoom:number;corner:string;box:Box;baseline:Graph;sticker:boolean;image?:PreviewImage;primary:boolean }
+    | { kind: 'resize'; id:string; pointerId:number; startX:number;startY:number;zoom:number;corner:string;box:Box;baseline:Graph;titleCard?:HTMLElement;sticker:boolean;image?:PreviewImage;primary:boolean }
     | { kind: 'connect'; fromId: string }
   >(null);
   const blankClicks = useRef<{ x: number; y: number }[]>([]);
@@ -850,7 +855,9 @@ export function BoardCanvas({
     const node=graphRef.current.nodes.find(n=>n.id===id);if(!node)return;
     setSelected(id);suppressClick.current=true;
     const sticker = !!e.currentTarget.closest('.node-card')?.classList.contains('is-sticker');
-    drag.current={kind:'resize',id,corner,pointerId:e.pointerId,startX:e.clientX,startY:e.clientY,zoom:engine.viewport.zoom,box:boxOf(node),baseline:historyRef.current.present,sticker,image,primary:image?.path===contentDocs(node)[0]?.path};
+    const titleCard = !sticker && !node.summary?.trim() && !contentDocs(node).length
+      ? e.currentTarget.closest<HTMLElement>('.node-card') ?? undefined : undefined;
+    drag.current={kind:'resize',titleCard,id,corner,pointerId:e.pointerId,startX:e.clientX,startY:e.clientY,zoom:engine.viewport.zoom,box:boxOf(node),baseline:historyRef.current.present,sticker,image,primary:image?.path===contentDocs(node)[0]?.path};
     wrapRef.current?.setPointerCapture(e.pointerId);setDraggingNodes(true);
   }, [boxOf, engine, mutationsBlocked, stopCamera]);
   const previewResize=(d:Extract<NonNullable<typeof drag.current>,{kind:'resize'}>,e:{clientX:number;clientY:number})=>{
@@ -862,7 +869,25 @@ export function BoardCanvas({
       return;
     }
     let box=(d.sticker?resizedImageBox:resizedBox)(d.box,d.corner,(e.clientX-d.startX)/d.zoom,(e.clientY-d.startY)/d.zoom);
-    if(!d.sticker){const min=minimumRef.current[d.id]??{w:120,h:64},w=Math.max(box.w,min.w),h=Math.max(box.h,min.h);box={x:d.corner.includes('w')?d.box.x+d.box.w-w:box.x,y:d.corner.includes('n')?d.box.y+d.box.h-h:box.y,w,h};}
+    if (!d.sticker) {
+      const min = minimumRef.current[d.id] ?? { w: 120, h: 64 };
+      const w = Math.max(box.w, min.w);
+      const north = d.corner.includes('n');
+      let h = Math.max(box.h, min.h);
+      let y = north ? d.box.y + d.box.h - h : box.y;
+      // For horizontal widening keep the grabbed edge in place while the opposite edge follows the text.
+      const content = d.titleCard?.querySelector<HTMLElement>('.node-card-content');
+      if (d.titleCard && content && w > d.box.w && w - d.box.w > Math.abs(box.h - d.box.h)) {
+        const previous = d.titleCard.style.width;
+        d.titleCard.style.width = w + 'px';
+        const style = getComputedStyle(d.titleCard);
+        h = Math.max(64, Math.ceil(content.offsetHeight + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
+          + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)));
+        d.titleCard.style.width = previous;
+        y = d.box.y + (e.clientY - d.startY) / d.zoom + (north ? 0 : d.box.h - h);
+      }
+      box = { x: d.corner.includes('w') ? d.box.x + d.box.w - w : box.x, y, w, h };
+    }
     const original = d.baseline.nodes.find(node => node.id === d.id);
     const image = d.image;
     const current = historyRef.current.present;
@@ -975,6 +1000,21 @@ export function BoardCanvas({
     drag.current=null;setDraggingNodes(false);setMoveRoot(null);suppressClick.current=true;
     const next=replacePresent(historyRef.current,d.baseline);historyRef.current=next;graphRef.current=d.baseline;setHistory(next);
   }, []);
+  const finishNodeMovement = useCallback((d: Extract<NonNullable<typeof drag.current>, { kind: 'node' }>) => {
+    drag.current = null;
+    setDraggingNodes(false);
+    suppressClick.current = d.moved || d.group;
+    if (d.group && d.moved) setMoveRoot(null);
+    if (!d.moved || !historyRef.current.present.nodes.some(node => {
+      const start = d.positions.get(node.id);
+      return start && (start.x !== node.x || start.y !== node.y);
+    })) return;
+    const next = commitFromBaseline(historyRef.current, d.baseline);
+    historyRef.current = next;
+    graphRef.current = next.present;
+    setHistory(next);
+    onChange(next.present.nodes, next.present.edges, engine.viewport);
+  }, [engine, onChange]);
   const finishInterruptedDrag = useCallback(() => {
     const active = drag.current;
     if (!active || active.kind === 'connect') return;
@@ -986,12 +1026,15 @@ export function BoardCanvas({
         suppressHeatClick.current = true;
         if (active.control.hasPointerCapture(active.pointerId)) active.control.releasePointerCapture(active.pointerId);
       }
+    } else if (active.kind === 'node' && !syncMutationLock.current) {
+      // Lost capture and a zero-buttons move are normal trackpad release paths in WebKit.
+      finishNodeMovement(active);
     } else {
       cancelNodeDrag();
     }
     const canvas = wrapRef.current;
     if (canvas?.hasPointerCapture(active.pointerId)) canvas.releasePointerCapture(active.pointerId);
-  }, [cancelNodeDrag, engine, onViewportChange]);
+  }, [cancelNodeDrag, engine, onViewportChange, finishNodeMovement, syncMutationLock]);
   useEffect(() => {
     const onHidden = () => { if (document.hidden) finishInterruptedDrag(); };
     window.addEventListener('blur', finishInterruptedDrag);
@@ -1027,17 +1070,8 @@ export function BoardCanvas({
         const next=commitFromBaseline(historyRef.current,d.baseline);historyRef.current=next;graphRef.current=next.present;setHistory(next);onChange(next.present.nodes,next.present.edges,engine.viewport);
       }
     } else if (d.kind === 'node') {
-      if(e.type==='pointercancel'){drag.current=d;cancelNodeDrag();return;}
-      previewNodeDrag(d,e);setDraggingNodes(false);
-      suppressClick.current = d.moved || d.group;
-      const changed=historyRef.current.present.nodes.some(n=>{const pos=d.positions.get(n.id);return pos&&(n.x!==pos.x||n.y!==pos.y);});
-      if (d.moved&&changed) {
-        const next = commitFromBaseline(historyRef.current, d.baseline);
-        historyRef.current = next;
-        setHistory(next);
-        onChange(next.present.nodes, next.present.edges, engine.viewport);
-      }
-      if(d.group&&d.moved)setMoveRoot(null);
+      if (e.type === 'pointerup') previewNodeDrag(d,e);
+      finishNodeMovement(d);
     }
     // 'connect' 全程由 onAnchorPointerDown 的 window 监听处理
   };

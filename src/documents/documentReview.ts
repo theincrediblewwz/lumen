@@ -90,7 +90,7 @@ function matchSections(before: string, after: string, old: DocumentOutline, next
 }
 
 export function reconcileDocumentLayout(before: string, after: string, old: DocumentOutline, next: DocumentOutline,
-  changes: DocumentChanges, details: boolean, state: LayoutState): { layout: LayoutState; sections: Map<string, string> } {
+  changes: DocumentChanges, details: boolean, state: LayoutState, vertical = false): { layout: LayoutState; sections: Map<string, string> } {
   const { collapsed, offsets, bodyHeights, selected } = state;
   const sections = matchSections(before, after, old, next, changes);
   const following: LayoutState = { collapsed: new Set(), offsets: {}, bodyHeights: {}, selected: selected && sections.get(selected) };
@@ -101,12 +101,12 @@ export function reconcileDocumentLayout(before: string, after: string, old: Docu
     const height = oldHeight(old.byId.get(id)!);
     if (height > 0) following.bodyHeights[mapped] = height;
   }
-  const fixed = new Map(layoutDocument(old, collapsed, details, oldHeight, offsets).flatMap(card => {
+  const fixed = new Map(layoutDocument(old, collapsed, details, oldHeight, offsets, vertical).flatMap(card => {
     const id = sections.get(card.section.id);
     return id ? [[id, card] as const] : [];
   }));
   const natural = layoutDocument(next, following.collapsed, details,
-    section => following.bodyHeights[section.id] ?? previewHeight(sectionBody(after, section)), {});
+    section => following.bodyHeights[section.id] ?? previewHeight(sectionBody(after, section)), {}, vertical);
   const retained = new Set(sections.values());
   const newColumns = new Map(natural.filter(card => !retained.has(card.section.id)).map(card => [card.x, -Infinity]));
   for (const card of natural) {

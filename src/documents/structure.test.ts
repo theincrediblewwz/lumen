@@ -101,6 +101,21 @@ describe('Markdown document section source ranges', () => {
 });
 
 describe('document tree layout', () => {
+  it('lays out vertical braces below the full body in world coordinates', () => {
+    const outline = parseDocumentOutline(paper);
+    const [, method, a, , b] = outline.sections;
+    const cards = layoutDocument(outline, new Set(), true, section => section === method ? 1800 : 120, {}, true);
+    const byId = new Map(cards.map(card => [card.section.id, card]));
+    const parent = byId.get(method.id)!, first = byId.get(a.id)!, last = byId.get(b.id)!;
+    expect(first.y).toBeGreaterThan(parent.y + parent.height);
+    expect(first.y).toBe(last.y);
+    expect(last.x).toBeGreaterThan(first.x + first.width);
+    const branch = sectionConnections(cards, true).find(item => item.id === method.id)!;
+    expect(branch.bounds.y).toBe(parent.y + parent.height);
+    expect(branch.bounds.y + branch.bounds.height).toBe(first.y);
+    expect(branch.path).toContain(' Q ');
+  });
+
   it('uses one brace for siblings in reading order and leaves hidden descendants out', () => {
     const outline = parseDocumentOutline(paper);
     const [root, method, a, supplement, b] = outline.sections;

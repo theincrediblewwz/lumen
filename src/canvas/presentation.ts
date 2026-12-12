@@ -43,13 +43,15 @@ export type HeatCell = Box & {
   nodeIds: string[]; labels: HeatMarker[];
 };
 type HeatSizes = Readonly<Record<string, { w: number; h: number }>>;
+type HeatBoxNode = Pick<BoardNode, 'id' | 'x' | 'y' | 'w' | 'h'>;
+type HeatNode = HeatBoxNode & Pick<BoardNode, 'color' | 'heatLabel' | 'flow'>;
 
-export function heatNodeBox(node: BoardNode, sizes: HeatSizes = {}): Box {
+export function heatNodeBox(node: HeatBoxNode, sizes: HeatSizes = {}): Box {
   return { x: node.x, y: node.y, w: sizes[node.id]?.w ?? (node.w || 240), h: sizes[node.id]?.h ?? node.h ?? 96 };
 }
 
 /** A graph-anchored grid stays stable while panning; each coarser level merges four cells. */
-export function aggregateHeat(nodes: readonly BoardNode[], level: number, sizes: HeatSizes = {}): HeatCell[] {
+export function aggregateHeat(nodes: readonly HeatNode[], level: number, sizes: HeatSizes = {}): HeatCell[] {
   const cellSize = 256 * 2 ** level, cells = new Map<string, HeatCell>();
   let originX = Infinity, originY = Infinity;
   for (const node of nodes) {
@@ -88,7 +90,7 @@ export function aggregateHeat(nodes: readonly BoardNode[], level: number, sizes:
 }
 
 /** Stop at the first closer heat tier where this name appears on its own. */
-export function isolatedHeatLabelZoom(nodes: readonly BoardNode[], nodeId: string, zoom: number, sizes: HeatSizes = {}): number | undefined {
+export function isolatedHeatLabelZoom(nodes: readonly HeatNode[], nodeId: string, zoom: number, sizes: HeatSizes = {}): number | undefined {
   for (let level = heatLevel(zoom) - 1; level > 0; level--) {
     const cell = aggregateHeat(nodes, level, sizes).find(cell => cell.labels.some(label => label.nodeId === nodeId));
     if (cell?.labels.length === 1) return DETAIL_ZOOM * 2 ** (1 - level) * 0.92;

@@ -278,5 +278,59 @@ try{
  assert.equal(await questionPanel.locator('.np-title').inputValue(), '明确双击');
  checks.push('question panel interpolates height in both directions, keeps its anchor and saved dimensions, and remembers collapse after reload');
 
+ await page.evaluate(() => {
+   const fixture = JSON.parse(localStorage.getItem('lumen.fixture-capture'));
+   const board = fixture.boards.board;
+   const node = { x:130, y:140, w:200, docs:[], created_at:'', updated_at:'' };
+   board.nodes = [
+     { ...node, id:'tall', title:'一段需要自动换行的标题'.repeat(18) },
+     { ...node, id:'pages', title:'连续的正文', summary:'正文需要足够的展示空间。\n\n'.repeat(11) +
+       '$$' + Array(6).fill('\\sum_{k=1}^n a_k^2').join(' + ') + '$$', x:850, w:360 },
+   ];
+   board.edges = [];
+   board.viewport = { x:0, y:0, zoom:0.8 };
+   localStorage.setItem('lumen.fixture-capture', JSON.stringify(fixture));
+ });
+ await page.reload({waitUntil:'domcontentloaded'});
+ await page.waitForFunction(() => window.__fixtureReactMounted);
+ await openBoard();
+ const tall = page.locator('[data-node-id="tall"]');
+ const pages = page.locator('[data-node-id="pages"]');
+ const dragFrom = async (handle, dx, dy, interrupt = false) => {
+   const rect = await handle.boundingBox();
+   const x = rect.x + rect.width/2, y = rect.y + rect.height/2;
+   await page.mouse.move(x, y);
+   await page.mouse.down();
+   await page.mouse.move(x + dx, y + dy, {steps:6});
+   if (interrupt) await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+   await page.mouse.up();
+   await saved();
+ };
+ await tall.locator('.node-title').click();
+ await questionPanel.locator('.np-toggle').click();
+ await page.waitForFunction(() => document.querySelector('.node-panel.is-collapsed')?.offsetHeight < 56);
+ await questionPanel.locator('.np-close').click();
+ const narrowTitle = await tall.boundingBox();
+ await dragFrom(tall.locator('.corner-ne'), 120, 0);
+ const widerTitle = await tall.boundingBox();
+ assert.ok(widerTitle.height < narrowTitle.height && Math.abs(widerTitle.y - narrowTitle.y)<2);
+ await dragFrom(tall.locator('.corner-se'), 130, 0);
+ const wideTitle = await tall.boundingBox();
+ assert.ok(wideTitle.height < widerTitle.height && Math.abs(wideTitle.y + wideTitle.height - widerTitle.y - widerTitle.height)<2);
+ await dragFrom(tall.locator('.node-title'), 45, 20, true);
+ assert.ok(Math.abs((await tall.boundingBox()).x - wideTitle.x - 45)<2);
+ checks.push('long title panel stays compact, widening follows either grabbed edge, interrupted node movement commits');
+ await pages.locator('.node-title').click();
+ await questionPanel.locator('.np-close').click();
+ const pageCount = () => pages.locator('[data-preview-pages]').getAttribute('data-preview-pages').then(Number);
+ assert.ok(await pageCount() > 1);
+ await pages.locator('.katex-html').waitFor();
+ assert.ok(await pages.locator('.math-block').evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1));
+ await dragFrom(pages.locator('.corner-se'), 0, 270);
+ assert.equal(await pageCount(), 1);
+ await dragFrom(pages.locator('.corner-se'), 0, -265);
+ assert.ok(await pageCount() > 1);
+ checks.push('resizing reallocates available preview height in both directions');
+
  assert.deepEqual(errors,[]);fs.writeFileSync(out+'/editing-ui-report.json',JSON.stringify({browser:'WebKit',fallback:'Browser plugin not available',checks,errors,largeBoard:{nodes:10000,edges:9999,heatCellsAtFit:first}},null,2));console.log(JSON.stringify({checks:checks.length,errors,heatCellsAtFit:first}));
 }catch(e){await page.screenshot({path:out+'/editing-failure.png'});fs.writeFileSync(out+'/editing-failure.txt',e.stack+'\n'+JSON.stringify(errors));throw e;}finally{await browser.close();}})();

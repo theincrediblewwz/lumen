@@ -4,7 +4,9 @@ import type { BoardNode } from '../api';
 import { DEFAULT_HEAT_LABEL_COLOR, HEAT_LABEL_NAME_LIMIT, HEAT_LABEL_SIZE, readHeatLabel, type HeatLabel } from '../canvas/presentation';
 import { HeatLabelText } from './HeatOverview';
 
-function draftFor(node: BoardNode): HeatLabel {
+type HeatLabelCandidate = Pick<BoardNode, 'id' | 'title' | 'color' | 'heatLabel'>;
+
+function draftFor(node: HeatLabelCandidate): HeatLabel {
   return readHeatLabel(node.heatLabel) ?? {
     name: Array.from(node.title.trim()).slice(0, HEAT_LABEL_NAME_LIMIT).join(''),
     color: /^#[\da-f]{6}$/i.test(node.color ?? '') ? node.color! : DEFAULT_HEAT_LABEL_COLOR,
@@ -13,7 +15,7 @@ function draftFor(node: BoardNode): HeatLabel {
 }
 
 export function HeatLabelEditor({ candidates, onClose, onSave }: {
-  candidates: BoardNode[]; onClose: () => void; onSave: (id: string, label: HeatLabel | undefined) => boolean;
+  candidates: HeatLabelCandidate[]; onClose: () => void; onSave: (id: string, label: HeatLabel | undefined) => boolean;
 }) {
   const title = useId();
   const card = useRef<HTMLFormElement>(null);

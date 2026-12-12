@@ -2,48 +2,65 @@ import { DOCUMENT_ROOT, type DocumentOutline, type Section } from './structure';
 import type { Rect, Vec2 } from '../canvas/CanvasEngine';
 
 export type SectionCard = Rect & { section: Section };
+export const SECTION_HEADER_HEIGHT = 64;
 
 export function previewHeight(body: string): number {
   const text = body.trim();
   if (!text) return 0;
-  const lines = text.split(/\r\n|\r|\n/, 12);
-  const rows = lines.reduce((count, line) => count + (line ? Math.max(1, Math.ceil(line.length / 36)) : 0.5), 0);
-  return Math.max(56, Math.min(220, 23 + rows * 23));
+  // Estimate the whole section for cards outside the viewport. Live cards report their rendered height.
+  let rows = 0;
+  for (const [line] of text.matchAll(/[^\r\n]*(?:\r\n|\r|\n|$)/g)) {
+    if (line) rows += Math.max(.5, Math.ceil(line.trimEnd().length / 40));
+  }
+  return Math.max(36, 18 + rows * 22);
 }
 
 export function layoutDocument(outline: DocumentOutline, collapsed: ReadonlySet<string>, details: boolean,
-  bodyHeight: (section: Section) => number, offsets: Record<string, Vec2>): SectionCard[] {
+  bodyHeight: (section: Section) => number, offsets: Record<string, Vec2>, vertical = false): SectionCard[] {
   const width = details ? 460 : 286;
   const gutter = details ? 128 : 112;
   const spacing = details ? 44 : 32;
   const cards: SectionCard[] = [];
-  function place(id: string, x: number, top: number): { height: number; center: number } {
+  // Lay out along the growth axis and stack siblings across it. Text always stays upright.
+  function place(id: string, depth: number, top: number): { span: number; center: number } {
     const section = outline.byId.get(id)!;
-    const height = 64 + (details ? bodyHeight(section) : 0);
-    const index = cards.push({ x, y: top, width, height, section }) - 1;
+    const height = SECTION_HEADER_HEIGHT + (details ? bodyHeight(section) : 0);
+    const span = vertical ? width : height;
+    const advance = vertical ? height : width;
+    const card = { x: 0, y: 0, width, height, section };
+    cards.push(card);
     const children = collapsed.has(id) ? [] : section.children;
     let end = top;
     let first: number | undefined;
     let last: number | undefined;
     for (const child of children) {
-      const next = place(child, x + width + gutter, end);
+      const next = place(child, depth + advance + gutter, end);
       first ??= next.center;
       last = next.center;
-      end += next.height + spacing;
+      end += next.span + spacing;
     }
-    const total = Math.max(height, end - top - spacing);
-    const center = first !== undefined && last !== undefined ? Math.min((first + last) / 2, first + 120) : top + height / 2;
-    const y = Math.max(top, Math.min(center - height / 2, top + total - height));
+    const total = Math.max(span, end - top - spacing);
+    const center = first !== undefined && last !== undefined ? Math.min((first + last) / 2, vertical ? Infinity : first + 120) : top + span / 2;
+    const across = Math.max(top, Math.min(center - span / 2, top + total - span));
     const offset = offsets[id];
-    cards[index] = { x: x + (offset?.x ?? 0), y: y + (offset?.y ?? 0), width, height, section };
-    return { height: total, center: y + height / 2 };
+    card.x = (vertical ? across : depth) + (offset?.x ?? 0);
+    card.y = (vertical ? depth : across) + (offset?.y ?? 0);
+    return { span: total, center: across + span / 2 };
   }
   place(DOCUMENT_ROOT, 0, 0);
   return cards;
 }
 
-/** A shared brace keeps sibling order legible when reading left to right. */
-export function sectionConnections(cards: SectionCard[]): { id: string; path: string; bounds: Rect }[] {
+function transpose({ x, y, width, height }: Rect): Rect {
+  return { x: y, y: x, width: height, height: width };
+}
+
+/** Vertical braces use the same SVG path with transposed axes. Culling always uses world bounds. */
+export function sectionConnections(cards: SectionCard[], vertical = false): { id: string; path: string; bounds: Rect }[] {
+  if (vertical) {
+    const rotated = cards.map(card => ({ ...transpose(card), section: card.section }));
+    return sectionConnections(rotated).map(edge => ({ ...edge, bounds: transpose(edge.bounds) }));
+  }
   const byId = new Map(cards.map(card => [card.section.id, card]));
   return cards.flatMap(parent => {
     const children = parent.section.children.flatMap(id => {

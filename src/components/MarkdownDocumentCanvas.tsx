@@ -1,51 +1,79 @@
-import { BookOpen, ChevronDown, ChevronRight, ExternalLink, FileDiff, FileDown, ListTree, Maximize, Pencil, Redo2, RotateCw, Send, Undo2 } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
+import { fitDisplayMath, observeFormulaSize } from './fitDisplayMath';
+import { ArrowDown, ArrowRight, Hand, BookOpen, ChevronDown, ChevronRight, ExternalLink, FileDiff, FileDown, ListTree, Maximize, Pencil, Redo2, RotateCw, Send, Undo2 } from 'lucide-react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { api, type MarkdownBridgeReview, type MarkdownBridgeStatus, type MarkdownBridgeTarget } from '../api';
-import { centerWorldPointAt, fitToBounds, visibleWorldRect, zoomByFactor, type Rect, type Vec2, type Viewport } from '../canvas/CanvasEngine';
+import { centerWorldPointAt, fitToBounds, screenToWorld, visibleWorldRect, worldToScreen, zoomByFactor, type Rect, type Vec2, type Viewport } from '../canvas/CanvasEngine';
 import { useCameraMotion } from '../canvas/cameraMotion';
-import { layoutDocument, previewHeight, sectionConnections, type SectionCard } from '../documents/documentLayout';
+import { namedHeatRelations } from '../canvas/heatRelations';
+import { aggregateHeat, heatLevel, isolatedHeatLabelZoom, type HeatCell, type HeatLabel } from '../canvas/presentation';
+import { layoutDocument, previewHeight, sectionConnections, SECTION_HEADER_HEIGHT, type SectionCard } from '../documents/documentLayout';
+import { documentViewLimits as viewLimits, readDocumentPresentation, type DocumentPresentation, type SectionMark, type SectionMarks } from '../documents/documentPresentation';
 import { reconcileDocumentLayout, type DocumentChanges, type LayoutState } from '../documents/documentReview';
 import { matchShortcut, shortcut } from '../canvas/shortcuts';
 import { DOCUMENT_ROOT, editSection, invertMarkdownPatch, parseDocumentOutline, sectionBody, type MarkdownPatch, type Section } from '../documents/structure';
+import { SYSTEM_TAGS } from '../projectCanvas/tags';
+import type { LinkReferences } from '../reader/engine';
 import { ConfirmAction } from './ConfirmAction';
 import { ContextMenu, type ContextMenuState } from './ContextMenu';
+import { HeatLabelEditor } from './HeatLabelEditor';
+import { HeatLabelText, HeatOverview } from './HeatOverview';
 import { MarkdownSectionEditor } from './MarkdownSectionEditor';
 import { MarkdownDraftReview } from './MarkdownDraftReview';
 import { MarkdownFullPreview } from './MarkdownFullPreview';
 import { MarkdownView } from './MarkdownView';
 import './markdownDocumentCanvas.css';
 
-type Presentation = { view: Viewport; details: boolean; collapsed: string[]; offsets: Record<string, Vec2>; bodyHeights: Record<string, number> };
 type Drag = { pointer: number; start: Vec2; view: Viewport; section?: string; offset?: Vec2; moved: boolean };
-type Edit = { forward: MarkdownPatch; inverse: MarkdownPatch; layout?: { before: LayoutState; after: LayoutState } };
+type Edit = {
+  forward: MarkdownPatch;
+  inverse: MarkdownPatch;
+  layout?: { before: LayoutState; after: LayoutState; sections: Map<string, string> };
+  restoreMarks: SectionMarks;
+};
 
 const historyLimit = 24;
 const intersects = (a: Rect, b: Rect) => a.x <= b.x + b.width && a.x + a.width >= b.x && a.y <= b.y + b.height && a.y + a.height >= b.y;
 const label = (section: Section, title: string) => section.level ? section.title || '空标题' : title;
-const viewLimits = { minZoom: 0.03, maxZoom: 2.5, fitPadding: 60 };
 
-function restorePresentation(key: string, sections: Section[]): Presentation {
-  const defaults = { view: { x: 64, y: 125, zoom: 0.92 }, details: false, offsets: {}, bodyHeights: {},
-    collapsed: sections.filter(section => section.level >= 2 && section.children.length > 0).map(section => section.id) };
-  try {
-    const state = JSON.parse(localStorage.getItem(key) ?? 'null');
-    if (!state) return defaults;
-    const view = state.view;
-    const validView = view && Number.isFinite(view.x) && Number.isFinite(view.y) &&
-      view.zoom >= viewLimits.minZoom && view.zoom <= viewLimits.maxZoom;
-    const offsets = Object.fromEntries(sections.flatMap(({ id }) => {
-      const point = state.offsets?.[id];
-      return point && Number.isFinite(point.x) && Number.isFinite(point.y) ? [[id, point]] : [];
-    }));
-    const bodyHeights = Object.fromEntries(sections.flatMap(({ id }) => {
-      const height = state.bodyHeights?.[id];
-      return Number.isFinite(height) && height >= 56 && height <= 220 ? [[id, height]] : [];
-    }));
-    return { view: validView ? view : defaults.view, details: state.details === true, offsets, bodyHeights,
-      collapsed: Array.isArray(state.collapsed) ? state.collapsed.filter((id: unknown) => typeof id === 'string') : defaults.collapsed };
-  } catch { return defaults; }
-}
+const SectionBody = memo(function SectionBody({ body, references, observe }: {
+  body: string; references?: LinkReferences; observe: (element: HTMLDivElement) => () => void;
+}) {
+  const container = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = container.current;
+    if (!element) return;
+    const stop = observe(element);
+    // KaTeX can finish asynchronously. Size from untransformed glyphs, never camera pixels.
+    let frame = 0;
+    const fit = () => {
+      frame = 0;
+      fitDisplayMath([element]);
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(fit); };
+    const stopGlyphs = observeFormulaSize(element, schedule);
+    let width = 0;
+    const resize = new ResizeObserver(() => {
+      if (width !== element.clientWidth) {
+        width = element.clientWidth;
+        schedule();
+      }
+    });
+    resize.observe(element);
+    document.fonts.addEventListener('loadingdone', schedule);
+    schedule();
+    return () => {
+      cancelAnimationFrame(frame);
+      document.fonts.removeEventListener('loadingdone', schedule);
+      resize.disconnect();
+      stopGlyphs();
+      stop();
+    };
+  }, [body, references, observe]);
+  return <div className="markdown-card-body" ref={container} role="group" aria-label="本节正文">
+    <MarkdownView value={body} references={references} boardPreview />
+  </div>;
+});
 
 function sectionAfterPatch(id: string, patch: MarkdownPatch): string | undefined {
   if (id === DOCUMENT_ROOT) return id;
@@ -70,20 +98,29 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
   onNotice: (message: string) => void;
 }) {
   const outline = useMemo(() => parseDocumentOutline(source), [source]);
-  const [initial] = useState(() => restorePresentation(storageKey, outline.sections));
+  const [initial] = useState(() => {
+    try { return readDocumentPresentation(localStorage.getItem(storageKey), outline); }
+    catch { return readDocumentPresentation(null, outline); }
+  });
   const [view, setView] = useState(initial.view);
   const viewport = useRef(view);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [details, setDetails] = useState(initial.details);
+  const [vertical, setVertical] = useState(initial.vertical);
+  const [panOnText, setPanOnText] = useState(initial.panOnText);
   const [collapsed, setCollapsed] = useState(() => new Set(initial.collapsed));
   const [offsets, setOffsets] = useState(initial.offsets);
   const [bodyHeights, setBodyHeights] = useState(initial.bodyHeights);
+  const [marks, setMarks] = useState(initial.marks);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [fullPreview, setFullPreview] = useState(false);
+  const [reading, setReading] = useState<string>();
   const [selected, setSelected] = useState<string>();
   const [editing, setEditing] = useState<string>();
   const [pendingDeletion, setPendingDeletion] = useState<Section>();
   const [menu, setMenu] = useState<ContextMenuState>();
+  const [heatEditorIds, setHeatEditorIds] = useState<string[]>([]);
+  const [locatedHeatId, setLocatedHeatId] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [bridgeStatus, setBridgeStatus] = useState<MarkdownBridgeStatus>();
@@ -102,7 +139,8 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
   const pendingLocate = useRef<{ id: string; read: boolean }>();
   const pendingAnchor = useRef<{ id: string; x: number; y: number }>();
   const pendingScroll = useRef<Map<string, { top: number; left: number }>>();
-  const { animate, cancel } = useCameraMotion(storageKey);
+  const bodyObserver = useRef<ResizeObserver>();
+  const { active: cameraMotion, animate, cancel } = useCameraMotion(storageKey);
   const paint = useCallback((next: Viewport) => { viewport.current = next; setView(next); }, []);
   const blocked = syncLocked || busy;
   const canSend = !!bridgeTarget && (!bridgeTransferId || !!bridgeStatus);
@@ -130,14 +168,14 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
 
   useEffect(() => {
     if (availableReview?.id !== requestedReview || !availableReview || availableReview.current !== source || reviewNonce === undefined || autoReview.current === reviewNonce
-        || reviewing || editing || blocked || pendingDeletion || document.querySelector('[aria-modal="true"], dialog[open]')) return;
+        || reviewing || reading || fullPreview || editing || blocked || pendingDeletion || document.querySelector('[aria-modal="true"], dialog[open]')) return;
     autoReview.current = reviewNonce;
     setReviewError('');
     setReviewing(availableReview);
-  }, [availableReview, requestedReview, reviewNonce, reviewing, editing, blocked, pendingDeletion, source]);
+  }, [availableReview, requestedReview, reviewNonce, reviewing, reading, fullPreview, editing, blocked, pendingDeletion, source]);
 
-  const presentation = useRef({ details, collapsed, offsets, bodyHeights });
-  presentation.current = { details, collapsed, offsets, bodyHeights };
+  const presentation = useRef({ details, vertical, panOnText, collapsed, offsets, bodyHeights, marks });
+  presentation.current = { details, vertical, panOnText, collapsed, offsets, bodyHeights, marks };
   useLayoutEffect(() => {
     const element = host.current;
     if (!element) return;
@@ -147,12 +185,18 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
     resize.observe(element);
     return () => resize.disconnect();
   }, []);
+  const savePresentation = useCallback(() => {
+    const { collapsed, ...state } = presentation.current;
+    const saved: DocumentPresentation = { version: 2, view: viewport.current, collapsed: [...collapsed], ...state };
+    try { localStorage.setItem(storageKey, JSON.stringify(saved)); }
+    catch { /* Reading and editing remain available if local preferences are unavailable. */ }
+  }, [storageKey]);
   useEffect(() => {
-    const save = () => {
-      const { details, collapsed, offsets, bodyHeights } = presentation.current;
-      try { localStorage.setItem(storageKey, JSON.stringify({ view: viewport.current, details, collapsed: [...collapsed], offsets, bodyHeights })); }
-      catch { /* Reading and editing remain available if local preferences are unavailable. */ }
-    };
+    const timer = window.setTimeout(savePresentation, 220);
+    return () => window.clearTimeout(timer);
+  }, [marks, vertical, panOnText, details, collapsed, offsets, view, bodyHeights, savePresentation]);
+  useEffect(() => {
+    const save = savePresentation;
     window.addEventListener('pagehide', save);
     const close = (event: Event) => {
       save();
@@ -164,21 +208,58 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
     };
     window.addEventListener('lumen:before-window-close', close);
     return () => { save(); window.removeEventListener('pagehide', save); window.removeEventListener('lumen:before-window-close', close); };
-  }, [storageKey]);
+  }, [savePresentation]);
 
-  const heights = useMemo(() => details ? new Map(outline.sections.map(section => [section.id, bodyHeights[section.id] ?? previewHeight(sectionBody(source, section))])) : new Map<string, number>(), [outline, source, details, bodyHeights]);
-  const cards = useMemo(() => layoutDocument(outline, collapsed, details, section => heights.get(section.id) ?? 0, offsets), [outline, collapsed, details, heights, offsets]);
+  const estimates = useMemo(() => new Map(details
+    ? outline.sections.map(section => [section.id, previewHeight(sectionBody(source, section))] as const) : []),
+  [outline, source, details]);
+  const cards = useMemo(() => layoutDocument(outline, collapsed, details, section => {
+    const estimate = estimates.get(section.id) ?? 0;
+    return estimate ? bodyHeights[section.id] ?? estimate : 0;
+  }, offsets, vertical), [outline, collapsed, details, estimates, bodyHeights, offsets, vertical]);
   const byId = useMemo(() => new Map(cards.map(card => [card.section.id, card])), [cards]);
-  const connections = useMemo(() => sectionConnections(cards), [cards]);
+  const level = heatLevel(view.zoom), heatMode = level > 0;
+  const connections = useMemo(() => heatMode ? [] : sectionConnections(cards, vertical), [cards, heatMode, vertical]);
+  const heatNodes = useMemo(() => cards.map(({ section, x, y, width, height }) => ({
+    id: section.id, x, y, w: width, h: height, ...marks[section.id],
+  })), [cards, marks]);
+  const heatCells = useMemo(() => heatMode ? aggregateHeat(heatNodes, level) : [], [heatMode, level, heatNodes]);
+  const heatRelations = useMemo(() => heatMode ? namedHeatRelations(heatNodes, cards.flatMap(({ section }) =>
+    section.parent ? [{ from: section.parent, to: section.id, directed: true }] : [])) : [], [cards, heatMode, heatNodes]);
   const area = visibleWorldRect(view, size);
   const padding = 96 / view.zoom;
   const visible = { x: area.x - padding, y: area.y - padding, width: area.width + 2 * padding, height: area.height + 2 * padding };
+  const visibleCards = heatMode ? [] : cards.filter(card => intersects(card, visible));
+  const viewportAnchor = useRef<SectionCard>();
+  const selectedCard = selected ? byId.get(selected) : undefined;
+  viewportAnchor.current = selectedCard && intersects(selectedCard, area) ? selectedCard : visibleCards.find(card => intersects(card, area));
+
+  const observeBody = useCallback((element: HTMLDivElement) => {
+    const observer = bodyObserver.current ??= new ResizeObserver(entries => {
+      const measured: Record<string, number> = {};
+      for (const entry of entries) {
+        const body = entry.target as HTMLElement;
+        const id = body.parentElement?.dataset.sectionId;
+        const height = Math.ceil(entry.borderBoxSize?.[0]?.blockSize ?? body.offsetHeight);
+        if (id && body.isConnected && height && height !== presentation.current.bodyHeights[id]) measured[id] = height;
+      }
+      if (!Object.keys(measured).length) return;
+      const anchor = viewportAnchor.current;
+      if (anchor && !drag.current && !cameraMotion.current && !writing.current) {
+        pendingAnchor.current ??= { id: anchor.section.id, x: anchor.x, y: anchor.y };
+      }
+      setBodyHeights(previous => ({ ...previous, ...measured }));
+    });
+    observer.observe(element);
+    return () => observer.unobserve(element);
+  }, [cameraMotion]);
+  useLayoutEffect(() => () => { bodyObserver.current?.disconnect(); bodyObserver.current = undefined; }, []);
 
   const moveTo = useCallback((card: SectionCard, read: boolean) => {
     const zoom = read ? Math.max(0.85, Math.min(1.25, viewport.current.zoom)) : viewport.current.zoom;
     const width = host.current?.clientWidth ?? 0;
     const height = host.current?.clientHeight ?? 0;
-    const target = centerWorldPointAt({ ...viewport.current, zoom }, { x: card.x + card.width / 2, y: card.y + card.height / 2 },
+    const target = centerWorldPointAt({ ...viewport.current, zoom }, { x: card.x + card.width / 2, y: card.y + SECTION_HEADER_HEIGHT / 2 },
       { x: width * 0.52, y: height * 0.53 });
     animate(viewport.current, target, { width, height }, paint);
   }, [animate, paint]);
@@ -212,7 +293,10 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
     const wheel = (event: WheelEvent) => {
       const target = event.target;
       if (target instanceof Element && target.closest('.markdown-canvas-tools, .markdown-outline')) return;
-      if (target instanceof Element && target.closest('.markdown-card-body') && !event.ctrlKey && !event.metaKey && Math.abs(event.deltaY) >= Math.abs(event.deltaX)) return;
+      if (target instanceof Element && !event.ctrlKey && !event.metaKey && Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+        const body = target.closest<HTMLElement>('pre, .markdown-card-body');
+        if (body && body.scrollWidth > body.clientWidth) return;
+      }
       event.preventDefault();
       if (drag.current) return;
       cancel();
@@ -264,12 +348,21 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
   }
 
   async function commit(patch: MarkdownPatch, direction: 'edit' | 'undo' | 'redo',
-    approval?: { id: string; changes: DocumentChanges }, restored?: LayoutState) {
+    approval?: { id: string; changes: DocumentChanges }, entry?: Edit) {
     if (writing.current || syncLocked) throw new Error('正在保存或同步，请稍后再试');
     const inverse = invertMarkdownPatch(source, patch);
     const start = { collapsed, offsets, bodyHeights, selected };
     const planned = approval && reconcileDocumentLayout(source, patch.replacement, outline, parseDocumentOutline(patch.replacement),
-      approval.changes, details, start);
+      approval.changes, details, start, vertical);
+    const reviewed = entry?.layout;
+    const sections = planned?.sections ?? (reviewed && (direction === 'redo'
+      ? reviewed.sections : new Map([...reviewed.sections].map(([previous, next]) => [next, previous]))));
+    const mapSection = (id: string) => sections ? sections.get(id) : sectionAfterPatch(id, patch);
+    const remap = <T,>(items: Record<string, T>) => Object.fromEntries(Object.entries(items).flatMap(([id, value]) => {
+      const next = mapSection(id);
+      return next ? [[next, value]] : [];
+    }));
+    const removedMarks = Object.fromEntries(Object.entries(marks).filter(([id]) => !mapSection(id)));
     writing.current = true;
     setBusy(true);
     setError('');
@@ -289,26 +382,25 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
       pendingWrite.current = onEdit(patch, approval?.id);
       await pendingWrite.current;
       pendingScroll.current = scroll;
-      const layout = planned?.layout ?? restored;
+      const layout = planned?.layout ?? (direction === 'undo' ? reviewed?.before : reviewed?.after);
       if (layout) {
         setCollapsed(layout.collapsed);
         setOffsets(layout.offsets);
         setBodyHeights(layout.bodyHeights);
         setSelected(layout.selected);
       } else {
-        const remap = <T,>(items: Record<string, T>) => Object.fromEntries(Object.entries(items).flatMap(([id, value]) => {
-          const next = sectionAfterPatch(id, patch);
-          return next ? [[next, value]] : [];
-        }));
-        setCollapsed(items => new Set([...items].flatMap(id => sectionAfterPatch(id, patch) ?? [])));
+        setCollapsed(items => new Set([...items].flatMap(id => mapSection(id) ?? [])));
         setOffsets(remap);
         setBodyHeights(remap);
-        setSelected(id => id ? sectionAfterPatch(id, patch) : undefined);
+        setSelected(id => id ? mapSection(id) : undefined);
       }
+      setMarks({ ...entry?.restoreMarks, ...remap(marks) });
+      setLocatedHeatId(id => id ? mapSection(id) : undefined);
       setHistory(previous => {
-        if (direction === 'undo') return { undo: previous.undo.slice(0, -1), redo: [...previous.redo, previous.undo.at(-1)!] };
-        if (direction === 'redo') return { undo: [...previous.undo, previous.redo.at(-1)!], redo: previous.redo.slice(0, -1) };
-        const edit = { forward: patch, inverse, layout: planned ? { before: start, after: planned.layout } : undefined };
+        if (direction === 'undo') return { undo: previous.undo.slice(0, -1), redo: [...previous.redo, { ...entry!, restoreMarks: removedMarks }] };
+        if (direction === 'redo') return { undo: [...previous.undo, { ...entry!, restoreMarks: removedMarks }], redo: previous.redo.slice(0, -1) };
+        const layout = planned ? { before: start, after: planned.layout, sections: planned.sections } : undefined;
+        const edit = { forward: patch, inverse, layout, restoreMarks: removedMarks };
         return { undo: [...previous.undo, edit].slice(-historyLimit), redo: [] };
       });
     } finally {
@@ -366,43 +458,117 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
   }
   const reverse = (redo: boolean) => {
     const edit = (redo ? history.redo : history.undo).at(-1);
-    if (edit) void commit(redo ? edit.forward : edit.inverse, redo ? 'redo' : 'undo', undefined,
-      redo ? edit.layout?.after : edit.layout?.before).catch(report);
+    if (edit) void commit(redo ? edit.forward : edit.inverse, redo ? 'redo' : 'undo', undefined, edit).catch(report);
   };
+
+  function openReader(section: Section) {
+    setSelected(section.id);
+    setReading(section.id);
+  }
 
   function openEditor(section: Section) {
     if (blocked) return;
+    setReading(undefined);
     setSelected(section.id);
     setEditing(section.id);
   }
 
+  function updateMark(id: string, patch: SectionMark) {
+    if (blocked || !outline.byId.has(id)) return false;
+    setMarks(previous => {
+      const mark = { ...previous[id], ...patch };
+      if (mark.color || mark.heatLabel) return { ...previous, [id]: mark };
+      const next = { ...previous };
+      delete next[id];
+      return next;
+    });
+    return true;
+  }
+
+  const closeHeatEditor = useCallback(() => setHeatEditorIds([]), []);
+  const saveHeatLabel = (id: string, heatLabel: HeatLabel | undefined) => updateMark(id, { heatLabel });
+
   function sectionMenu(event: MouseEvent, section: Section) {
     event.preventDefault();
-    if (blocked) return;
+    event.stopPropagation();
+    cancel();
     setSelected(section.id);
     setMenu({ x: event.clientX, y: event.clientY, items: [
-      { type: 'item', label: '编辑章节…', onClick: () => openEditor(section) },
+      { type: 'item', label: '阅读章节', onClick: () => openReader(section) },
+      { type: 'item', label: '编辑章节…', disabled: blocked, onClick: () => openEditor(section) },
       ...(section.children.length ? [{ type: 'item' as const, label: collapsed.has(section.id) ? '展开子章节' : '收起子章节', onClick: () => fold(section) }] : []),
-      ...(section.level ? [{ type: 'item' as const, label: '删除分支…', danger: true, onClick: () => setPendingDeletion(section) }] : []),
+      { type: 'group', label: '节点颜色', disabled: blocked, items: [
+        { type: 'item', label: '默认颜色', onClick: () => updateMark(section.id, { color: undefined }) },
+        ...SYSTEM_TAGS.map(({ name, color }) => ({
+          type: 'item' as const, label: name, onClick: () => updateMark(section.id, { color }),
+        })),
+      ] },
+      { type: 'item', label: '热力名称…', disabled: blocked, onClick: () => setHeatEditorIds([section.id]) },
+      ...(section.level ? [{ type: 'item' as const, label: '删除分支…', danger: true, disabled: blocked, onClick: () => setPendingDeletion(section) }] : []),
     ] });
+  }
+
+  function heatMenu(cell: HeatCell, event: MouseEvent) {
+    if (blocked || drag.current) return;
+    cancel();
+    const bounds = host.current?.getBoundingClientRect();
+    if (!bounds) return;
+    const point = screenToWorld(viewport.current, { x: event.clientX - bounds.left, y: event.clientY - bounds.top });
+    const marker = (event.target as Element).closest<HTMLElement>('[data-heat-node]')?.dataset.heatNode;
+    const candidates = cell.nodeIds.flatMap(id => {
+      const card = byId.get(id);
+      return card ? [{ id, distance: id === marker ? -1 : Math.hypot(card.x + card.width / 2 - point.x, card.y + card.height / 2 - point.y) }] : [];
+    }).sort((a, b) => a.distance - b.distance);
+    setMenu({ x: event.clientX, y: event.clientY, items: [
+      { type: 'item', label: '热力名称…', onClick: () => setHeatEditorIds(candidates.map(candidate => candidate.id)) },
+    ] });
+  }
+
+  function expandHeatCell(cell: HeatCell) {
+    const current = viewport.current;
+    const zoom = Math.min(1, (cameraMotion.current?.target.zoom ?? current.zoom) * 2);
+    const target = centerWorldPointAt({ ...current, zoom }, { x: cell.x + cell.w / 2, y: cell.y + cell.h / 2 },
+      { x: size.width / 2, y: size.height / 2 });
+    animate(current, target, size, paint);
+  }
+
+  function locateHeatName(id: string, grouped: boolean) {
+    const card = byId.get(id);
+    if (!card) return;
+    const current = viewport.current;
+    const isolated = grouped ? isolatedHeatLabelZoom(heatNodes, id, current.zoom) : undefined;
+    if (isolated !== undefined) {
+      const target = centerWorldPointAt({ ...current, zoom: isolated }, { x: card.x + card.width / 2, y: card.y + card.height / 2 },
+        { x: size.width / 2, y: size.height / 2 });
+      animate(current, target, size, paint);
+      return;
+    }
+    setSelected(id);
+    setLocatedHeatId(id);
+    moveTo(card, true);
   }
 
   function pointerDown(event: PointerEvent<HTMLDivElement>) {
     if (drag.current || !event.isPrimary || event.button !== 0 && event.button !== 1) return;
     suppressClick.current = false;
     const target = event.target;
-    if (!(target instanceof Element) || target.closest('.markdown-canvas-tools, .markdown-outline, .markdown-card-action, .markdown-card-body')) return;
+    if (!(target instanceof Element) || !event.currentTarget.contains(target) || target.closest('.markdown-canvas-tools, .markdown-outline, .markdown-card-action') ||
+        (!panOnText && event.button === 0 && target.closest('.markdown-card-body'))) return;
     cancel();
+    pendingAnchor.current = undefined;
+    if (panOnText) event.preventDefault();
     const id = target.closest<HTMLElement>('[data-section-id]')?.dataset.sectionId;
-    const section = id && id === selected && event.button === 0 && !blocked ? id : undefined;
+    const section = !panOnText && id && id === selected && event.button === 0 && !blocked ? id : undefined;
     drag.current = { pointer: event.pointerId, start: { x: event.clientX, y: event.clientY }, section,
       offset: section ? offsets[section] : undefined, view: viewport.current, moved: false };
-    target.setPointerCapture(event.pointerId);
+    // Keep a stable capture target even when a formula finishes typesetting or a card is culled.
+    (target.closest('.markdown-card-title, .markdown-section-card') ?? target).setPointerCapture(event.pointerId);
   }
 
   function pointerMove(event: PointerEvent<HTMLDivElement>) {
     const gesture = drag.current;
     if (!gesture || gesture.pointer !== event.pointerId) return;
+    if (!event.buttons && event.type === 'pointermove') { pointerEnd(event); return; }
     const x = event.clientX - gesture.start.x, y = event.clientY - gesture.start.y;
     if (!gesture.moved && Math.hypot(x, y) < 5) return;
     gesture.moved = true;
@@ -413,15 +579,25 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
 
   function pointerEnd(event: PointerEvent<HTMLDivElement>) {
     if (drag.current?.pointer !== event.pointerId) return;
+    if (event.type === 'lostpointercapture' && event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    if (event.type === 'pointerup' && drag.current.moved) pointerMove(event);
     suppressClick.current = drag.current.moved;
     drag.current = undefined;
   }
 
   const section = editing ? outline.byId.get(editing) : undefined;
-  return <div ref={host} className="markdown-document-canvas board-canvas-live" aria-busy={busy || undefined}
+  const readingSection = reading ? outline.byId.get(reading) : undefined;
+  const heatEditorNodes = heatEditorIds.flatMap(id => {
+    const section = outline.byId.get(id);
+    return section ? [{ id, title: label(section, name), ...marks[id] }] : [];
+  });
+  const located = !heatMode && locatedHeatId === selected ? selectedCard : undefined;
+  const locatedMark = located && marks[located.section.id]?.heatLabel;
+  const locatedAt = located && worldToScreen(view, { x: located.x + located.width / 2, y: located.y });
+  return <div ref={host} className={`markdown-document-canvas board-canvas-live${panOnText ? ' is-reading' : ''}`} aria-busy={busy || undefined}
     aria-label="Markdown 文档白板" onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerEnd}
     onKeyDown={event => {
-      if (blocked || editing || fullPreview || menu || pendingDeletion) return;
+      if (blocked || editing || reading || fullPreview || menu || pendingDeletion || heatEditorIds.length) return;
       const undo = matchShortcut(event.nativeEvent, shortcut('undo')!);
       const redo = matchShortcut(event.nativeEvent, shortcut('redo')!);
       if (undo || redo) { event.preventDefault(); event.stopPropagation(); reverse(redo); }
@@ -434,21 +610,30 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
     }} onDoubleClickCapture={event => {
       if (suppressClick.current) event.stopPropagation();
     }}>
-    <div className="markdown-canvas-world canvas-world" style={{ transform: `translate3d(${view.x}px,${view.y}px,0) scale(${view.zoom})` }}>
+    {heatMode && <HeatOverview key={level} cells={heatCells} relations={heatRelations} level={level} viewport={view} size={size}
+      description={`热力概览，共 ${cards.length} 个章节`} onExpand={expandHeatCell} onEdit={heatMenu} onLocate={locateHeatName} />}
+    {locatedAt && locatedMark && <div className="heat-label-destination" style={{ left: locatedAt.x, top: locatedAt.y }}>
+      <HeatLabelText label={locatedMark} />
+    </div>}
+    {!heatMode && <div className="markdown-canvas-world canvas-world" style={{ transform: `translate3d(${view.x}px,${view.y}px,0) scale(${view.zoom})` }}>
       <svg className="markdown-branch-arrows" aria-hidden="true">
-        {connections.filter(connection => intersects(connection.bounds, visible)).map(connection => <path key={connection.id} d={connection.path} />)}
+        {connections.filter(connection => intersects(connection.bounds, visible)).map(connection => <path key={connection.id} d={connection.path} transform={vertical ? 'matrix(0 1 1 0 0 0)' : undefined} />)}
       </svg>
-      {cards.filter(card => intersects(card, visible)).map(card => {
+      {visibleCards.map(card => {
         const { section } = card;
         const title = label(section, name);
         const folded = collapsed.has(section.id);
-        const showBody = details && !!heights.get(section.id) && view.zoom >= 0.22;
+        const showBody = details && !!estimates.get(section.id);
         return <article className={`markdown-section-card${section.id === selected ? ' is-selected' : ''}`} key={section.id}
-          data-section-id={section.id} aria-label={title} style={{ left: card.x, top: card.y, width: card.width, height: card.height }}
-          onContextMenu={event => sectionMenu(event, section)} onDoubleClick={() => openEditor(section)}>
+          data-section-id={section.id} aria-label={title}
+          style={{ left: card.x, top: card.y, width: card.width, height: showBody ? undefined : card.height,
+            '--section-color': marks[section.id]?.color } as CSSProperties}
+          onContextMenu={event => sectionMenu(event, section)} onDoubleClick={event => {
+            if (event.target instanceof Element && !event.target.closest('.markdown-card-action, a')) openReader(section);
+          }}>
           <header className="markdown-card-head">
-            <button type="button" className="markdown-card-title" onClick={() => setSelected(section.id)}
-              onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); openEditor(section); } }}>
+            <button type="button" className="markdown-card-title" title="双击阅读本节" onClick={() => setSelected(section.id)}
+              onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); openReader(section); } }}>
               {section.level
                 ? <span className="markdown-level-badge" title={`第 ${section.level} 级`} aria-hidden="true">{section.level}</span>
                 : <span className="markdown-card-level" aria-hidden="true"><BookOpen size={17} /></span>}
@@ -461,12 +646,10 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
               {folded ? <ChevronRight size={17} /> : <ChevronDown size={17} />}
             </button>}
           </header>
-          {showBody && <div className="markdown-card-body" tabIndex={0} aria-label={`${title} · 本节正文`} onDoubleClick={event => event.stopPropagation()}>
-            <MarkdownView value={sectionBody(source, section)} references={outline.references} />
-          </div>}
+          {showBody && <SectionBody body={sectionBody(source, section)} references={outline.references} observe={observeBody} />}
         </article>;
       })}
-    </div>
+    </div>}
     {!fullscreen && <div className="markdown-canvas-tools canvas-toolbar" role="toolbar" aria-label="文档白板工具">
       <button className="tb-btn" type="button" aria-label="撤销章节修改" disabled={blocked || !history.undo.length} onClick={() => reverse(false)}><Undo2 size={16} /></button>
       <button className="tb-btn" type="button" aria-label="重做章节修改" disabled={blocked || !history.redo.length} onClick={() => reverse(true)}><Redo2 size={16} /></button>
@@ -476,6 +659,17 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
         <button type="button" aria-pressed={!details} onClick={() => { if (details) { preserveAnchor(); setDetails(false); } }}>标题</button>
         <button type="button" aria-pressed={details} onClick={() => { if (!details) { preserveAnchor(); setDetails(true); } }}>详情</button>
       </div>
+      <button className="tb-btn" type="button" title={vertical ? '切换为从左到右展开' : '切换为从上到下展开'}
+        aria-label="纵向展开" aria-pressed={vertical} disabled={busy} onClick={() => {
+          preserveAnchor(viewportAnchor.current?.section.id);
+          setVertical(value => !value);
+        }}>{vertical ? <ArrowRight size={17} /> : <ArrowDown size={17} />}</button>
+      <button className="tb-btn" type="button" title="阅读模式 · 在正文上拖动即可平移画布" aria-label="阅读模式"
+        aria-pressed={panOnText} onClick={() => {
+          const selection = window.getSelection();
+          if (!panOnText && selection?.anchorNode && host.current?.contains(selection.anchorNode)) selection.removeAllRanges();
+          setPanOnText(value => !value);
+        }}><Hand size={16} /></button>
       <button className="tb-btn" type="button" title="全文预览" aria-label="全文预览" onClick={() => setFullPreview(true)}><BookOpen size={17} /></button>
       <button className="tb-btn" type="button" title="适配画布" aria-label="适配文档白板" onClick={fit}><Maximize size={16} /></button>
       <button className="tb-btn" type="button" title="合成为 Markdown" aria-label="合成为 Markdown" disabled={blocked} onClick={onExport}><FileDown size={17} /></button>
@@ -511,7 +705,11 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
     </aside>}
     {error && <div className="error-bar" role="status">{error}</div>}
     {fullPreview && createPortal(<MarkdownFullPreview name={name} source={source} onClose={() => setFullPreview(false)} />, document.body)}
+    {readingSection && createPortal(<MarkdownFullPreview key={readingSection.id} name={label(readingSection, name)}
+      source={sectionBody(source, readingSection)} onClose={() => setReading(undefined)}
+      section={{ level: readingSection.level, references: outline.references, onEdit: blocked ? undefined : () => openEditor(readingSection) }} />, document.body)}
     {menu && <ContextMenu state={menu} onClose={() => setMenu(undefined)} />}
+    {heatEditorNodes.length > 0 && <HeatLabelEditor candidates={heatEditorNodes} onClose={closeHeatEditor} onSave={saveHeatLabel} />}
     {pendingDeletion && <ConfirmAction message={`删除「${label(pendingDeletion, name)}」及其子章节？此操作可撤销。`}
       onCancel={() => setPendingDeletion(undefined)} onConfirm={() => {
         setPendingDeletion(undefined);

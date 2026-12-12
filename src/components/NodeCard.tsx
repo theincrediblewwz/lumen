@@ -15,6 +15,8 @@ function formulaMinimumWidth(content: HTMLElement | null): number {
   let minimum = 0;
   for (const formula of content?.querySelectorAll<HTMLElement>('.katex-html') ?? []) {
     const display = formula.parentElement?.parentElement?.classList.contains('katex-display');
+    // Page displays are fitted to their usable width by the paginator.
+    if (display && formula.closest('.node-page-columns')) continue;
     let width = 0, tag = 0;
     // The display wrapper spans the entire column. Measure the actual glyph runs
     // and leave room on both sides for a centered display with an equation number.
@@ -196,7 +198,12 @@ export const NodeCard = memo(function NodeCard({
       const contentHeight=Math.max(content?.offsetHeight??0,(content?.scrollHeight??0)+Math.min(0,trailingMargin));
       const min={w:pureImage?0:Math.max(120,mathWidth+padX),h:pureImage?0:Math.max(64,contentHeight+padY)};
       setMinimum(old=>Math.abs(old.w-min.w)<1&&Math.abs(old.h-min.h)<1?old:min);
-      onMeasure(node.id,width,el.offsetHeight,min.w,min.h);
+      // An enlarged page is available space, not a permanent minimum on the next resize.
+      let extra = 0;
+      for (const page of el.querySelectorAll<HTMLElement>('.node-page-viewport')) {
+        extra += Math.max(0, page.offsetHeight - 280);
+      }
+      onMeasure(node.id,width,el.offsetHeight,min.w,Math.max(pureImage ? 0 : 64, min.h - extra));
     };
     report();
     const ro = new ResizeObserver(report);
@@ -208,6 +215,7 @@ export const NodeCard = memo(function NodeCard({
     <div
       ref={cardRef}
       data-node-id={node.id}
+      data-preview-height={!measuring && !automaticView && !adaptiveImage ? node.h : undefined}
       data-preview-pending={previewPending || undefined}
       data-node-background={appearance?.backgroundColor || undefined}
       data-node-effect={backgroundEffect}

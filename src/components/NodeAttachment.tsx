@@ -1,3 +1,4 @@
+import { fitDisplayMath, observeFormulaSize } from './fitDisplayMath';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DocRef } from '../api';
 import { assetBytes, documentPayload } from '../documents/client';
@@ -13,9 +14,27 @@ import { imageDoc } from '../canvas/composition';
 const GAP = 24;
 const ignorePageCount = () => {};
 type PageLayout = { width: number; height: number; pages: number };
-type PageMeasure = { inner: HTMLDivElement; finish: (layout: PageLayout) => void };
+type PageMeasure = { inner: HTMLDivElement; finish: (layout: PageLayout, budget: number) => void };
 const pendingPages = new Map<HTMLDivElement, PageMeasure>();
 let pageFrame = 0;
+
+// Allocate the requested card height between the question and the current attachment.
+// Exclude the page heights themselves from chrome so a resize cannot feed back into itself.
+function pageBudget(view: HTMLElement) {
+  const card = view.closest<HTMLElement>('.node-card[data-preview-height]');
+  const target = Number(card?.dataset.previewHeight);
+  const content = card?.querySelector<HTMLElement>('.node-card-content');
+  if (!card || !target || !content) return 280;
+  const style = getComputedStyle(card);
+  let space = target - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+    - parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth) - content.offsetHeight;
+  const pages = content.querySelectorAll<HTMLElement>('.node-page-viewport');
+  for (const page of pages) space += page.offsetHeight;
+  for (const page of pages) {
+    if (page !== view) space -= Math.min(space / pages.length, Number(page.dataset.naturalHeight) || 280);
+  }
+  return Math.max(280, Math.floor(space));
+}
 
 function schedulePages() {
   if (pageFrame || !pendingPages.size) return;
@@ -26,7 +45,7 @@ function schedulePages() {
       pendingPages.delete(view);
       const width = view.clientWidth;
       if (!width) continue;
-      batch.push({ ...request, width, original: request.inner.style.cssText, height: 0 });
+      batch.push({ ...request, view, budget: pageBudget(view), width, original: request.inner.style.cssText, height: 0 });
       if (batch.length === 6) break;
     }
 
@@ -34,12 +53,15 @@ function schedulePages() {
     for (const { inner, width } of batch) {
       inner.style.cssText += `;column-count:auto;column-width:auto;height:auto;transform:none;width:${width}px`;
     }
+    fitDisplayMath(batch.map(item => item.inner));
     for (const item of batch) {
       let atomic = 0;
       for (const block of item.inner.querySelectorAll<HTMLElement>('.math-block,.katex-display,img,tr')) {
         atomic = Math.max(atomic, block.offsetHeight);
       }
-      item.height = Math.ceil(Math.max(Math.min(280, Math.max(1, item.inner.scrollHeight) + 8), atomic + 8));
+      const natural = Math.max(1, item.inner.scrollHeight) + 8;
+      item.view.dataset.naturalHeight = String(natural);
+      item.height = Math.ceil(Math.max(Math.min(item.budget, natural), atomic + 8));
     }
     for (const { inner, original, height, width } of batch) {
       inner.style.cssText = original;
@@ -57,7 +79,7 @@ function schedulePages() {
       }
       return { width, height, pages };
     });
-    batch.forEach((item, index) => item.finish(layouts[index]));
+    batch.forEach((item, index) => item.finish(layouts[index], item.budget));
     schedulePages();
   });
 }
@@ -110,9 +132,10 @@ export function DocumentPages({ markdown, html, page, onPages, waiting = false, 
   }, [html]);
   useLayoutEffect(() => {
     const view = viewport.current, inner = content.current; if (!view || !inner) return;
-    let alive = true, measuredWidth = 0, needsMeasure = true;
-    const finish = (next: PageLayout) => {
+    let alive = true, measuredWidth = 0, measuredBudget = 0, needsMeasure = true;
+    const finish = (next: PageLayout, budget: number) => {
       measuredWidth = next.width;
+      measuredBudget = budget;
       needsMeasure = false;
       setLayout(old => old.width === next.width && old.height === next.height && old.pages === next.pages ? old : next);
       if (!waiting && !inner.querySelector('.math[data-tex]:not([data-done])')) onPages(next.pages);
@@ -124,9 +147,15 @@ export function DocumentPages({ markdown, html, page, onPages, waiting = false, 
       schedulePages();
     };
     const resize = new ResizeObserver(() => {
-      if (view.clientWidth && (needsMeasure || view.clientWidth !== measuredWidth)) schedule();
+      if (view.clientWidth && (needsMeasure || view.clientWidth !== measuredWidth || measuredBudget !== pageBudget(view))) schedule();
     });
     resize.observe(view);
+    const card = view.closest('.node-card');
+    const cardContent = view.closest('.node-card-content');
+    if (cardContent) resize.observe(cardContent);
+    const stopGlyphs = observeFormulaSize(inner, schedule);
+    const heightChange = new MutationObserver(schedule);
+    if (card) heightChange.observe(card, { attributes: true, attributeFilter: ['data-preview-height'] });
     const mutations = new MutationObserver(records => {
       if (!records.some(record => record.attributeName === 'data-done') || !inner.querySelector('.math[data-tex]:not([data-done])')) schedule();
     });
@@ -134,7 +163,7 @@ export function DocumentPages({ markdown, html, page, onPages, waiting = false, 
     const appearance = new MutationObserver(schedule), board = view.closest('.board-canvas-live');
     if (board) appearance.observe(board, { attributes:true, attributeFilter:['style'] });
     inner.addEventListener('load', schedule, true); document.fonts.addEventListener('loadingdone', schedule); void document.fonts.ready.then(schedule); schedule();
-    return () => { alive = false; pendingPages.delete(view); resize.disconnect(); mutations.disconnect(); appearance.disconnect(); inner.removeEventListener('load', schedule, true); document.fonts.removeEventListener('loadingdone', schedule); };
+    return () => { alive = false; pendingPages.delete(view); resize.disconnect(); heightChange.disconnect(); stopGlyphs(); mutations.disconnect(); appearance.disconnect(); inner.removeEventListener('load', schedule, true); document.fonts.removeEventListener('loadingdone', schedule); };
   }, [markdown, html, onPages, waiting]);
   const current = Math.min(page, layout.pages - 1);
   return <div ref={viewport} className={`node-document-opening node-page-viewport${question ? ' node-question' : ''}`} data-content-status={error ? 'error' : waiting || !layout.width ? 'loading' : 'ready'} style={{ height: layout.height }}>

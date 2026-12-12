@@ -4,7 +4,7 @@ import { readHeatLabel } from './presentation';
 export type HeatRelation = { from: string; to: string };
 
 /** Trace each directed branch to its next named node, including through unnamed steps. */
-export function namedHeatRelations(nodes: readonly BoardNode[], edges: readonly Pick<BoardEdge, 'from' | 'to' | 'directed'>[]): HeatRelation[] {
+export function namedHeatRelations(nodes: readonly Pick<BoardNode, 'id' | 'heatLabel'>[], edges: readonly Pick<BoardEdge, 'from' | 'to' | 'directed'>[]): HeatRelation[] {
   const named = new Set(nodes.filter(node => readHeatLabel(node.heatLabel)).map(node => node.id));
   if (named.size < 2) return [];
   const included = new Set(nodes.map(node => node.id));

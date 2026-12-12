@@ -32,14 +32,14 @@
   overflow: hidden;
   border: 1px solid var(--border-color);
   border-radius: 11px;
-  background: var(--bg-node);
-  box-shadow: var(--shadow-node);
+  background: color-mix(in srgb, var(--section-color, var(--bg-node)) 7%, var(--bg-node));
+  box-shadow: inset 3px 0 var(--section-color, transparent), var(--shadow-node);
   color: var(--text-primary);
 }
 
 .markdown-section-card.is-selected {
-  border-color: var(--accent);
-  outline: 1px solid var(--accent);
+  border-color: var(--section-color, var(--accent));
+  outline: 1px solid var(--section-color, var(--accent));
   z-index: 1;
 }
 
@@ -97,14 +97,20 @@
 .markdown-section-card:is(:hover, :focus-within, .is-selected) .markdown-edit-section { opacity: 1; pointer-events: auto; }
 
 .markdown-card-body {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
+  flex: none;
+  min-width: 0;
+  overflow-x: auto;
   padding: 0 16px 12px;
   border-top: 1px solid var(--border-color);
   user-select: text;
   -webkit-user-select: text;
+}
+
+.markdown-document-canvas.is-reading .markdown-section-card :is(.markdown-card-body, .markdown-card-body *, .markdown-card-title) {
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
 }
 
 .markdown-card-body .markdown-live { font-size: 14px; }
@@ -272,8 +278,8 @@
   padding: 10px 16px;
   border-bottom: 1px solid var(--border-color);
 }
-.markdown-full-preview h2#markdown-full-preview-title { flex: none; margin: 0; font-size: 15px; }
-.markdown-full-preview > header > span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
+.markdown-full-preview > header h2 { flex: none; margin: 0; font-size: 15px; }
+.markdown-preview-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
 .markdown-full-preview-content {
   flex: 1;
   min-height: 0;

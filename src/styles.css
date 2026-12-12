@@ -1927,8 +1927,11 @@ html.motion-off .edge-line { animation: none; }
 }
 .np-head-actions { display: flex; align-items: center; gap: 5px; flex: none; }
 .node-panel.is-collapsed { bottom: auto; }
-.node-panel.is-collapsed .np-head { gap: 10px; padding-block: 6px; border-bottom: 0; }
-.np-compact-title {
+.node-panel.is-collapsed .np-head { height: 42px; overflow: hidden; gap: 10px; padding-block: 6px; border-bottom: 0; }
+.node-panel.is-collapsed .np-compact-title > * { display: inline; font-size: inherit; margin: 0; }
+.node-panel.is-collapsed .np-compact-title {
+  line-height: 24px;
+  max-height: 24px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3199,3 +3202,8 @@ html.motion-off .edge-line { animation: none; }
 @media(prefers-reduced-motion:reduce){.node-card.has-flow::after,.heat-cell.has-flow::after {animation:none;opacity:.85;}}
 .node-page-columns {display:flow-root;}
 @supports(overflow:clip){.board-canvas-live {overflow:clip;}}
+
+/* Measuring math at its original size must be synchronous, including in reduced motion. */
+:is(.node-page-columns, .markdown-card-body) .math-block .katex-display :is(.katex, .katex *) {
+  transition: none !important;
+}
