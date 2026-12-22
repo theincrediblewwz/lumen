@@ -125,6 +125,7 @@ export default function ProjectsScreen() {
           title: '白板',
           headerRight: () => (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+              <Pressable hitSlop={9} onPress={()=>router.push("/pocket")}><Text style={{color:"#216655",fontSize:16}}>随手记</Text></Pressable>
               <Pressable accessibilityRole="button" accessibilityLabel="搜索文档与讨论" hitSlop={10} onPress={() => router.push('/search')}>
                 <AppIcon name="search" color={colors.ink} size={23} />
               </Pressable>

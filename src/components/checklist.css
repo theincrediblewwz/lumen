@@ -1,0 +1,157 @@
+.cl-list {
+  font-size: 14px;
+  cursor: default;
+  overflow: auto;
+  max-width: 100%;
+  color: inherit;
+  --wash: color-mix(in srgb, var(--node-accent) 10%, transparent);
+}
+.cl-grid {
+  display: grid;
+  align-items: center;
+  gap: 1px;
+  border-bottom: 1px solid var(--border-color);
+}
+.cl-list :is(textarea, input:not([type='checkbox']), button) {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  min-width: 0;
+  padding: 5px;
+}
+.cl-list textarea {
+  resize: vertical;
+  display: block;
+  width: 100%;
+  line-height: 1.45;
+  user-select: text;
+}
+.cl-list img {
+  width: 100%;
+  object-fit: contain;
+  display: block;
+}
+.cl-list button:hover,
+.cl-cell:focus-within,
+.cl-head {
+  background: var(--wash);
+}
+.cl-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 13px;
+}
+.cl-tools progress {
+  flex: 1;
+  height: 6px;
+  accent-color: var(--node-accent);
+}
+.cl-tools input {
+  width: 80px;
+  vertical-align: middle;
+}
+.cl-cell {
+  align-content: center;
+  min-width: 0;
+}
+.cl-hot {
+  background: #ffcb415e;
+  border-radius: 5px;
+}
+.cl-done textarea {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+.cl-0 .cl-head {
+  background: #49bf9325;
+  border-radius: 9px;
+}
+.cl-1 .cl-cell {
+  border-left: 1px solid var(--border-color);
+  align-self: stretch;
+}
+.cl-2 .cl-grid:not(.cl-head) {
+  margin: 7px 0;
+  background: var(--wash);
+  border-radius: 8px;
+  box-shadow: inset 4px 0 #da9961;
+}
+.cl-2 .cl-grid.cl-done {
+  box-shadow: inset 4px 0 #4ea990;
+}
+.cl-3 .cl-grid:not(.cl-head) {
+  margin: 7px 0;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 6px 0;
+}
+.node-card[data-ink='select'] .node-card-content,
+.node-card[data-ink='select'] .node-card-content * {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  cursor: text;
+  pointer-events: auto;
+}
+.ink {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 7;
+}
+.ink-tools {
+  display: flex;
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  background: var(--bg-node);
+  padding: 5px;
+  border-radius: 9px;
+  white-space: nowrap;
+  box-shadow: var(--shadow-node);
+  pointer-events: auto;
+}
+.ink-tools button,
+.ink-pin {
+  background: var(--bg-node);
+  border: 0;
+  color: inherit;
+  padding: 5px;
+  cursor: pointer;
+}
+.ink-tools button[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--bg-node);
+}
+.ink-tools input {
+  width: 32px;
+}
+.ink-pin {
+  pointer-events: auto;
+  border-radius: 50%;
+  padding: 0;
+  width: 18px;
+  height: 18px;
+  cursor: crosshair;
+  box-shadow: 0 1px 4px #0003;
+  color: #242424;
+}
+.cl-cell textarea,
+.cl-mirror {
+  grid-area: 1/1;
+  min-width: 0;
+}
+.cl-cell textarea {
+  position: relative;
+}
+.cl-mirror {
+  pointer-events: none;
+  min-height: 31px;
+}
+.node-card[data-ink] .cl-mirror {
+  pointer-events: auto;
+}

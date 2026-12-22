@@ -1,10 +1,10 @@
 {
-  "source_commit": "fe259e770591b4f9f7164ba4489445223daf68c6",
-  "export_date": "2026-12-13",
+  "source_commit": "8b6a5f3481eeb2c915e4468665a3ff621bcab84b",
+  "export_date": "2026-12-22",
   "versions": {
-    "desktop": "0.4.42",
-    "android": "2.1.0-preview.8",
-    "android_version_code": 23
+    "desktop": "0.4.43",
+    "android": "2.1.0-preview.9",
+    "android_version_code": 24
   },
   "tracked_source_mapping": [
     {

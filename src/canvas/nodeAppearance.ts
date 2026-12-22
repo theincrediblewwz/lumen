@@ -12,6 +12,7 @@ export type NodeAppearance = {
   fontFamily?: BoardAppearance['fontFamily'];
   fontSize?: number;
   backgroundColor?: string;
+  listStyle?: number;
   backgroundEffect?: NodeBackgroundEffect;
 };
 
@@ -21,6 +22,8 @@ export function readNodeAppearance(value: unknown): NodeAppearance | undefined {
   if (!value || typeof value !== 'object') return;
   const { fontFamily, fontSize, backgroundColor, backgroundEffect } = value as Record<string, unknown>;
   const appearance: NodeAppearance = {};
+  const style=(value as NodeAppearance).listStyle;
+  if(typeof style==='number'&&Number.isInteger(style)&&style>=0&&style<4)appearance.listStyle=style;
   if (typeof fontFamily === 'string' && Object.prototype.hasOwnProperty.call(FONT_FAMILIES, fontFamily)) {
     appearance.fontFamily = fontFamily as NodeAppearance['fontFamily'];
   }

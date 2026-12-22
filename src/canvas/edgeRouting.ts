@@ -13,6 +13,7 @@ export function edgeLabelLines(label: string): string[] {
 }
 
 interface RoutingEdge {
+  origin?:{key:string;y:number};
   id: string;
   from: string;
   to: string;
@@ -32,6 +33,11 @@ export function routeBoardEdges(boxes: Map<string, Box>, edges: RoutingEdge[], s
   for (const edge of edges) {
     const a = boxes.get(edge.from), b = boxes.get(edge.to);
     if (!a || !b) continue;
+    if(edge.origin&&Number.isFinite(edge.origin.y)){
+      const src={x:a.x+(b.x+b.w/2>=a.x+a.w/2?a.w:0),y:a.y+a.h*edge.origin.y,w:.01,h:.01}
+      const geo=edge.route?.kind==='bent'&&edge.route.control?bentGeometry(src,b,edge.route.control,scale):edgeGeometry(src,b)
+      routes.set(edge.id,{...geo,labelPoint:geo.mid});continue
+    }
     const opposing = edge.from !== edge.to && straight.has(`${edge.to}/${edge.from}`);
     const normal = edge.route?.kind === 'bent' && edge.route.control
       ? bentGeometry(a, b, edge.route.control, scale)

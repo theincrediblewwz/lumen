@@ -36,6 +36,7 @@ import { QuestionEditor } from './QuestionEditor';
 import { BoardAppearancePanel } from './BoardAppearancePanel';
 import { NodeAppearancePanel } from './NodeAppearancePanel';
 import { readNodeAppearance, type NodeAppearance } from '../canvas/nodeAppearance';
+import {blankList,listWidth,type Update} from './Checklist';
 import { NodeCard, type PreviewImage } from './NodeCard';
 import { NodePanel } from './NodePanel';
 import { NodeTooltip } from './NodeTooltip';
@@ -743,6 +744,8 @@ export function BoardCanvas({
   /** 连线拖拽的实时状态（世界坐标）；单独 state 以驱动预览重绘 */
   const connectCleanup=useRef<(()=>void)|null>(null);
   useEffect(()=>()=>connectCleanup.current?.(),[]);
+  const [marking,setMarking]=useState<string>()
+  const inkStart=useRef<number>()
   const [connect, setConnect] = useState<{ fromId: string; to: { x: number; y: number }; hoverId: string | null } | null>(
     null,
   );
@@ -907,7 +910,7 @@ export function BoardCanvas({
      锚点元素在拖拽中会因 hover 消失而被卸载、指针捕获也会随之失效，
      故不依赖锚点元素/指针捕获，直接挂 window 级监听全程自算，
      并用 graphRef 读取最新节点/连线（规避闭包旧值）。 */
-  const onAnchorPointerDown = useCallback((e: React.PointerEvent, id: string) => {
+  const onAnchorPointerDown = useCallback((e: React.PointerEvent, id: string,key?:string,y=.5) => {
     if(drag.current||mutationsBlocked())return;
     if (e.button !== 0) return;
     e.stopPropagation();
@@ -916,6 +919,7 @@ export function BoardCanvas({
     const n = nodes.find((x) => x.id === id);
     if (!n) return;
     const b = boxOf(n);
+    inkStart.current=key?y:undefined;
     drag.current = { kind: 'connect', fromId: id };
     setConnect({ fromId: id, to: { x: b.x + b.w / 2, y: b.y + b.h / 2 }, hoverId: null });
 
@@ -934,17 +938,23 @@ export function BoardCanvas({
       const world = engine.toWorld({ x: ev.clientX - r.left, y: ev.clientY - r.top });
       const target=snapConnection(world,graphRef.current.nodes.filter(node=>mainIdsRef.current.has(node.id)),id,boxOf,engine.viewport.zoom);
       setConnect(null);
+      if(key&&!target&&Math.hypot(ev.clientX-e.clientX,ev.clientY-e.clientY)>8){
+        const now=new Date().toISOString(),g=graphRef.current
+        const child:BoardNode={id:newNodeId(),title:'新问题',docs:[],x:world.x-120,y:world.y-24,w:240,created_at:now,updated_at:now}
+        apply({nodes:[...g.nodes,child],edges:[...g.edges,{id:newEdgeId(),from:id,to:child.id,origin:{key,y},directed:true,created_at:now}]})
+        setEditingId(child.id);setSelected(child.id);setMarking(undefined);return
+      }
       if (target && target !== id) {
         const curEdges = graphRef.current.edges;
         const dup = curEdges.some(
           (ed) =>
-            (ed.from === id && ed.to === target) ||
+            (ed.origin?.key===key && ed.from === id && ed.to === target) ||
             (!ed.directed && ed.from === target && ed.to === id),
         );
         if (!dup) {
           const edge: BoardEdge = {
             id: newEdgeId(),
-            from: id,
+            from: id, origin:key?{key,y}:undefined,
             to: target,
             directed: true,
             label: null,
@@ -1106,6 +1116,7 @@ export function BoardCanvas({
       y: e.clientY,
       items: [
         { type: 'item', label: '在此新建节点', onClick: () => addNode(world.x, world.y) },
+        {type:'item',label:'在此新建清单',onClick:()=>addNode(world.x,world.y,true)},
         {type:'item',label:'插入贴图…',onClick:()=>void pickSticker(world)},
         { type: 'separator' },
         { type: 'item', label: '撤销  Ctrl+Z', disabled: !canUndo(history), onClick: doUndo },
@@ -1130,6 +1141,7 @@ export function BoardCanvas({
           const node = graphRef.current.nodes.find(node => node.id === id);
           if (node) onEditTags(node);
         } },
+        { type:'item',label:'划线与批注…',onClick:()=>{setEditingId(null);setMarking(id);setSelected(id)} },
         { type: 'item', label: '节点外观…', disabled: mutationsBlocked(), onClick: () => setAppearanceNodeId(id) },
         { type: 'item', label: '热力名称…', disabled: mutationsBlocked(), onClick: () => setHeatEditorIds([id]) },
         {type:'item',label:'移动本节点及全部下级',onClick:()=>{setMoveRoot(id);setMoveIds(descendantIds(graphRef.current.nodes,graphRef.current.edges,id));setPanelId(null);setEditingId(null);clearTip();}},
@@ -1154,10 +1166,10 @@ export function BoardCanvas({
     const node = graph.nodes.find(node => node.id === id);
     if (!node) return false;
     const previous = readNodeAppearance(node.appearance);
-    if (previous?.fontFamily === appearance?.fontFamily && previous?.fontSize === appearance?.fontSize
+    if (previous?.listStyle===appearance?.listStyle && previous?.fontFamily === appearance?.fontFamily && previous?.fontSize === appearance?.fontSize
         && previous?.backgroundColor === appearance?.backgroundColor
         && previous?.backgroundEffect === appearance?.backgroundEffect) return true;
-    const updated = { ...node, appearance, updated_at: new Date().toISOString() };
+    const updated = { ...node, ...(node.checklist?{w:listWidth(node.checklist,appearance?.listStyle)}:{}), appearance, updated_at: new Date().toISOString() };
     apply({ ...graph, nodes: graph.nodes.map(item => item.id === id ? updated : item) });
     return true;
   };
@@ -1478,15 +1490,16 @@ export function BoardCanvas({
     addNode(world.x, world.y);
   };
 
-  const addNode = (x: number, y: number) => {
+  const addNode = (x: number, y: number,list=false) => {
+    const checklist=list?blankList():undefined;
     const now = new Date().toISOString();
     const node: BoardNode = {
       id: newNodeId(),
-      title: '新问题',
+      title: list?'新清单':'新问题', checklist,
       summary: null,
       x: Math.round(x - DEFAULT_NODE_W / 2),
       y: Math.round(y - 20),
-      w: DEFAULT_NODE_W,
+      w: checklist?listWidth(checklist):DEFAULT_NODE_W,
       color: null,
       docs: [],
       created_at: now,
@@ -1508,6 +1521,16 @@ export function BoardCanvas({
   };
   removeNodeRef.current = removeNode;
 
+  const endMark=useCallback(()=>setMarking(undefined),[])
+  const removeMark=useCallback((id:string,key:string)=>{
+    const g=graphRef.current
+    apply({...g,nodes:g.nodes.map(x=>x.id===id?{...x,marks:x.marks?.filter(m=>m.id!==key)}:x),
+      edges:g.edges.map(e=>e.from===id&&e.origin?.key===key?{...e,origin:undefined}:e)})
+  },[apply])
+  const updateContent=useCallback<Update>((id,fn)=>{
+    const g=graphRef.current
+    apply({...g,nodes:g.nodes.map(n=>n.id===id?{...n,...fn(n),updated_at:new Date().toISOString()}:n)})
+  },[apply])
   const commitNode = useCallback((id: string, patch: { title?: string; summary?: string }) => {
     const g=graphRef.current,target=g.nodes.find(n=>n.id===id);if(!target)return;
     const title=patch.title??target.title,summary=patch.summary!==undefined?patch.summary:target.summary;
@@ -1672,6 +1695,20 @@ export function BoardCanvas({
     if (heatMode || !mainEdges.length) return [];
     return layoutEdgeLayer(new Map(mainNodes.map(node => [node.id, boxOf(node)])), mainEdges, zoom);
   }, [mainNodes, mainEdges, boxOf, sizesVer, heatMode, zoom]);
+  const inkSides=useMemo(()=>{
+    const map=new Map<string,Record<string,number[]>>()
+    for(const {edge,geo} of edgeLayout){
+      if(!edge.origin)continue
+      const sides=map.get(edge.from)??{}
+      const b=boxOf(nodeById[edge.from])
+      const side=geo.start.x<(b.x+b.w/2)*zoom?0:1
+      const k=edge.origin.key
+      if(!Object.prototype.hasOwnProperty.call(sides,k))sides[k]=[]
+      sides[k].push(side)
+      map.set(edge.from,sides)
+    }
+    return map
+  },[edgeLayout,nodeById,boxOf,zoom])
   const edgeView = { x: -vp.x, y: -vp.y, w: canvasSize.width, h: canvasSize.height };
   const laidEdges = edgeLayout.filter(({ edge, bounds }) =>
     intersects(bounds, edgeView, edge.label ? Math.max(100, EDGE_LABEL_MAX_WIDTH * zoom / 2) : 100));
@@ -1730,7 +1767,7 @@ export function BoardCanvas({
     const a = nodeById[connect.fromId];
     if (!a) return null;
     const from = screenBoxOf(a);
-    const fromCenter = { x: from.x + from.w / 2, y: from.y + from.h / 2 };
+    const fromCenter = { x: from.x + from.w * (inkStart.current==null ? .5 : 1), y: from.y + from.h * (inkStart.current??.5) };
     const toScreen = engine.toScreen(connect.to);
     return straightPath(fromCenter, toScreen);
   }, [connect, nodeById, screenBoxOf, engine, vpSig]);
@@ -1896,7 +1933,7 @@ export function BoardCanvas({
             onOpen={openPanel}
             onStartEdit={setEditingId}
             onContextMenu={onNodeContextMenu}
-            onCommit={commitNode}
+            marking={marking===n.id} onEndMark={endMark} removeMark={removeMark} inkSides={inkSides.get(n.id)} updateContent={updateContent} onCommit={commitNode}
             onEditCancel={exitNodeEdit}
             onExitEdit={exitNodeEdit}
             onMeasure={onMeasure}

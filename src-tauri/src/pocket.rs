@@ -1,0 +1,427 @@
+// Single-use, QR-paired inbox. No file paths, deletes or graph commands on the wire.
+use crate::{commands, storage as st, sync};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use ring::{
+    aead::*,
+    rand::{SecureRandom, SystemRandom},
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashSet},
+    io::{Read, Write},
+    net::{Ipv4Addr, TcpListener, TcpStream},
+    path::Path,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+#[derive(Deserialize)]
+struct Packet {
+    boards: Vec<Sheet>,
+}
+#[derive(Deserialize)]
+struct Sheet {
+    id: String,
+    title: String,
+    rev: u64,
+    items: Vec<Item>,
+}
+#[derive(Deserialize)]
+struct Item {
+    id: String,
+    text: String,
+    check: bool,
+    done: bool,
+    x: f64,
+    y: f64,
+    rev: u64,
+}
+fn err(e: impl ToString) -> String {
+    e.to_string()
+}
+fn bytes(v: &impl serde::Serialize) -> Result<Vec<u8>, String> {
+    serde_json::to_vec_pretty(v).map_err(err)
+}
+fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
+    let Packet { boards } = serde_json::from_slice(data).map_err(err)?;
+    if boards.is_empty() || boards.len() > 256 {
+        return Err("单次最多同步 256 块白板".into());
+    }
+    let mut index = st::read_index(root)?;
+    let layout = crate::project_canvas::read(root, &index)?;
+    let mut files = BTreeMap::new();
+    let mut project = match index
+        .projects
+        .iter()
+        .find(|p| p.name == "临时白板" && layout.parent(&p.id).is_none())
+    {
+        Some(p) => st::read_project(root, &p.id)?,
+        None => {
+            let (_, p) = st::new_project(&mut index, "临时白板");
+            files.insert("index.json".into(), bytes(&index)?);
+            p
+        }
+    };
+    let pid = project.id.clone();
+    let mut existing = BTreeMap::new();
+    let requested: HashSet<_> = boards.iter().map(|b| b.id.clone()).collect();
+    for meta in &project.boards {
+        if meta.kind.is_some() {
+            continue;
+        }
+        let b = st::load_board(root, &pid, &meta.id)?;
+        if let Some(id) = b.extra.get("pocketId").and_then(Value::as_str) {
+            if requested.contains(id) {
+                existing.insert(id.to_string(), b);
+            }
+        }
+    }
+    let now = st::now_iso();
+    let mut added = 0;
+    let mut updated = 0;
+    let mut conflicts = 0;
+    let mut seen = HashSet::new();
+    for sheet in boards {
+        if sheet.rev == 0
+            || sheet.title.trim().is_empty()
+            || sheet.title.len() > 512
+            || !seen.insert(sheet.id.clone())
+            || st::safe_id(&sheet.id).is_err()
+        {
+            return Err("白板标识或名称无效".into());
+        }
+        let mut board = match existing.remove(&sheet.id) {
+            Some(b) => b,
+            None => {
+                added += 1;
+                st::new_board(&mut project, &sheet.title).1
+            }
+        };
+        let mut changed = false;
+        if sheet.rev
+            > board
+                .extra
+                .get("pocketRev")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+        {
+            if board
+                .extra
+                .get("pocketName")
+                .is_none_or(|s| s == &board.name)
+            {
+                board.name = sheet.title.clone()
+            }
+            board.extra.insert("pocketName".into(), json!(sheet.title));
+            board.extra.insert("pocketId".into(), json!(sheet.id));
+            board.extra.insert("pocketRev".into(), json!(sheet.rev));
+            changed = true;
+        }
+        for n in sheet.items {
+            if n.text.trim().is_empty()
+                || n.text.len() > 65536
+                || !seen.insert(n.id.clone())
+                || st::safe_id(&n.id).is_err()
+                || n.rev == 0
+            {
+                return Err("节点内容无效或过长".into());
+            }
+            let prev = board
+                .nodes
+                .iter()
+                .rposition(|x| x.extra.get("pocketId") == Some(&json!(n.id)));
+            let mut pos = (
+                n.x.clamp(0., 1.) * 460. + 80.,
+                n.y.clamp(0., 1000000.) + 60.,
+            );
+            let mut replace = None;
+            if let Some(i) = prev {
+                let old = &board.nodes[i];
+                if old
+                    .extra
+                    .get("pocketRev")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    >= n.rev
+                {
+                    continue;
+                }
+                if old.extra.get("pocketText") == Some(&json!(old.title)) {
+                    replace = Some(i)
+                } else {
+                    conflicts += 1;
+                    pos = (old.x + old.w + 32., old.y);
+                }
+            }
+            let title = if n.check {
+                format!("{} {}", if n.done { "☑" } else { "☐" }, n.text)
+            } else {
+                n.text
+            };
+            let node = if let Some(i) = replace {
+                &mut board.nodes[i]
+            } else {
+                while let Some(other) = board.nodes.iter().find(|o| {
+                    o.x < pos.0 + 270.
+                        && o.x + o.w + 16. > pos.0
+                        && o.y < pos.1 + 96.
+                        && o.y + 96. > pos.1
+                }) {
+                    pos.1 = other.y + 108.
+                }
+                board.nodes.push(st::BoardNode {
+                    id: st::new_id("n"),
+                    title: String::new(),
+                    summary: None,
+                    x: pos.0,
+                    y: pos.1,
+                    w: 260.,
+                    color: None,
+                    docs: vec![],
+                    created_at: now.clone(),
+                    updated_at: now.clone(),
+                    extra: Default::default(),
+                });
+                board.nodes.last_mut().unwrap()
+            };
+            node.title = title;
+            node.updated_at = now.clone();
+            node.extra.insert("pocketText".into(), json!(node.title));
+            node.extra.insert("pocketId".into(), json!(n.id));
+            node.extra.insert("pocketRev".into(), json!(n.rev));
+            changed = true;
+            updated += 1;
+        }
+        if changed {
+            board.updated_at = now.clone();
+            let meta = project
+                .boards
+                .iter_mut()
+                .find(|m| m.id == board.id)
+                .ok_or("白板索引不匹配")?;
+            meta.name = board.name.clone();
+            meta.updated_at = now.clone();
+            files.insert(format!("{pid}/{}/board.json", board.id), bytes(&board)?);
+        }
+    }
+    if !files.is_empty() {
+        project.updated_at = now;
+        files.insert(format!("{pid}/project.json"), bytes(&project)?);
+        sync::transaction(root, files)?
+    }
+    Ok(format!(
+        "已接收 · 新建 {added} 块白板，更新 {updated} 个节点，另存 {conflicts} 条冲突"
+    ))
+}
+static SESSION: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
+#[tauri::command]
+pub fn pocket_stop(id: String) {
+    if let Ok(mut s) = SESSION.lock() {
+        if s.0 == id {
+            s.0.clear()
+        }
+    }
+}
+#[tauri::command]
+pub fn pocket_status(id: String) -> Result<String, String> {
+    let s = SESSION.lock().map_err(err)?;
+    if s.0 != id {
+        return Err("接收已关闭".into());
+    }
+    Ok(s.1.clone())
+}
+fn exchange(
+    mut tcp: TcpStream,
+    key: &LessSafeKey,
+    id: &str,
+    scope: &str,
+    root: impl FnOnce() -> Result<std::path::PathBuf, String>,
+    start: Instant,
+) -> Result<(), String> {
+    tcp.set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(err)?;
+    tcp.set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(err)?;
+    let mut len = [0; 4];
+    tcp.read_exact(&mut len).map_err(err)?;
+    let size = u32::from_be_bytes(len) as usize;
+    if !(28..=4_194_304).contains(&size) {
+        return Err("长度无效".into());
+    }
+    let mut nonce = [0; 12];
+    tcp.read_exact(&mut nonce).map_err(err)?;
+    let mut buf = vec![0; size - 12];
+    tcp.read_exact(&mut buf).map_err(err)?;
+    let plain = key
+        .open_in_place(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(b"lumen1"),
+            &mut buf,
+        )
+        .map_err(err)?;
+    let mut s = SESSION.lock().map_err(err)?;
+    if start.elapsed() >= Duration::from_secs(120) || s.0 != id || !s.1.is_empty() {
+        return Err("会话失效".into());
+    }
+    let result = (|| {
+        let _g = sync::IO_LOCK.lock().map_err(err)?;
+        let root = root()?;
+        crate::board_operations::ensure_scope(&root, scope)?;
+        ingest(&root, plain)
+    })();
+    let ok = result.is_ok();
+    s.1 = result.unwrap_or_else(|e| format!("接收失败 · {e}"));
+    drop(s);
+    let mut reply = vec![u8::from(ok)];
+    let mut iv = [0; 12];
+    SystemRandom::new().fill(&mut iv).map_err(err)?;
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(iv),
+        Aad::from(nonce),
+        &mut reply,
+    )
+    .map_err(err)?;
+    tcp.write_all(&iv)
+        .and_then(|_| tcp.write_all(&reply))
+        .map_err(err)
+}
+#[tauri::command]
+pub fn pocket_start(scope: String, address: Option<Ipv4Addr>) -> Result<Value, String> {
+    let ip = if let Some(ip) = address {
+        ip
+    } else {
+        let sock = std::net::UdpSocket::bind("0.0.0.0:0").map_err(err)?;
+        sock.connect("192.168.1.1:80").map_err(err)?;
+        match sock.local_addr().map_err(err)?.ip() {
+            std::net::IpAddr::V4(v) => v,
+            _ => return Err("请选择局域网 IPv4 地址".into()),
+        }
+    };
+    if !ip.is_private() {
+        return Err("请指定本机局域网 IPv4 地址".into());
+    }
+    let server = TcpListener::bind((ip, 0)).map_err(err)?;
+    server.set_nonblocking(true).map_err(err)?;
+    let port = server.local_addr().map_err(err)?.port();
+    let mut secret = [0; 32];
+    SystemRandom::new().fill(&mut secret).map_err(err)?;
+    let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &secret).map_err(err)?);
+    let id = st::new_id("pair");
+    let ticket = json!({"id":id,"qr":{"v":"lumen1","host":ip,"port":port,"key":STANDARD.encode(secret),"scope":scope}});
+    *SESSION.lock().map_err(err)? = (id.clone(), String::new());
+    std::thread::spawn(move || {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(120) {
+            if pocket_status(id.clone()).as_deref() != Ok("") {
+                return;
+            }
+            if let Ok((tcp, addr)) = server.accept() {
+                if matches!(addr.ip(),std::net::IpAddr::V4(a) if a.is_private()) {
+                    let _ = tcp.set_nonblocking(false);
+                    let _ = exchange(tcp, &key, &id, &scope, commands::root, start);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(90))
+        }
+        if let Ok(mut s) = SESSION.lock() {
+            if s.0 == id && s.1.is_empty() {
+                s.1 = "二维码已过期".into()
+            }
+        }
+    });
+    Ok(ticket)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn offline_retry_and_conflict() {
+        let root = std::env::temp_dir().join(st::new_id("pocket"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut d = json!({"boards":[{"id":"sheet","rev":1,"title":"随笔","items":[{"id":"entry","text":"读书","check":false,"done":false,"rev":1,"x":0.2,"y":20}]},{"id":"blank","rev":1,"title":"空","items":[]}]});
+        let send = |d: &Value| ingest(&root, &bytes(d).unwrap()).unwrap();
+        send(&d);
+        send(&d);
+        let p = &st::read_index(&root).unwrap().projects[0].id;
+        let pf = st::read_project(&root, p).unwrap();
+        assert_eq!(pf.boards.len(), 2);
+        let bid = &pf.boards[0].id;
+        let get = || st::load_board(&root, p, bid).unwrap();
+        let mut b = get();
+        assert_eq!(b.nodes.len(), 1);
+        b.nodes[0].title = "电脑修改".into();
+        st::save_board(&root, &b).unwrap();
+        d["boards"][0]["title"] = json!("灵感");
+        d["boards"][0]["rev"] = json!(2);
+        d["boards"][0]["items"][0]["rev"] = json!(2);
+        d["boards"][0]["items"][0]["text"] = json!("手机修改");
+        send(&d);
+        send(&d);
+        let b = get();
+        assert_eq!(b.name, "灵感");
+        assert_eq!(b.nodes.len(), 2);
+        assert_eq!(b.nodes[0].title, "电脑修改");
+        d["boards"][0]["rev"] = json!(3);
+        d["boards"][0]["title"] = json!("未提交");
+        d["boards"][1]["title"] = json!("");
+        assert!(ingest(&root, &bytes(&d).unwrap()).is_err());
+        assert_eq!(get().name, "灵感");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn encrypted_inbox_socket() {
+    let root = std::env::temp_dir().join(st::new_id("receiver"));
+    std::fs::create_dir_all(&root).unwrap();
+    let scope = crate::board_operations::scope(&root).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut secret = [0; 32];
+    SystemRandom::new().fill(&mut secret).unwrap();
+    let client = std::thread::spawn(move || {
+        let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &secret).unwrap());
+        let mut body =
+            bytes(&json!({"boards":[{"id":"empty","title":"读书","items":[],"rev":1}]})).unwrap();
+        let iv = [9; 12];
+        key.seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(iv),
+            Aad::from(b"lumen1"),
+            &mut body,
+        )
+        .unwrap();
+        let mut tcp = TcpStream::connect(address).unwrap();
+        tcp.write_all(&((12 + body.len()) as u32).to_be_bytes())
+            .unwrap();
+        tcp.write_all(&iv).unwrap();
+        tcp.write_all(&body).unwrap();
+        let mut nonce = [0; 12];
+        let mut reply = [0; 17];
+        tcp.read_exact(&mut nonce).unwrap();
+        tcp.read_exact(&mut reply).unwrap();
+        assert_eq!(
+            key.open_in_place(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(iv),
+                &mut reply
+            )
+            .unwrap(),
+            &[1]
+        );
+    });
+    *SESSION.lock().unwrap() = ("test".into(), String::new());
+    let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &secret).unwrap());
+    exchange(
+        listener.accept().unwrap().0,
+        &key,
+        "test",
+        &scope,
+        || Ok(root.clone()),
+        Instant::now(),
+    )
+    .unwrap();
+    client.join().unwrap();
+    assert_eq!(st::read_index(&root).unwrap().projects[0].name, "临时白板");
+    std::fs::remove_dir_all(root).unwrap()
+}

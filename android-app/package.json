@@ -1,7 +1,7 @@
 {
   "name": "android-app",
   "main": "expo-router/entry",
-  "version": "2.1.0-preview.8",
+  "version": "2.1.0-preview.9",
   "scripts": {
     "start": "expo start",
     "reset-project": "node ./scripts/reset-project.js",
@@ -24,6 +24,7 @@
     "@react-navigation/native": "^7.1.8",
     "expo": "~54.0.37",
     "expo-background-task": "~1.0.10",
+    "expo-camera": "~17.0.10",
     "expo-constants": "~18.0.14",
     "expo-crypto": "~15.0.9",
     "expo-document-picker": "~14.0.8",

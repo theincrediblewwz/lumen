@@ -5,7 +5,9 @@
 
 ## 当前版本
 
-[0.4.42 源码](https://github.com/theincrediblewwz/lumen/tree/main) · [下载 Mac 0.4.0 安装包](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.0) · [白板编辑与保存](./docs/CANVAS_AUTHORING.md)
+[0.4.43 源码](https://github.com/theincrediblewwz/lumen/tree/main) · [下载 Mac 0.4.0 安装包](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.0) · [白板编辑与保存](./docs/CANVAS_AUTHORING.md)
+
+**0.4.43 清单与随手记。** 普通白板右键新建清单，四款外观共享同一份内容。插入图片时自动调整行列。文字划线和手绘批注都能拖出连线。桌面菜单中的随手记收件箱可通过一次性二维码接收 Android 端的离线增量。安卓原生扫码仍待真机验证。
 
 **0.4.42 文档白板和节点预览。** 导图可向右或向下展开，开启阅读模式后从正文拖动就能平移。长公式适应卡片宽度，文字预览随高度重新分页。节点拖动中断后保留已移到的位置，长标题面板可以缩成一行。
 
@@ -62,7 +64,7 @@
 
 ## Android 预览版
 
-Android 源码同步至 **2.1.0-preview.8 / versionCode 23**，包名仍为 `com.learnstuffquickly.app`，图标名称仍为 LearnStuff。包含节点 PDF/图文原件、阅读、讨论与划词提问、知识交换、备份和 WebDAV 同步能力：[源码与开发说明](./android-app/README.md)。桌面 0.1.14 的两种对话导入界面属于桌面功能，本次没有宣称 Android 已提供同样的导入入口。
+Android 源码同步至 **2.1.0-preview.9 / versionCode 24**，包名仍为 `com.learnstuffquickly.app`，图标名称仍为 LearnStuff。包含节点 PDF/图文原件、阅读、讨论与划词提问、知识交换、备份和 WebDAV 同步能力：[源码与开发说明](./android-app/README.md)。桌面 0.1.14 的两种对话导入界面属于桌面功能，本次没有宣称 Android 已提供同样的导入入口。
 
 [旧公开 Android 预览 APK](https://github.com/theincrediblewwz/lumen/releases/tag/android-v2.1.0-preview.3) · [安装、签名和数据说明](./docs/ANDROID-PREVIEW.md)。旧公开附件保持不变，不能当作当前源码版本的安装包；新二进制以 [Releases](https://github.com/theincrediblewwz/lumen/releases) 的明确版本和校验和为准。真实 WebDAV 与物理设备行为须以对应版本的验收记录为准。
 

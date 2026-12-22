@@ -43,6 +43,9 @@ export type BoardNode = {
   imageAspect?: number;
   flowOwnerId?: string;
   flow?: { nodeIds: string[] };
+  pocketId?:string; pocketText?:string; pocketRev?:number;
+  marks?: import('./components/Ink').Mark[];
+  checklist?: import('./components/Checklist').ListData;
   heatLabel?: import('./canvas/presentation').HeatLabel;
   appearance?: import('./canvas/nodeAppearance').NodeAppearance;
   color?: string | null;
@@ -55,6 +58,7 @@ export type BoardEdge = {
   id: string;
   from: string;
   to: string;
+  origin?: {key:string;y:number};
   directed: boolean;
   label?: string | null;
   route?: { kind: 'straight' | 'bent'; control?: { x: number; y: number } };
@@ -62,6 +66,7 @@ export type BoardEdge = {
 };
 
 export type BoardFile = {
+  pocketId?:string; pocketName?:string; pocketRev?:number;
   _disk_revision?: string;
   _sync_content_policy?: { mode: string; allowOutsideKnowledge: boolean };
   version: number;

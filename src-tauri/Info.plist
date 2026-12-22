@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>在这台 Mac 上发现 TextCompare，以便交换 Markdown 稿件。</string>
+  <string>与 TextCompare 交换 Markdown 稿件，并在扫码配对后接收手机随手记。</string>
   <key>NSBonjourServices</key>
   <array>
     <string>_tc-lumen-md._tcp</string>

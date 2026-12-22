@@ -11,6 +11,7 @@ mod documents;
 mod workspace_editing;
 mod markdown_board;
 mod markdown_bridge;
+mod pocket;
 mod workspace_ai;
 mod portable_documents;
 mod library_package;
@@ -206,6 +207,7 @@ pub fn run() {
             markdown_board::markdown_board_edit,
             markdown_board::markdown_board_export,
             markdown_bridge::markdown_bridge_check,
+            pocket::pocket_start,pocket::pocket_stop,pocket::pocket_status,
             markdown_bridge::markdown_bridge_inbox,
             markdown_bridge::markdown_bridge_status,
             markdown_bridge::markdown_bridge_send,

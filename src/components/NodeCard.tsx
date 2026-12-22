@@ -1,3 +1,5 @@
+import {Ink} from './Ink';
+import {Checklist,type Update} from './Checklist';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BoardNode } from '../api';
 import { MarkdownView } from './MarkdownView';
@@ -111,6 +113,7 @@ export const NodeCard = memo(function NodeCard({
   dropTarget,
   onPointerDown,
   onAnchorPointerDown,
+  updateContent,marking,onEndMark,removeMark,inkSides,
   onOpen,
   onStartEdit,
   onContextMenu,
@@ -141,7 +144,8 @@ export const NodeCard = memo(function NodeCard({
   /** 文件拖放（OS 拖入 .md）悬停到该节点时高亮 */
   dropTarget?: boolean;
   onPointerDown: (e: React.PointerEvent, id: string) => void;
-  onAnchorPointerDown: (e: React.PointerEvent, id: string) => void;
+  updateContent?:Update;marking?:boolean;onEndMark?:()=>void;removeMark?:(id:string,key:string)=>void;inkSides?:Record<string,number[]>;
+  onAnchorPointerDown: (e: React.PointerEvent, id: string,key?:string,y?:number) => void;
   onOpen: (id: string) => void;
   onStartEdit: (id: string) => void;
   onContextMenu: (e: React.MouseEvent, id: string) => void;
@@ -234,7 +238,7 @@ export const NodeCard = memo(function NodeCard({
         borderLeftColor: node.color || undefined,
         ...nodeAppearanceStyle(appearance),
       }}
-      onPointerDown={(e) => onPointerDown(e, node.id)}
+      onPointerDown={(e) => marking?e.stopPropagation():onPointerDown(e, node.id)}
       onPointerEnter={(e) => onHoverChange(node.id, true, e.clientX, e.clientY)}
       onPointerLeave={(e) => onHoverChange(node.id, false, e.clientX, e.clientY)}
       onDoubleClick={(e) => {
@@ -244,17 +248,19 @@ export const NodeCard = memo(function NodeCard({
       onClick={(e) => {
         e.stopPropagation();
         if(e.button!==0||e.ctrlKey)return;
-        if (!editing) onOpen(node.id);
+        if (!editing&&!marking) onOpen(node.id);
       }}
       onContextMenu={(e) => onContextMenu(e, node.id)}
       role="button"
       tabIndex={0}
     >
+      {updateContent&&!editing&&(marking||!!node.marks?.length)&&<Ink active={!!marking} node={node} close={onEndMark!} update={updateContent} link={onAnchorPointerDown} remove={key=>removeMark!(node.id,key)} sides={inkSides}/>}
       {backgroundEffect && <NodeBackground effect={backgroundEffect} />}
       <div ref={contentRef} className="node-card-content">
       {editing ? (
         <div
           className="node-edit"
+          onKeyDown={e=>{if(node.checklist&&e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing)onExitEdit()}}
           /* 焦点移出整个编辑区（点空白 / 点别的节点 / 点别处）→ 退出编辑模式。
              各字段各自的 onBlur 已提交内容，这里只负责关闭编辑态。
              relatedTarget 仍在编辑区内（如从标题切到问题框）则不退出。 */
@@ -285,6 +291,7 @@ export const NodeCard = memo(function NodeCard({
       ) : (
         <>
           {(heading.trim() || previewCollapsed || (previewPending && !pureImage)) && <MarkdownView className="node-title" inline value={heading.trim() ? heading : primary?.title || '流程步骤'} />}
+          {node.checklist&&!previewCollapsed&&<Checklist marking={marking} node={node} update={updateContent}/>}
           {!previewCollapsed&&(!previewPending||keepPreviewMounted)&&<NodePreview hidden={previewPending} summary={node.summary} docs={docs} projectId={projectId} boardId={boardId} docVersions={docVersions} onPresentation={onPresentation} memory={previewMemory} stagedDocuments={stagedDocuments} expectedScope={expectedScope} viewKey={`${projectId}/${boardId}/${node.id}/${(flowStep ?? (hideHandles&&!measuring))?'flow':'board'}`}/>}
           {contentOnly&&!previewCollapsed&&<span className="sticker-info">{presentation?.title||primary?.title||node.title}</span>}
         </>

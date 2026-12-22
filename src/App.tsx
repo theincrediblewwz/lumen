@@ -1,3 +1,4 @@
+import {PocketInbox} from './components/PocketInbox';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { FileText, Minimize2 } from 'lucide-react';
 import { open, save } from '@tauri-apps/plugin-dialog';
@@ -236,6 +237,7 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [snapshotOpen, setSnapshotOpen] = useState(false);
   const [importTarget,setImportTarget]=useState<{projectId:string;boardId?:string;boardName?:string}>();
+  const [pocket,setPocket]=useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const editRef = useRef<HTMLInputElement>(null);
   const mac = /darwin|mac/i.test(platform);
@@ -1121,6 +1123,7 @@ export default function App() {
             ] },
       ...(activeBoard ? [{ type: 'item', label: '快照与恢复…', onClick: () => setSnapshotOpen(true) }] as ContextMenuState['items'] : []),
       { type: 'separator' },
+      { type:'item',label:'随手记收件箱…',onClick:()=>{void flushBoards().then(()=>setPocket(true)).catch(e=>setError(String(e))) } },
       { type: 'item', label: '快捷键帮助  ?', onClick: () => setHelpOpen(true) },
       { type: 'item', label: '设置…', onClick: () => setSettingsOpen(true) },
     ], { source: 'titlebar' });
@@ -1410,6 +1413,16 @@ export default function App() {
         onClose={() => setSnapshotOpen(false)}
         onRestored={(board) => {pendingBoards.current.delete(board.id);setActiveBoard(board);setBoardGeneration(n=>n+1);}}
       />
+      {pocket&&<PocketInbox scope={canvasScope} close={()=>setPocket(false)} refresh={async()=>{
+        const catalog=await readCatalog();acceptCatalog(catalog)
+        const folder=activeProjectRef.current
+        if(folder)await refreshBoards(folder.id)
+        const b=activeBoardRef.current
+        if(b&&!pendingBoards.current.has(b.id)&&b.pocketId){
+          const latest=await api.boardSnapshot(b.projectId,b.id,canvasScope)
+          if(activeBoardRef.current===b&&!pendingBoards.current.has(b.id)){rememberBoardRevision(latest);setActiveBoard(latest);setBoardGeneration(v=>v+1)}
+        }
+      }}/>}
       <ShortcutsHelp open={helpOpen} platform={platform} onClose={() => setHelpOpen(false)} />
       {coverEdit && <ProjectCoverPicker name={coverEdit.name} kind={coverEdit.target.kind} current={coverEdit.current}
         onClose={() => {

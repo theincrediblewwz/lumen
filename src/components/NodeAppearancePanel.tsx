@@ -58,6 +58,7 @@ export function NodeAppearancePanel({ node, board, onSave, onClose }: {
       }}>
       <h2 id={title}>节点外观</h2>
       <div className="node-appearance-fields">
+        {node.checklist&&<label>清单外观<select className="input" value={draft.listStyle??0} onChange={e=>setDraft({...draft,listStyle:+e.target.value})}>{['薄荷清单','研究表格','时间色带','双栏看板'].map((s,i)=><option key={s} value={i}>{s}</option>)}</select></label>}
         <label>字体
           <select ref={font} className="input" aria-label="节点字体" value={draft.fontFamily ?? ''}
             onChange={event => setDraft(previous => ({ ...previous, fontFamily: event.target.value as NodeAppearance['fontFamily'] || undefined }))}>

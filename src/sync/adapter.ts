@@ -17,6 +17,10 @@ export const fileBytes = (value:unknown):number[] => [...encoder.encode(JSON.str
 function parse<T>(files:FileMap,path:string,fallback:T):T { return files[path] ? JSON.parse(decoder.decode(new Uint8Array(files[path]))) as T : fallback; }
 function text(v:unknown,fallback=''):string { return typeof v==='string'?v:fallback; }
 function num(v:unknown,fallback=0):number { return typeof v==='number' && Number.isFinite(v)?v:fallback; }
+function pocket(value:unknown,field:'pocketText'|'pocketName') {
+  const item = value as Record<string,unknown> | null;
+  return item && typeof item.pocketId==='string' ? {pocketId:item.pocketId,pocketRev:num(item.pocketRev),[field]:text(item[field])} : {};
+}
 function safeName(name:string):boolean { return !!name && !/[. ]$|[<>:"|?*\\/\x00-\x1f]/.test(name) && name!=='.' && name!=='..' && !/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name); }
 function safeId(id:string):string { if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)||!safeName(id)) throw new Error('远端标识不能安全映射到桌面文件夹'); return id; }
 function safeDoc(path:string):string { if (!/^docs\/[^/\\:]+$/.test(path) || path.includes('..') || !safeName(path.slice(5))) throw new Error('远端文档路径不安全'); return path; }
@@ -49,7 +53,7 @@ export async function captureDesktop(snapshot:DesktopSnapshot):Promise<{entities
       if (board.markdownDocument) continue;
       const boardId=board.id; const now=board.updated_at||date;
       const oldProject=previous[entityKey({kind:'projects',id:boardId})]?.data;
-      emit('projects',boardId,boardId,{id:boardId,title:board.name,source_text:oldProject?.source_text??'',created_at:board.created_at,updated_at:now,layout_direction:oldProject?.layout_direction??'vertical',topic_id:oldProject?.topic_id??null,mode:oldProject?.mode??'learning',explanation_style:oldProject?.explanation_style??'plain_language',detail_level:oldProject?.detail_level??'detailed',allow_outside_knowledge:oldProject?.allow_outside_knowledge??1,graph_kind:oldProject?.graph_kind??'free',_lumen_project:group,_lumen_viewport:board.viewport,...(board.appearance?{_lumen_appearance:board.appearance}:{})});
+      emit('projects',boardId,boardId,{id:boardId,title:board.name,source_text:oldProject?.source_text??'',created_at:board.created_at,updated_at:now,layout_direction:oldProject?.layout_direction??'vertical',topic_id:oldProject?.topic_id??null,mode:oldProject?.mode??'learning',explanation_style:oldProject?.explanation_style??'plain_language',detail_level:oldProject?.detail_level??'detailed',allow_outside_knowledge:oldProject?.allow_outside_knowledge??1,graph_kind:oldProject?.graph_kind??'free',_lumen_project:group,_lumen_viewport:board.viewport,...(board.pocketId?{_pocket:{pocketId:board.pocketId,pocketName:board.pocketName,pocketRev:board.pocketRev}}:{}),...(board.appearance?{_lumen_appearance:board.appearance}:{})});
       const docs=new Map<string,string>();
       const assetOwners=new Map<string,{documentPath:string;asset:DocumentAsset;bundle:boolean}>();
       const addDoc=async(path:string,title:string,body:string,origin='source')=>{
@@ -111,6 +115,7 @@ export async function captureDesktop(snapshot:DesktopSnapshot):Promise<{entities
           document_id: docId, _lumen_w: node.w, _lumen_color: node.color ?? null,
           _lumen_created_at: node.created_at, _lumen_updated_at: node.updated_at,
           ...(Object.keys(presentation).length ? { _lumen_presentation: presentation } : {}),
+          ...(node.pocketId?{_pocket:{pocketId:node.pocketId,pocketText:node.pocketText,pocketRev:node.pocketRev}}:{}),...(node.checklist?{_lumen_list:node.checklist}:{}),...(node.marks?{_lumen_marks:node.marks}:{}),
           ...(heatLabel || old?._lumen_heat_label !== undefined ? { _lumen_heat_label: heatLabel ?? null } : {}),
           ...(appearance || old?._lumen_node_appearance !== undefined ? { _lumen_node_appearance: appearance ?? null } : {}),
         });
@@ -124,7 +129,7 @@ export async function captureDesktop(snapshot:DesktopSnapshot):Promise<{entities
       for(const edge of board.edges) {
         const old=previous[entityKey({kind:'edges',id:edge.id})]?.data;
         const docId=typeof old?.document_id==='string'&&entities[entityKey({kind:'documents',id:old.document_id})]?.data?old.document_id:await addDoc(`docs/edge_${safeId(edge.id)}.md`,edge.label??'关系',edge.label??'','learner');
-        emit('edges',edge.id,boardId,{id:edge.id,project_id:boardId,source_id:edge.from,target_id:edge.to,relation:old?.relation??'support',importance:old?.importance??5,document_id:docId,relation_kind:old?.relation_kind??'related',directed:edge.directed?1:0,label:edge.label??null,_lumen_created_at:edge.created_at,...(edge.route?{_lumen_route:edge.route}:{})});
+        emit('edges',edge.id,boardId,{id:edge.id,project_id:boardId,source_id:edge.from,target_id:edge.to,relation:old?.relation??'support',importance:old?.importance??5,document_id:docId,relation_kind:old?.relation_kind??'related',directed:edge.directed?1:0,label:edge.label??null,_lumen_created_at:edge.created_at,...(edge.origin?{_lumen_origin:edge.origin}:{}),...(edge.route?{_lumen_route:edge.route}:{})});
       }
       const chatBytes=snapshot.files[`${base}/chats.json`];
       const hadChats=Object.values(previous).some(e=>e.kind==='conversations'&&e.boardId===boardId&&e.data);
@@ -219,7 +224,7 @@ export function projectDesktop(entities:Record<string,SyncEntity>,blobs:Record<s
         ...(n._lumen_presentation && typeof n._lumen_presentation === 'object' ? n._lumen_presentation : {}),
         id: e.id, title: text(n.title), summary: text(n.subtitle), x: num(n.x), y: num(n.y), w: num(n._lumen_w, 240),
         color: n._lumen_color ?? null, docs: refs, ...(heatLabel ? { heatLabel } : {}),
-        ...(appearance ? { appearance } : {}),
+        ...pocket(n._pocket,'pocketText'),...(n._lumen_list?{checklist:n._lumen_list}:{}),...(n._lumen_marks?{marks:n._lumen_marks}:{}),...(appearance ? { appearance } : {}),
         created_at: text(n._lumen_created_at, text(d.created_at, date)), updated_at: text(n._lumen_updated_at, text(d.updated_at, date)),
       };
     });
@@ -233,8 +238,8 @@ export function projectDesktop(entities:Record<string,SyncEntity>,blobs:Record<s
     if(rows('conversation_documents').some(e=>!docs.has(text(e.data!.document_id))||!nodeIds.has(text(e.data!.node_id))||(e.data!.conversation_id&&!conversationIds.has(text(e.data!.conversation_id)))))throw new Error('对话文档的来源尚未到齐，已保留本机资料');
     if(rows('reading_positions').some(e=>!docs.has(text(e.data!.document_id))))throw new Error('阅读位置的文档尚未到齐，已保留本机资料');
     if(rows('source_items').some(e=>!docs.has(text(e.data!.derived_document_id))))throw new Error('附件的说明文档尚未到齐，已保留本机资料');
-    const edges=rows('edges').filter(e=>nodeIds.has(text(e.data!.source_id))&&nodeIds.has(text(e.data!.target_id))).map(e=>({id:e.id,from:text(e.data!.source_id),to:text(e.data!.target_id),directed:e.data!.directed!==0,label:e.data!.label??null,created_at:text(e.data!._lumen_created_at,text(d.created_at,date)),...(e.data!._lumen_route?{route:e.data!._lumen_route}:{})}));
-    files[`${base}/board.json`]=fileBytes({version:1,id:boardId,name:text(d.title),projectId:groupId,created_at:text(d.created_at,date),updated_at:text(d.updated_at,date),viewport:d._lumen_viewport??{x:0,y:0,zoom:1},...(d._lumen_appearance?{appearance:d._lumen_appearance}:{}),nodes,edges,_sync_content_policy:{mode:d.mode??'learning',allowOutsideKnowledge:d.allow_outside_knowledge===1}});
+    const edges=rows('edges').filter(e=>nodeIds.has(text(e.data!.source_id))&&nodeIds.has(text(e.data!.target_id))).map(e=>({id:e.id,from:text(e.data!.source_id),to:text(e.data!.target_id),directed:e.data!.directed!==0,label:e.data!.label??null,created_at:text(e.data!._lumen_created_at,text(d.created_at,date)),...(e.data!._lumen_origin?{origin:e.data!._lumen_origin}:{}),...(e.data!._lumen_route?{route:e.data!._lumen_route}:{})}));
+    files[`${base}/board.json`]=fileBytes({version:1,id:boardId,name:text(d.title),projectId:groupId,created_at:text(d.created_at,date),updated_at:text(d.updated_at,date),...pocket(d._pocket,'pocketName'),viewport:d._lumen_viewport??{x:0,y:0,zoom:1},...(d._lumen_appearance?{appearance:d._lumen_appearance}:{}),nodes,edges,_sync_content_policy:{mode:d.mode??'learning',allowOutsideKnowledge:d.allow_outside_knowledge===1}});
     const conversations=rows('conversations').sort((a,b)=>text(a.data!.created_at).localeCompare(text(b.data!.created_at))).map(e=>({id:e.id,title:text(e.data!.title),sourceNodeId:typeof e.data!.node_id==='string'?e.data!.node_id:undefined,createdAt:text(e.data!.created_at),updatedAt:text(e.data!.updated_at),messages:rows('conversation_messages').filter(m=>m.data!.conversation_id===e.id).sort((a,b)=>num(a.data!.ordinal)-num(b.data!.ordinal)).map(m=>({id:m.id,role:m.data!.role,content:text(m.data!.body),error:m.data!.status==='failed',at:text(m.data!.created_at)}))}));
     files[`${base}/chats.json`]=fileBytes({version:1,conversations});
     files[`${base}/chat-captures.json`]=fileBytes(rows('conversation_documents').map(e=>({...e.data,document_path:docs.get(text(e.data!.document_id))?.path??''})));
