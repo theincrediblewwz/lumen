@@ -45,9 +45,9 @@ const ctx: ToolContext = {
 };
 
 describe('TOOL_DEFS', () => {
-  it('定义了四个工具', () => {
+  it('包含节点详情与原有的分页工具', () => {
     const names = TOOL_DEFS.map((t) => t.function.name);
-    expect(names).toEqual(['read_board_outline', 'list_nodes', 'read_node_doc', 'search_board']);
+    expect(names).toEqual(['read_node_details','read_board_outline', 'list_nodes', 'read_node_doc', 'search_board']);
   });
 });
 

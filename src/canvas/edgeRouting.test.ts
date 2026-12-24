@@ -1,6 +1,26 @@
 import {expect,it} from 'vitest';
-import {routeBoardEdges,edgeLabelLines} from './edgeRouting';
+import {routeBoardEdges,edgeLabelLines,layoutEdgeLayer} from './edgeRouting';
 import {computeTreeLayout} from './autoLayout';
+it('places opposing captions in the gaps of a vertical column at any detail scale', () => {
+  const boxes = new Map(['a','b','c'].map((id,i) => [id,{x:120,y:i*200,w:260,h:90}]));
+  const edges = [
+    {id:'ac',from:'a',to:'c',label:'跨节点的关系'},
+    {id:'ca',from:'c',to:'a',label:'反向联系'},
+    {id:'ab',from:'a',to:'b',label:'相邻关系'},
+  ];
+  const routes = routeBoardEdges(boxes,edges);
+  const down = routes.get('ac')!, up = routes.get('ca')!, adjacent = routes.get('ab')!;
+  expect(down.labelPoint.y).toBeGreaterThan(290);
+  expect(up.labelPoint.y).toBeLessThan(200);
+  expect(up.labelPoint.y - adjacent.labelPoint.y).toBeGreaterThan(24);
+  expect(down.labelPoint.x).toBe(down.mid.x);
+  expect(up.labelPoint.x).toBe(up.mid.x);
+  for (const zoom of [0.65, 1.5]) {
+    const layer = layoutEdgeLayer(boxes, edges, zoom);
+    expect(layer[0].geo.labelPoint.y / zoom).toBeCloseTo(down.labelPoint.y);
+    expect(layer[1].geo.labelPoint.y / zoom).toBeCloseTo(up.labelPoint.y);
+  }
+});
 it('keeps default arrows straight and reserves caption space around intervening cards',()=>{
  const boxes=new Map([['a',{x:0,y:300,w:200,h:100}],['b',{x:300,y:300,w:200,h:160}],['c',{x:600,y:300,w:200,h:100}]]);
  const edges=[{id:'ac',from:'a',to:'c',label:'跨节点的关系'},{id:'ca',from:'c',to:'a',label:'相反关系'},{id:'ab',from:'a',to:'b',label:'相邻关系'}],routes=routeBoardEdges(boxes,edges);

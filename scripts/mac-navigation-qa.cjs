@@ -1,3 +1,4 @@
+const { followPath } = require('./titlebar-qa.cjs');
 // Actual App UI; disposable storage, no user files, credentials or Provider calls.
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
 const { chromium, webkit } = require(process.env.LSQ_PLAYWRIGHT_MODULE || 'playwright');
@@ -8,7 +9,6 @@ const checks = [], errors = [];
 let browser, page;
 const project = name => page.locator('.project-tile.is-project').filter({ hasText: name });
 const board = name => page.locator('.project-tile.is-board').filter({ hasText: name });
-const crumb = name => page.getByRole('navigation', { name: '项目路径' }).getByRole('button', { name, exact: true });
 const input = () => page.getByRole('textbox', { name: '名称', exact: true });
 async function rename(row, name) {
   await row.click({ button: 'right' }); await page.getByRole('menuitem', { name: '重命名', exact: true }).click();
@@ -33,7 +33,7 @@ async function drag(dx, dy) {
   const popup = page.getByRole('menu');
   assert.equal(await page.getByRole('button', { name: '快速移动', exact: true }).count(), 0);
   for (const [name, hint] of [['进入全屏', '进入全屏 · F11'], ['按标签筛选', '按标签筛选当前画布的内容'],
-    ['设置', '打开应用设置'], ['菜单', '打开主菜单，查看导入、导出和帮助']]) {
+    ['菜单', '主菜单 · 导入、导出与设置']]) {
     const button = page.getByRole('button', { name, exact: true });
     await button.hover();
     const tooltip = page.getByText(hint, { exact: true });
@@ -55,6 +55,72 @@ async function drag(dx, dy) {
   await popup.waitFor({ state: 'hidden' });
   assert.equal(await menuButton.evaluate(button => document.activeElement === button), true);
   checks.push('hamburger toggles on repeated clicks and keyboard activation, dismisses outside, and regains focus on Escape');
+  assert.equal(await page.locator('.titlebar').getByRole('button', { name: /^(设置|导入)$/ }).count(), 0);
+  await page.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.inboxTest = { opened: [], stopped: [], sessions: [] };
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      const test = window.inboxTest;
+      if(command==='device_center')return {devices:[],boards:[],conflicts:[],trash:[],channels:{}};
+      if (command === 'pocket_start') {
+        const id = 'sample-' + test.opened.length;
+        test.opened.push(id);
+        test.sessions.push(args);
+        if (test.delayed) await new Promise(resolve => { test.resume = resolve; });
+        return { id, qr: { v: 'lumen1', lists: 1, images: 1, transport: args.transport, host: '192.0.2.17', port: 10000, scope: 'fixture' } };
+      }
+      if (command === 'pocket_stop') { test.stopped.push(args.id); return; }
+      if (command === 'pocket_status') return '';
+      return invoke(command, args);
+    };
+  });
+  await page.setViewportSize({ width: 720, height: 480 });
+  const inbox = page.getByRole('dialog', { name: '随手记收件箱' });
+  await menu();
+  await popup.getByRole('menuitem', { name: /设备同步/ }).click();
+    await page.getByRole('button',{name:/随手记收件箱/}).click();
+  await inbox.getByRole('img').waitFor();
+  assert.equal(await inbox.getByRole('button',{name:'Tailscale'}).getAttribute('aria-pressed'),'true');
+  await inbox.locator('summary').click();
+  await inbox.getByLabel('本机 IPv4 地址').fill('100.64.1.2');
+  await inbox.getByRole('button',{name:'局域网'}).click();
+  await inbox.getByRole('img').waitFor();
+  await page.waitForFunction(()=>window.inboxTest.stopped.length===window.inboxTest.opened.length-1);
+  const tickets=await page.evaluate(()=>window.inboxTest.sessions);
+  assert.equal(tickets.at(-2).transport,'tailscale');
+  assert.equal(tickets.at(-1).transport,'lan');
+  assert.equal(tickets.at(-1).address,null);
+  assert.equal(tickets.at(-1).scope,tickets.at(-2).scope);
+  await page.keyboard.press('Escape');
+  await inbox.waitFor({state:'hidden'});
+  checks.push('Changing transport retires the previous pairing and clears the manual address without changing the library');
+  for (const action of ['关闭', '关闭随手记收件箱', 'outside', 'Escape', 'pending']) {
+    await menu();
+    assert(await popup.getByRole('menuitem').evaluateAll(items => items.every(item => item.querySelector('svg'))));
+    await page.evaluate(delay => { window.inboxTest.delayed = delay; }, action === 'pending');
+    await popup.getByRole('menuitem', { name: /设备同步/ }).click();
+    await page.getByRole('button',{name:/随手记收件箱/}).click();
+    await inbox.waitFor();
+    if (action === 'pending') await page.waitForFunction(() => window.inboxTest.resume);
+    else await inbox.getByRole('img').waitFor();
+    if (action === 'outside') await page.mouse.click(36, 230);
+    else if (action === 'Escape' || action === 'pending') await page.keyboard.press('Escape');
+    else {
+      await inbox.locator('summary').click();
+      const button = inbox.getByRole('button', { name: action, exact: true });
+      assert(await button.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      }));
+      await button.click();
+    }
+    await inbox.waitFor({ state: 'hidden' });
+    if (action === 'pending') await page.evaluate(() => window.inboxTest.resume());
+    await page.waitForFunction(() => window.inboxTest.opened.length === window.inboxTest.stopped.length);
+  }
+  assert(await page.evaluate(() => window.inboxTest.opened.every((id, i) => id === window.inboxTest.stopped[i])));
+  checks.push('Pocket cancels at minimum window size from either button, outside or Escape, including a late pairing response');
+  await page.setViewportSize({ width: 1440, height: 1024 });
   await rename(project('桌面夹'), '学习项目'); await input().press('Enter'); await project('学习项目').waitFor();
   await page.waitForFunction(() => window.__fixtureNavigationCalls.length === 1);
   assert.equal(await input().count(), 0); checks.push('project rename renders an editor, persists once and updates the project tile');
@@ -112,8 +178,34 @@ async function drag(dx, dy) {
   await page.waitForFunction(() => window.__canvasNavigationOpacity.complete);
   assert.ok(await page.evaluate(() => window.__canvasNavigationOpacity.minimum >= .9), 'Canvas navigation must keep a visible scene');
   checks.push('Opening a board keeps the scene visible throughout the transition');
+  const tools = page.getByRole('button', {name: '白板工具', exact: true});
+  const commands = page.getByRole('menu', {name: '白板工具', exact: true});
+  assert.equal(await page.locator('.board-canvas-live .canvas-toolbar').count(), 0);
+  assert((await tools.boundingBox()).x < (await menuButton.boundingBox()).x);
+  await tools.click(); await commands.waitFor();
+  const labels = ['撤销', '重做', '整理布局', '适配全部内容到屏幕'];
+  const actions = commands.getByRole('menuitem');
+  assert.equal(await actions.count(), labels.length);
+  for (const [i, label] of labels.entries()) assert((await actions.nth(i).textContent()).startsWith(label));
+  assert.equal(await commands.locator('svg').count(), 4);
+  assert(await commands.getByRole('menuitem', {name: '重做'}).isDisabled());
+  await page.waitForTimeout(220);
+  const toolBounds = await commands.boundingBox();
+  const anchor = await tools.boundingBox();
+  assert.ok(toolBounds.y >= anchor.y + anchor.height && Math.abs(toolBounds.x + toolBounds.width - anchor.x - anchor.width) < 2);
+  if (process.env.LSQ_UI_EVIDENCE) await page.screenshot({path: process.env.LSQ_UI_EVIDENCE+'/board-tools.png', animations:'disabled'});
+  await tools.click(); await commands.waitFor({state:'hidden'});
+  await tools.press('Space'); await commands.waitFor();
+  await page.keyboard.press('ArrowDown'); await page.keyboard.press('Escape');
+  assert(await tools.evaluate(button => document.activeElement === button));
+  await tools.click(); await menuButton.click();
+  assert.equal(await commands.count(), 0);
+  await popup.waitFor(); await tools.click(); await commands.waitFor();
+  assert.equal(await popup.count(), 1);
+  await page.mouse.click(700, 450); await commands.waitFor({state:'hidden'});
+  checks.push('Board tools replace the floating toolbar, preserve disabled states and close by trigger, menu switch, Escape and canvas click');
   await drag(25, 15);
-  await crumb('学习项目').click();
+  await followPath(page, '学习项目');
   await rename(board('重命名白板'), '最终白板'); await input().press('Enter'); await board('最终白板').waitFor();
   await page.reload(); await project('学习项目').dblclick(); await board('最终白板').click(); await page.locator('.node-card').waitFor();
   assert.equal(await page.locator('.node-card').evaluate(el => parseFloat(el.style.left)), 125);
@@ -164,7 +256,7 @@ async function drag(dx, dy) {
   assert.equal(await world.evaluate(el => el.style.transform), camera);
   assert.equal(await nodePanel.locator('.np-compact-title').innerText(), '新步骤');
   assert.equal(await flow.getByRole('button', { name: '完成编辑', exact: true }).isVisible(), true);
-  assert.equal(await page.locator('.canvas-toolbar').isVisible(), true);
+  assert.equal(await tools.isVisible(), true);
   await page.keyboard.press('F11'); await leave.waitFor();
   await page.keyboard.press('Escape'); await enter.waitFor();
   assert.equal(await nodePanel.locator('.np-compact-title').innerText(), '新步骤');
@@ -253,7 +345,8 @@ async function drag(dx, dy) {
   await page.getByRole('menuitem', { name: '导入', exact: true }).click();
   assert.equal(await page.getByRole('menuitem', { name: 'PNG · 图片', exact: true }).count(), 0);
   await page.getByRole('menuitem', { name: '对话 → 当前白板…', exact: true }).waitFor();
-  await page.keyboard.press('Home'); assert.equal(await page.evaluate(() => document.activeElement.textContent), '全局搜索  Ctrl/Cmd+K');
+  assert(await popup.getByRole('menuitem').evaluateAll(items => items.every(item => item.querySelector('svg'))));
+  await page.keyboard.press('Home'); assert.equal(await page.evaluate(() => document.activeElement.textContent), '全局搜索⌘ K');
   await page.keyboard.press('End'); assert.equal(await page.evaluate(() => document.activeElement.textContent), '设置…');
   await page.keyboard.press('Escape'); checks.push('import/export groups expand exclusively; five export formats remain available with keyboard navigation');
   await page.getByRole('button', { name: '菜单', exact: true }).click(); await page.getByRole('menuitem', { name: '知识库', exact: true }).click();
@@ -269,7 +362,7 @@ async function drag(dx, dy) {
   await page.getByRole('button', { name: '返回白板', exact: true }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: '确认', exact: true }).click();
   checks.push('both topbar import paths honor unsaved knowledge drafts; cancel leaves text intact and starts no import');
-  await crumb('学习项目').click();
+  await followPath(page, '学习项目');
   await page.locator('.project-canvas').waitFor();
   for (const theme of ['light', 'paper', 'dark']) for (const glassMode of ['native', 'css', 'off']) {
     await page.evaluate(async ({ theme, glassMode }) => { const { DEFAULT_SETTINGS, applySettings } = await import('/src/settings.ts'); applySettings({ ...DEFAULT_SETTINGS, theme, glass: glassMode !== 'off', glassMode }, 'macos'); }, { theme, glassMode });
@@ -295,12 +388,12 @@ async function drag(dx, dy) {
   await page.setViewportSize({ width: 720, height: 480 }); await menu(); await page.getByRole('menuitem', { name: '导出', exact: true }).click();
   const bounds = await page.getByRole('menu').boundingBox(); assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= 721 && bounds.y + bounds.height <= 481);
   await page.keyboard.press('Escape'); await page.setViewportSize({ width: 1440, height: 1024 }); checks.push('expanded menu stays within a small window');
-  await crumb('项目首页').click();
+  await followPath(page, '项目首页');
   await page.getByRole('button', { name: '新建项目', exact: true }).click(); await input().fill('新项目'); await input().press('Enter'); await project('新项目').waitFor();
   assert.equal(await page.locator('.node-card').count(), 0); assert.equal(await page.locator('.ai-fab').count(), 0);
   checks.push('creating a project stays on the root canvas without a stale board or AI context');
   await project('学习项目').dblclick(); await board('最终白板').click(); await page.locator('.node-card').waitFor(); await drag(5, 5);
-  await crumb('学习项目').click();
+  await followPath(page, '学习项目');
   await board('最终白板').click({ button: 'right' }); await page.getByRole('menuitem', { name: '删除白板', exact: true }).click();
   for (const key of ['Delete', 'Backspace', 'ArrowRight', 'n', 'Control+z']) await page.keyboard.press(key);
   assert.equal(page.url(), url, 'modal keys must not invoke browser back navigation');
@@ -312,7 +405,7 @@ async function drag(dx, dy) {
   await board('第二块合成白板').click();
   await page.waitForFunction(() => !document.querySelector('.error-bar'));
   checks.push('deletion cancel preserves board, confirm removes it without leaving pending saves');
-  await crumb('项目首页').click();
+  await followPath(page, '项目首页');
   await project('学习项目').click({ button: 'right' }); await page.getByRole('menuitem', { name: '删除项目', exact: true }).click();
   const confirmation = page.getByRole('alertdialog');
   const insets = await confirmation.evaluate(dialog => {

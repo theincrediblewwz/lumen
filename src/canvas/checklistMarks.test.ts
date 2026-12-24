@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { updateChecklistMarks } from './checklistMarks';
+import { applyInk, updateChecklistMarks } from './checklistMarks';
 import type { Mark } from '../components/Ink';
 
 const mark: Mark = {
@@ -50,4 +50,11 @@ it('shifts surviving columns and drops only deleted cell annotations', () => {
   expect(updateChecklistMarks([sketch, mark], before, after, 1)).toEqual([sketch]);
   const remaining = { ...before, rows: before.rows.slice(0, 1) };
   expect(updateChecklistMarks([sketch, mark], before, remaining)).toEqual([sketch]);
+});
+
+it('restyles an existing cell quote across pens without breaking a linked edge', () => {
+  const next = { ...mark, id: 'new', wide: false, color: '#82FF6B' };
+  expect(applyInk([mark], next, before)).toEqual([{ ...next, id: mark.id }]);
+  expect(applyInk([mark], { ...next, offset: 0 }, before)).toHaveLength(2);
+  expect(applyInk([mark], next, makeList('changed'))).toEqual([mark]);
 });

@@ -1,0 +1,55 @@
+.settings-card.device-center {
+  width:min(520px,100%); max-height: min(760px,calc(100dvh - 32px));
+  display:flex; flex-direction:column; padding:0; border-radius:22px;
+  background:linear-gradient(150deg,var(--accent-soft),transparent 210px),var(--bg-node);
+  color:var(--text-primary); overflow:hidden;
+}
+.device-center .settings-head {padding:15px 18px 15px 23px; flex:none}
+.device-center h2,.device-center h3 {margin:0; font-size:16px;}
+.device-center h2,.device-center button,.device-line,.device-actions {display:flex; align-items:center; gap:8px}
+.device-center button {font:inherit; cursor:pointer; color:inherit; justify-content:center}
+.device-center button:disabled {cursor:default;opacity:.52}
+.device-center h2 svg,.device-body .device-link svg,.device-welcome svg {color:var(--accent); flex:none}
+.device-body {min-height:0; overflow:auto; overscroll-behavior:contain;padding:18px 22px; font-size:14px}
+.device-body p,.device-body small,.device-note {font-size:13px;line-height:1.65;color:var(--text-secondary);overflow-wrap:anywhere}
+.device-pair,.device-welcome {padding:18px 0;text-align:center}
+.device-pair img,.device-body .btn,.device-center .pocket-actions .btn {border-radius:12px}
+.device-welcome h3 {margin-top:12px; font-size:18px}
+.device-welcome p,.device-pair p {max-width:320px; margin:8px auto 16px}
+.device-center .btn {padding:8px 14px;font-size:13px}
+.device-center .btn-primary {color:var(--bg-node);background:var(--accent)}
+.device-center .btn-primary:hover {filter:brightness(1.09)}
+.device-welcome .btn,.device-pair .btn {margin:0 auto}
+.device-peer {border-radius:16px; padding:14px; background:var(--bg-node);border:1px solid var(--border);margin-bottom:14px}
+.device-peer .pocket-transport {margin:10px 0;width:100%;font-size:13px}
+.device-line {min-height:38px;text-align:left;justify-content:flex-start;overflow-wrap:anywhere;flex-wrap:wrap}
+.device-line small,.device-danger {margin-left:auto}
+.device-line span,.device-line strong {flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.device-body .device-link {justify-content:flex-start;width:100%;border-radius:11px;padding:9px 10px; transition:background-color .15s}
+.device-link[aria-pressed=true],.device-link:hover {background:var(--accent-soft);color:var(--accent)}
+.device-link+.device-link {margin-top:4px}
+.device-line.device-legacy {margin-top:12px; background:var(--accent-soft);color:var(--accent)}
+.device-legacy span {text-align:right;font-size:12px;color:var(--text-secondary)}
+.device-actions {margin-top:14px;flex-wrap:wrap}
+.device-center .device-danger,.device-note[data-error=true] {color:var(--danger,#bf5343)}
+.device-center .device-danger {font-size:13px}
+.device-note {margin:0;padding:12px 22px;max-height:92px;overflow:auto}
+.device-body .input {width:100%;margin:0 0 14px}
+.device-pin {display:block;font-size:32px;letter-spacing:.18em;color:var(--accent);margin:12px auto 22px}
+.device-body pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:170px;overflow:auto;font:inherit;line-height:1.6;background:var(--accent-soft);border-radius:12px;padding:12px}
+.device-center .pocket-actions {flex-wrap:wrap}
+@media(max-width:480px){.device-center .device-body {padding:12px}.device-center .btn {padding:8px 10px}.device-line.device-legacy span{white-space:normal}.device-center .pocket-actions {padding:9px}}
+
+.device-center button:not(.btn),.pocket-transport button {appearance:none; -webkit-appearance:none; padding-block:7px;border:0;background-color:transparent;box-shadow:none;transition:color .14s, background-color .14s}
+.device-center .device-link:hover,.device-center .device-link[aria-pressed=true],.device-center .device-legacy {background-color:var(--accent-soft)}
+.pocket-transport button[aria-pressed="true"],.device-center .pocket-transport button[aria-pressed="true"] {background-color:var(--bg-node);box-shadow:0 1px 5px #162a2621;color:var(--accent)}
+.device-center .pocket-transport {background:color-mix(in srgb,var(--accent) 9%,var(--bg-node));padding:4px}
+.device-center .device-peer {border:1px solid var(--border-color)}
+.device-center .device-peer+.device-link {color:var(--accent)}
+.device-center .device-body h3 {margin:17px 0 10px}
+.device-center .device-line.device-link {min-height:40px}
+.device-center .settings-head {border-bottom:1px solid var(--border-color)}
+.device-changes>div {padding-top:10px;border-top:1px solid var(--border-color);margin-top:12px}
+.device-changes p {margin:8px 0 4px}
+.device-changes pre {margin:0;max-height:136px}
+.device-changes pre:first-of-type {background:var(--bg-hover)}

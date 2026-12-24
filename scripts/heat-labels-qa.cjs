@@ -1,3 +1,4 @@
+const { boardTool } = require('./titlebar-qa.cjs');
 // Exercise the real canvas UI against the isolated WebKit storage fixture.
 const { webkit } = require(process.env.LSQ_PLAYWRIGHT_MODULE || 'playwright');
 const assert = require('node:assert/strict');
@@ -159,7 +160,7 @@ fs.mkdirSync(out, { recursive: true });
     await editor.getByRole('button', { name: '移除名称' }).click();
     await saved();
     assert.equal((await board()).nodes.find(node => node.id === 'second').heatLabel, undefined);
-    await live.getByRole('button', { name: '撤销', exact: true }).click();
+    await boardTool(page, '撤销');
     await saved();
     assert.equal((await board()).nodes.find(node => node.id === 'second').heatLabel?.name, '论文结构');
 
@@ -210,6 +211,8 @@ fs.mkdirSync(out, { recursive: true });
     await page.mouse.down();
     await page.mouse.move(420, 550, { steps: 15 });
     await marker('source').waitFor({ state: 'detached' });
+    // The marker leaves the viewport before the final mouse move gets its paint frame.
+    await page.waitForFunction(el => new DOMMatrix(el.style.transform).e === -245, await world.elementHandle(), { timeout: 2000 });
     assert.equal(await toNext.getAttribute('d'), geometry);
     assert.equal(await toNext.evaluate(el => el.parentElement.getAttribute('transform')), 'translate(-245,60)');
     assert.equal(await marker('next').isVisible(), true);

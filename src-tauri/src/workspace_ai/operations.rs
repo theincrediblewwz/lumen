@@ -66,6 +66,18 @@ pub(super) enum Operation {
         board: BoardRef,
         fields: NodeFields,
     },
+    CopyNode {
+        key: String,
+        board: BoardRef,
+        source_board: BoardRef,
+        node_id: String,
+        position: Option<Position>,
+    },
+    EditNode {
+        board: BoardRef,
+        node_id: String,
+        change: Box<crate::ai_node::Edit>,
+    },
     UpdateNode {
         board: BoardRef,
         node_id: String,
@@ -176,7 +188,7 @@ pub(super) enum Operation {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct BoardRef {
     pub project_id: String,

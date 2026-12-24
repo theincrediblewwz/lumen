@@ -1,3 +1,4 @@
+const { followPath } = require('./titlebar-qa.cjs');
 // Real App/AiApp/ReaderApp with synthetic storage. Never invokes a Provider.
 const { createRequire } = require('node:module');
 const { mkdirSync, writeFileSync } = require('node:fs');
@@ -81,7 +82,7 @@ async function withinViewport(page, locator) {
   await page.getByRole('button', { name: '收起知识索引', exact: true }).click();
   assert.equal(await page.getByRole('complementary', { name: '知识索引', exact: true }).isVisible(), false);
   await page.getByRole('button', { name: '返回白板', exact: true }).click();
-  await page.getByRole('navigation', { name: '项目路径' }).getByRole('button', { name: '桌面夹', exact: true }).click();
+  await followPath(page, '桌面夹');
   await page.locator('.project-tile.is-board').filter({ hasText: '第二块合成白板' }).click();
   await page.locator('.knowledge-workspace').waitFor({ state: 'detached' });
   checks.push('knowledge draft cancel/save, independent index collapse and explicit return restore the board navigation');

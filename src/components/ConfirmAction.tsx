@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 
 /** App-owned confirmation works in WKWebView without JavaScript dialog delegates. */
-export function ConfirmAction({ message, onCancel, onConfirm, confirmLabel = '确认删除' }: { message: string; onCancel: () => void; onConfirm: () => void; confirmLabel?: string }) {
+export function ConfirmAction({ message, title, hint, onCancel, onConfirm, confirmLabel = '确认删除' }: { message: string; title?:string; hint?:string; onCancel: () => void; onConfirm: () => void; confirmLabel?: string }) {
   const card = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -22,8 +22,9 @@ export function ConfirmAction({ message, onCancel, onConfirm, confirmLabel = '�
     return () => { window.removeEventListener('keydown', key, true); if (previous?.isConnected) previous.focus(); };
   }, [onCancel]);
   return createPortal(<div className="settings-overlay" onMouseDown={onCancel}>
-    <div ref={card} className="settings-card action-confirm" role="alertdialog" aria-modal="true" aria-label={message} onMouseDown={event => event.stopPropagation()}>
-      <p>{message}</p><div className="action-confirm-buttons"><button className="btn" onClick={onCancel}>取消</button><button className="btn" onClick={onConfirm}>{confirmLabel}</button></div>
+    <div ref={card} className="settings-card action-confirm" role="alertdialog" aria-modal="true" aria-label={title??message} onMouseDown={event => event.stopPropagation()}>
+      {title&&<h3>{title}</h3>}
+      <p>{message}</p>{hint&&<small>{hint}</small>}<div className="action-confirm-buttons"><button className="btn" onClick={onCancel}>取消</button><button className={title?"btn btn-primary":"btn"} onClick={onConfirm}>{confirmLabel}</button></div>
     </div>
   </div>, document.body);
 }

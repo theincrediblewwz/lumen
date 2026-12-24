@@ -1,3 +1,4 @@
+const { boardTool } = require('./titlebar-qa.cjs');
 // Exercise the real board in an isolated WebKit fixture with synthetic notes.
 const assert = require('node:assert/strict');
 const { webkit } = require(process.env.LSQ_PLAYWRIGHT_MODULE || 'playwright');
@@ -113,10 +114,10 @@ const sample = '第一行\n第二行\n\n隔一行\n\n\n隔两行\n' + '这是新
     assert.deepEqual(after.nodes[1],before.nodes[1]);
     assert.deepEqual(after.viewport,before.viewport);
     assert.ok(after.nodes[0].x > before.nodes[0].x);
-    await page.getByRole('button',{name:'撤销',exact:true}).click();
+    await boardTool(page, '撤销');
     await saved();
     assert.deepEqual((await board()).nodes,before.nodes);
-    await page.getByRole('button',{name:'重做',exact:true}).click();
+    await boardTool(page, '重做');
     await saved();
     assert.deepEqual((await board()).nodes,after.nodes);
     await page.locator('.quick-move-toggle').click();

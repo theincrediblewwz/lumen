@@ -1,3 +1,4 @@
+import { Check } from 'lucide-react';
 import {Ink, type InkSides, type InkTips} from './Ink';
 import {Checklist,type Update} from './Checklist';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -22,13 +23,14 @@ function formulaMinimumWidth(content: HTMLElement | null): number {
     const display = formula.parentElement?.parentElement?.classList.contains('katex-display');
     // Page displays are fitted to their usable width by the paginator.
     if (display && formula.closest('.node-page-columns')) continue;
+    const unbroken = display || !!formula.closest('.node-title .math-inline');
     let width = 0, tag = 0;
     // The display wrapper spans the entire column. Measure the actual glyph runs
     // and leave room on both sides for a centered display with an equation number.
     for (const part of formula.children) {
       if (!(part instanceof HTMLElement)) continue;
       if (part.classList.contains('katex-tag')) tag = part.offsetWidth;
-      else width = display ? width + part.offsetWidth : Math.max(width, part.offsetWidth);
+      else width = unbroken ? width + part.offsetWidth : Math.max(width, part.offsetWidth);
     }
     minimum = Math.max(minimum, width + (tag ? 2 * (tag + 6) : 0));
   }
@@ -225,7 +227,7 @@ export const NodeCard = memo(function NodeCard({
       const width = el.offsetWidth;
       if (!width) return;
       const content=contentRef.current,style=getComputedStyle(el),padX=parseFloat(style.paddingLeft)+parseFloat(style.paddingRight)+parseFloat(style.borderLeftWidth)+parseFloat(style.borderRightWidth),padY=parseFloat(style.paddingTop)+parseFloat(style.paddingBottom)+parseFloat(style.borderTopWidth)+parseFloat(style.borderBottomWidth);
-      const mathWidth = formulaMinimumWidth(content);
+      const mathWidth = formulaMinimumWidth(content) + (node.check ? 28 : 0);
       // A full-width image deliberately occupies the card's bottom padding.
       // scrollHeight counts that overlap again; don't add a second blank strip.
       const trailingMargin=content?.lastElementChild?parseFloat(getComputedStyle(content.lastElementChild).marginBottom):0;
@@ -239,13 +241,15 @@ export const NodeCard = memo(function NodeCard({
       }
       onMeasure(node.id,width,el.offsetHeight,min.w,Math.max(pureImage ? 0 : 64, min.h - extra));
     };
-    report();
+    // Measure visible cards together after all titles (including KaTeX) mount.
+    // Only the offscreen layout probe needs synchronous dimensions.
+    if (measuring || editing) report();
     const ro = new ResizeObserver(report);
     ro.observe(el);if(contentRef.current)ro.observe(contentRef.current);
     return () => ro.disconnect();
-  }, [node.id, node.title, node.summary, node.docs, appearance, editing, onMeasure, pureImage, previewCollapsed, previewPending]);
+  }, [node.id, node.title, node.check, node.summary, node.docs, appearance, editing, onMeasure, pureImage, previewCollapsed, previewPending, measuring]);
 
-  const titleView = (heading.trim() || previewCollapsed || (previewPending && !pureImage)) && <MarkdownView className="node-title" preserveLines value={heading.trim() ? heading : primary?.title || '流程步骤'} />;
+  const titleView = (heading.trim() || previewCollapsed || (previewPending && !pureImage)) && <MarkdownView className="node-title" boardTitle preserveLines value={heading.trim() ? heading : primary?.title || '流程步骤'} />;
   const listHandles = node.checklist && !previewCollapsed && !editing && !measuring && !hideHandles && !marking;
   return (
     <div
@@ -326,7 +330,15 @@ export const NodeCard = memo(function NodeCard({
           {node.checklist && !previewCollapsed
             ? <Checklist onTool={onChecklistTool} title={titleView} marking={marking} node={node} update={updateContent}
                 onResize={(e,dir)=>onResizeStart(e,node.id,dir)}/>
-            : titleView}
+            : node.check ? <div className="task-heading" data-done={!!node.done}>
+              <button className="task-toggle" type="button" role="checkbox" aria-checked={!!node.done}
+                aria-label={node.done ? '标为未完成' : '标为已完成'} disabled={!updateContent || marking}
+                onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}
+                onKeyDown={e=>e.stopPropagation()} onClick={e=>{
+                  e.stopPropagation();
+                  updateContent?.(node.id, n=>({done: !n.done}));
+                }}>{node.done && <Check size={14} strokeWidth={3}/>}</button>{titleView}
+            </div> : titleView}
           {!previewCollapsed&&(!previewPending||keepPreviewMounted)&&<NodePreview hidden={previewPending} summary={node.summary} docs={docs} projectId={projectId} boardId={boardId} docVersions={docVersions} onPresentation={onPresentation} memory={previewMemory} stagedDocuments={stagedDocuments} expectedScope={expectedScope} viewKey={`${projectId}/${boardId}/${node.id}/${(flowStep ?? (hideHandles&&!measuring))?'flow':'board'}`}/>}
           {contentOnly&&!previewCollapsed&&<span className="sticker-info">{presentation?.title||primary?.title||node.title}</span>}
         </>

@@ -1,3 +1,4 @@
+const { boardTool } = require('./titlebar-qa.cjs');
 // Actual node/chat/settings/reader/backup components; no real provider or private data.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {chromium,webkit}=require(process.env.LSQ_PLAYWRIGHT_MODULE||'playwright');
@@ -20,12 +21,12 @@ async function waitSaved(){await page.waitForFunction(()=>!document.querySelecto
  await select('q_a');await click(page.locator('.ai-selection-actions').getByRole('button',{name:'保存为节点',exact:true}));await page.getByRole('button',{name:'打开已保存笔记'}).waitFor();await waitSaved();assert.equal(await page.evaluate(()=>window.__fixtureCaptureCalls.at(-1).parentId),'synthetic-node');assert.ok((await state()).boards.board.edges.some(e=>e.from==='synthetic-node'));
  checks.push('node history is scoped; saving a complete turn defaults to a directed child of the source node');
  await click(page.locator('.ai-conversation-tools>summary'));assert.equal(await page.getByRole('combobox',{name:'文档保存到'}).inputValue(),'synthetic-node');
- await select('q_a');await click(page.getByRole('button',{name:'存为节点文档',exact:true}));await page.getByText('已存为节点文档，原有文档已保留。',{exact:true}).waitFor();await waitSaved();const first=await page.evaluate(()=>window.__fixtureOperationCalls.at(-1));const firstPath=(await state()).boards.board.nodes[0].docs.slice(-1)[0].path;const firstBody=(await state()).documents[firstPath];assert.ok(firstBody.includes('回答A'));assert.equal((await state()).documents['docs/original.md'],'# 原始材料\n\n当前节点原文 $E=mc^2$。');
- await select('q_b');await click(page.getByRole('button',{name:'存为节点文档',exact:true}));await waitSaved();await select('q_a');await click(page.getByRole('button',{name:'存为节点文档',exact:true}));await waitSaved();await click(page.getByRole('button',{name:'打开已保存笔记'}));await page.waitForFunction(()=>window.__fixtureWindowOptions.some(w=>w.url.includes('reader=1')));const reader=await page.evaluate(()=>window.__fixtureWindowOptions.filter(w=>w.url.includes('reader=1')).slice(-1)[0].url);assert.equal(new URL(reader,'https://synthetic.invalid').searchParams.get('path'),firstPath);
+ await select('q_a');await click(page.locator('.ai-conversation-tools>summary'));await click(page.getByRole('button',{name:'存为节点文档',exact:true}));await page.getByText('已存为节点文档，原有文档已保留。',{exact:true}).waitFor();await waitSaved();const first=await page.evaluate(()=>window.__fixtureOperationCalls.at(-1));const firstPath=(await state()).boards.board.nodes[0].docs.slice(-1)[0].path;const firstBody=(await state()).documents[firstPath];assert.ok(firstBody.includes('回答A'));assert.equal((await state()).documents['docs/original.md'],'# 原始材料\n\n当前节点原文 $E=mc^2$。');
+ await select('q_b');await click(page.locator('.ai-conversation-tools>summary'));await click(page.getByRole('button',{name:'存为节点文档',exact:true}));await waitSaved();await select('q_a');await click(page.locator('.ai-conversation-tools>summary'));await click(page.getByRole('button',{name:'存为节点文档',exact:true}));await waitSaved();await click(page.getByRole('button',{name:'打开已保存笔记'}));await page.waitForFunction(()=>window.__fixtureWindowOptions.some(w=>w.url.includes('reader=1')));const reader=await page.evaluate(()=>window.__fixtureWindowOptions.filter(w=>w.url.includes('reader=1')).slice(-1)[0].url);assert.equal(new URL(reader,'https://synthetic.invalid').searchParams.get('path'),firstPath);
  checks.push('save-as-document appends original complete Markdown to an existing node, preserves source chat/original documents, and duplicate A after B opens A');
  await page.goto(url('reader','&'+reader.split('?')[1]));await page.waitForFunction(()=>document.querySelectorAll('.reader-content .katex').length>=2);assert.ok((await page.locator('.reader-content').innerText()).includes('字段 x_1'));await page.getByRole('button',{name:'导出 Markdown',exact:true}).click();await page.getByText(/已导出：/).waitFor();assert.equal(await page.evaluate(()=>window.__fixtureExports.at(-1).content),firstBody);await shot('node-02-document-export-math');
  checks.push('reader renders explicit formulas and literal identifiers consistently; Markdown export preserves every source byte through the native command arguments');
- await page.goto(url('main'));await page.locator('.project-tile.is-project').filter({hasText:'桌面夹'}).dblclick();await page.locator('.project-tile.is-board').filter({hasText:'合成学习白板'}).click();await page.getByRole('button',{name:'整理布局',exact:true}).click();await page.waitForFunction(()=>!document.querySelector('.arrange-progress'));await page.locator('.node-card').first().click();await page.waitForFunction(()=>document.querySelectorAll('.doc-card .katex').length>=3);assert.ok(await page.getByRole('button',{name:/导出 Markdown：/}).count()>=3);await click(page.getByRole('button',{name:/导出 Markdown：/}).first());await page.waitForFunction(()=>window.__fixtureExports.length===1);await shot('node-03-preview-export');
+ await page.goto(url('main'));await page.locator('.project-tile.is-project').filter({hasText:'桌面夹'}).dblclick();await page.locator('.project-tile.is-board').filter({hasText:'合成学习白板'}).click();await boardTool(page, '整理布局');await page.waitForFunction(()=>!document.querySelector('.arrange-progress'));await page.locator('.node-card').first().click();await page.waitForFunction(()=>document.querySelectorAll('.doc-card .katex').length>=3);assert.ok(await page.getByRole('button',{name:/导出 Markdown：/}).count()>=3);await click(page.getByRole('button',{name:/导出 Markdown：/}).first());await page.waitForFunction(()=>window.__fixtureExports.length===1);await shot('node-03-preview-export');
  checks.push('node preview cards render full explicit formulas and expose a direct document export action');
  await page.goto(url('ai','&node=synthetic-node'));await page.locator('.ai-scope').waitFor();await ready();await page.getByRole('button',{name:'设置',exact:true}).click();const permission=page.getByRole('switch',{name:'允许 AI 修改白板'});assert.equal(await permission.getAttribute('aria-checked'),'false');await permission.click();await page.getByRole('button',{name:'知情并开启'}).click();await page.waitForFunction(()=>JSON.parse(localStorage.getItem('lumen.fixture-board-policy')).enabled);await page.getByLabel('每个白板保留版本').fill('3');await page.getByRole('button',{name:'保存份数'}).click();await page.waitForFunction(()=>JSON.parse(localStorage.getItem('lumen.fixture-board-policy')).keep===3);await shot('node-04-permission-settings');await page.getByRole('button',{name:'取消',exact:true}).click();
  await page.getByLabel('输入问题',{exact:true}).fill('请围绕这个节点建一个方向');await page.getByLabel('输入问题',{exact:true}).press('Enter');await page.getByText('已完成整理。公式',{exact:false}).waitFor();await waitSaved();const requests=await page.evaluate(()=>window.__fixtureCatalogRequests);assert.ok(requests[0].messages[0].content.includes('当前讨论节点'));assert.ok(requests[0].messages[0].content.includes('docIndex=0'));assert.equal(requests[0].messages[0].content.includes('当前节点原文'),false);assert.ok(requests[0].tools.some(t=>t.function.name==='apply_board_operations'));assert.equal((await state()).boards.board.nodes.filter(n=>n.title==='AI 生成的方向').length,1);assert.equal((await page.locator('.ai-messages').innerText()).includes('lumen.board-operations/v1'),false);await shot('node-05-ai-operation-result');
@@ -91,10 +92,31 @@ async function waitSaved(){await page.waitForFunction(()=>!document.querySelecto
   assert.equal(byId.get('row-'+row+'-0').y,byId.get('row-'+row+'-5').y);
   assert.equal(byId.get('row-'+row).w,200);
  }
+ for (const accept of [false,true]) {
+  await page.goto(url('ai','&presentationQA=1'));await ready();
+  await page.evaluate(()=>{window.__fixturePresentationPlan=[[{type:'edit_node',nodeId:'row-1',change:{kind:'task',done:true}}]];});
+  await question.fill('把第二组设为已完成的待办');
+  await question.press('Enter');
+  const confirm=page.getByRole('alertdialog',{name:/允许 AI 修改已有节点/});
+  await confirm.waitFor();
+  assert.match(await confirm.innerText(),/已完成/);
+  assert.equal(await page.evaluate(()=>window.__fixtureOperationCalls.length),0);
+  if (accept) {
+   await shot('node-09-confirm');
+   await confirm.getByRole('button',{name:'应用改动'}).click();
+   await page.waitForFunction(()=>window.__fixtureOperationCalls.length===1);
+  } else {
+   await page.keyboard.press('Escape');
+   await confirm.waitFor({state:'detached'});
+   await page.waitForFunction(()=>!document.querySelector('.ai-progress'));
+   assert.equal(await page.evaluate(()=>window.__fixtureOperationCalls.length),0);
+  }
+ }
+ checks.push('existing task edit waits for an explicit decision, Escape sends nothing, acceptance sends once');
  await page.goto(url('main','&presentationQA=1'));
  await page.locator('.project-tile.is-project').filter({hasText:'桌面夹'}).dblclick();
  await page.locator('.project-tile.is-board').filter({hasText:'合成学习白板'}).click();
- await page.getByRole('button',{name:'适配全部内容到屏幕',exact:true}).click();
+ await boardTool(page, '适配全部内容到屏幕');
  await page.locator('[data-node-id="row-2"]').waitFor();
  await shot('node-08-adaptive-layout');
  checks.push('ordinary AI chat uses measured geometry to stack three wide branches with color, leaving unselected cards, flow steps, and relationships intact');

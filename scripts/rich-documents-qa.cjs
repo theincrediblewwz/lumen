@@ -1,3 +1,4 @@
+const { boardTool } = require('./titlebar-qa.cjs');
 // Actual reader components and PDF.js, synthetic IPC/storage; no accounts or model calls.
 const fs = require("node:fs"),
   path = require("node:path"),
@@ -412,9 +413,9 @@ const errors = [],
   await page.locator(".doc-card").waitFor();
   assert.equal(await page.locator(".doc-card").count(), 1);
   await page.waitForTimeout(750);
-  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  await boardTool(page, '撤销');
   assert.equal(await page.locator(".doc-card").count(), 0);
-  await page.getByRole("button", { name: "重做", exact: true }).click();
+  await boardTool(page, '重做');
   assert.equal(await page.locator(".doc-card").count(), 1);
   checks.push(
     "atomic attachment save blocks interruption and adopts the committed result; one undo/redo unmounts/remounts without deleting original files",

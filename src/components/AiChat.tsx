@@ -10,11 +10,11 @@ import {
   aiToolLimits,
   type AiSettings,
 } from '../ai/aiSettings';
-import { ArrowUp, History, MoreHorizontal, SlidersHorizontal, Square, SquarePen, X } from 'lucide-react';
+import { History, MoreHorizontal, SlidersHorizontal, SquarePen, X } from 'lucide-react';
 import { AiSettingsForm } from './AiSettingsForm';
 import { loadCatalogue } from '../ai/catalogStore';
 import { streamChatAgentic, streamChat, type AiRunLimit, type StreamHandle } from '../ai/aiClient';
-import { TOOL_DEFS, WRITE_TOOL, type ToolContext } from '../ai/tools';
+import { boardTools, type ToolContext } from '../ai/tools';
 import { buildBoardContext, buildSystemPrompt, focusedNodeContext } from '../ai/boardContext';
 import { fitWithinBudget } from '../ai/budget';
 import { maskNodeRefs, unmaskNodeRefs } from '../ai/nodeRef';
@@ -38,11 +38,13 @@ import { loadKnowledge, openKnowledge } from '../knowledge/store';
 import { resolveKnowledgeReferences, knowledgeReferenceText, knowledgeReferenceLinks, type KnowledgeReference } from '../knowledge/core';
 import { messageTokens } from '../ai/budget';
 import { loadWritePolicy,loadFlushedBoard,commitBoardOperations,type OperationResult } from '../ai/boardOperations';
+import { ConfirmAction } from './ConfirmAction';
+import { NODE_INSTRUCTIONS, describeNodeEdits } from '../ai/nodeTools';
 import { prepareBoardBatch } from '../ai/boardArrangement';
 import { prepareMemory, memoryData, loadMemory, validMemory, type ChatMemory } from '../ai/chatMemory';
 import { CONVERSATION_TOOLS } from '../ai/conversationTools';
 import type { SessionStatus } from './AiChatHost';
-import { useGrowingTextarea } from './useGrowingTextarea';
+import { ChatMark, ChatSurface, ConversationTools } from './ChatSurface';
 import { claimGeneration, type GenerationLease } from '../ai/generationLease';
 import {ContextMenu,type ContextMenuState} from './ContextMenu';
 import {createPortal} from 'react-dom';
@@ -212,13 +214,14 @@ export function ChatPane({ projectId, boardId, boardName, nodeId: requestedNode,
   const [showSettings, setShowSettings] = useState(false);
   const [showHistory, setShowHistory] = useState(!!initialHistory);
   const [historyMenu,setHistoryMenu]=useState<ContextMenuState|null>(null);
+  const [pendingEdits,setPendingEdits]=useState<{message:string;cancel:()=>void;confirm:()=>void}>();
+  useEffect(()=>()=>pendingEdits?.cancel(),[pendingEdits]);
   const [deleteCandidate,setDeleteCandidate]=useState<{conversation:Conversation;receipt:string}>();
   const [historyBusy,setHistoryBusy]=useState(false),[deletedConversation,setDeletedConversation]=useState(false);
     const deletedState=useRef(false);
   const [deleteError,setDeleteError]=useState('');
   const inputValue=useRef(input);inputValue.current=input;
   const inputRef=useRef<HTMLTextAreaElement>(null);
-  useGrowingTextarea(inputRef,input,visible&&!showSettings&&!showHistory);
   // 对话历史（长期存白板 chats.json）：全部会话 + 当前会话 id
   const [chats, setChats] = useState<ChatsFile>({ version: 1, conversations: [] });
   const [convId, setConvId] = useState<string>(() => freshId??newId());
@@ -233,6 +236,7 @@ export function ChatPane({ projectId, boardId, boardName, nodeId: requestedNode,
   const currentReplyId=useRef<string>();
   const scrollRef = useRef<HTMLDivElement>(null);
   const configured = isAiConfigured(settings);
+  const actionMenu = useRef<HTMLDetailsElement>(null);
   const captureTurns = useMemo(() => completedCaptureTurns(messages), [messages]);
   const capturableIds = new Set(captureTurns.flat().map(message => message.id));
   const selectedTurnCount = captureTurns.filter(turn => turn.some(message => selectedMessages.has(message.id))).length;
@@ -248,7 +252,10 @@ export function ChatPane({ projectId, boardId, boardName, nodeId: requestedNode,
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape'||!visible||document.querySelector('.action-confirm[aria-modal="true"]')) return;
-      if(deleteCandidate){if(!historyBusy)setDeleteCandidate(undefined);}
+      if (actionMenu.current?.open) {
+        actionMenu.current.open = false;
+        actionMenu.current.querySelector('summary')?.focus();
+      } else if(deleteCandidate){if(!historyBusy)setDeleteCandidate(undefined);}
       else if (knowledgePreview) setKnowledgePreview(undefined);
       else if (showSettings) setShowSettings(false);
       else if (showHistory) setShowHistory(false);
@@ -522,6 +529,8 @@ export function ChatPane({ projectId, boardId, boardName, nodeId: requestedNode,
     const canWrite=!!permission?.policy.enabled && settings.shareBoard;
     const { toolRounds, boardWriteBatches } = aiToolLimits(settings);
     const writeInstructions = canWrite ? [
+      NODE_INSTRUCTIONS,
+      '先用 read_node_details 查询已有节点及清单行、标注和文档序号。修改已有节点的这些属性需要用户确认。',
       '用户已在本机授权白板整理。当前白板的新增、移动、配色和自动排版都通过 apply_board_operations 写入。若用户要求直接整理，先查目标再实际调用工具。',
       '先理清入口、层级和阅读顺序。用有向箭头表达父子关系，可用同一分支的统一色标，在 Markdown 中用 =={#RRGGBB}关键词== 突出少量重点。',
       '位置和色标用 update_node_presentation，includeDescendants=true 会让整棵分支一起平移或配色。不要猜坐标，先通过 list_nodes 查当前位置。',
@@ -530,7 +539,7 @@ export function ChatPane({ projectId, boardId, boardName, nodeId: requestedNode,
     ].join('\n') : '当前未开启 AI 修改白板，只能读取与建议。可说明设置中的「AI 整理白板」入口。';
     const systemMessage: ChatMessage = { role: 'system', content: buildSystemPrompt(settings.shareBoard ? buildBoardContext(requestBoard, settings.contextBudget) : '', settings.shareBoard) + nodeContext + '\n\n' + writeInstructions };
     const question: ChatMessage = { role: 'user', content: text };
-    const definitions=[...(settings.shareBoard&&requestBoard?TOOL_DEFS:[]),...CONVERSATION_TOOLS,...(canWrite?[WRITE_TOOL]:[])];
+    const definitions=boardTools(settings.contextBudget,!!(settings.shareBoard&&requestBoard),canWrite,CONVERSATION_TOOLS);
     const toolTokens=requestInputTokens([],definitions);
     const pinnedTokens = requestInputTokens([systemMessage, question], definitions) + knowledgeTokens;
     if(pinnedTokens+32>settings.contextBudget){setCaptureStatus('问题、白板和个人参考超过当前预算，请减少内容或增大上下文预算');return;}
@@ -606,8 +615,10 @@ export function ChatPane({ projectId, boardId, boardName, nodeId: requestedNode,
     const toolCtx: ToolContext = {board:requestBoard,shareBoard:settings.shareBoard,allowBoard:()=>loadAiSettingsDeferred().shareBoard,conversationMessages:originalMessages,readDoc:p=>api.docRead(projectId,boardId,p,conversationScope.current)};
     let savedBatches = 0;
     if(canWrite){
+      let editsDeclined=false;
       const receipts=new Map<string,string>();
       toolCtx.applyOperations=async(args,callId)=>{
+        if(editsDeclined)return JSON.stringify({applied:false,error:'用户已取消，停止本轮后续写入。'});
         const requestId=receipts.get(callId)??`op_${crypto.randomUUID().replace(/-/g,'')}`;receipts.set(callId,requestId);
         writeLock.current=true;setWritingBoard(true);
         let writeDone!:()=>void;pendingWrite.current=new Promise<void>(resolve=>{writeDone=resolve;});
@@ -617,6 +628,25 @@ export function ChatPane({ projectId, boardId, boardName, nodeId: requestedNode,
           const batch = await prepareBoardBatch(args, baseline, document.body, scope, signal, (done, count) => {
             if (currentRequest()) setProgress(`正在测量白板节点 · ${done}/${count}`);
           });
+          const prompt=describeNodeEdits(baseline,batch.operations);
+          if(prompt){
+            setProgress('等待确认白板改动');
+            const accepted=await new Promise<boolean>(resolve=>{
+              if(signal.aborted||!currentRequest()){resolve(false);return;}
+              let settled=false;
+              const settle=(ok:boolean)=>{
+                if(settled)return;
+                settled=true;
+                signal.removeEventListener('abort',cancel);
+                setPendingEdits(undefined);
+                resolve(ok);
+              };
+              const cancel=()=>settle(false);
+              signal.addEventListener('abort',cancel,{once:true});
+              setPendingEdits({message:prompt,cancel,confirm:()=>settle(true)});
+            });
+            if(!accepted){editsDeclined=true;throw Error('用户取消本批改动，未写入。请停止重试。');}
+          }
           const result=await commitBoardOperations(projectId,boardId,batch,requestId,permission,baseline,()=>signal.aborted||!currentRequest()||!loadAiSettingsDeferred().shareBoard);
           if (!result.reused) savedBatches++;
           toolCtx.board=result.board;
@@ -736,13 +766,6 @@ export function ChatPane({ projectId, boardId, boardName, nodeId: requestedNode,
     if(mounted.current){reportStopped(true);setBusy(false);setProgress('');}
   }, [persist]);
 
-  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      send();
-    }
-  };
-
   const saveAndClose = (s: AiSettings) => {
     if(settings.shareBoard&&!s.shareBoard&&requestActive.current)void stop();
     setSettings(loadAiSettingsDeferred());
@@ -817,13 +840,14 @@ export function ChatPane({ projectId, boardId, boardName, nodeId: requestedNode,
       data-platform={platform}
     >
       {historyMenu&&<ContextMenu state={historyMenu} onClose={()=>setHistoryMenu(null)}/>}
+      {pendingEdits&&<ConfirmAction title="允许 AI 修改已有节点吗？" hint="应用前自动备份，可在白板历史中恢复。" message={pendingEdits.message} onCancel={pendingEdits.cancel} onConfirm={pendingEdits.confirm} confirmLabel="应用改动"/>}
       {deleteCandidate&&createPortal(<div className="settings-overlay" onMouseDown={()=>{if(!historyBusy)setDeleteCandidate(undefined);}}><div className="settings-card knowledge-confirm" role="alertdialog" aria-modal="true" aria-label="删除历史对话" onMouseDown={e=>e.stopPropagation()}><p>删除“{deleteCandidate.conversation.title}”？已保存的节点、文档和知识会保留。</p>{deleteError&&<p role="alert">{deleteError}</p>}<div className="knowledge-actions"><button className="btn" disabled={historyBusy} onClick={()=>setDeleteCandidate(undefined)}>取消</button><button className="btn" disabled={historyBusy} onClick={()=>void confirmDelete()}>删除对话</button></div></div></div>,document.body)}
       <header
         className={`ai-titlebar${standalone ? ' is-standalone-bar' : ''}`}
         {...(standalone ? { 'data-tauri-drag-region': true } : {})}
       >
         <span className="ai-title" {...(standalone ? { 'data-tauri-drag-region': true } : {})}>
-          <span>AI 对话</span><span className="ai-board-name">{boardName}</span>
+          <ChatMark /><span>AI 对话</span><span className="ai-board-name">{boardName}</span>
         </span>
         <div className="ai-titlebar-actions">
           <button
@@ -947,7 +971,60 @@ export function ChatPane({ projectId, boardId, boardName, nodeId: requestedNode,
       ) : (
         <>
           {sourceNodeId && <p className="ai-scope">基于节点 · {board?.nodes.find(n=>n.id===sourceNodeId)?.title ?? "来源节点"}{!settings.shareBoard ? " · 尚未分享节点内容" : ""}</p>}
-          <div className="ai-messages" ref={scrollRef}>
+          <ChatSurface scope="board" scrollRef={scrollRef} inputRef={inputRef}
+            active={visible} running={busy || preparing}
+            readOnly={!configured || unlocking || savingCapture || writingBoard || preparing || savingTranscript || transcriptError || !loadedRef.current}
+            disableSend={interactionLocked || deletedConversation} disableStop={savingTranscript}
+            text={input} setText={setInput} placeholder={configured ? '写下你的问题…' : '请先连接 AI'}
+            actions={<>
+              <span className="chat-scope" title={settings.shareBoard ? 'AI 可按授权读取当前白板' : '不会发送白板内容'}>
+                {settings.shareBoard ? '当前白板' : '仅对话'}
+              </span>
+              {!!messages.length && <ConversationTools menu={actionMenu}>{() => <>
+                  <div className="ai-conversation-action">
+                    <span>导出文件</span>
+                    <button type="button" className="ai-btn-secondary" onClick={() => void exportTranscript()}>导出当前对话 Markdown</button>
+                  </div>
+                  <div className="ai-conversation-action">
+                    <span>把本对话存为新节点</span>
+                    <select aria-label="新节点的来源节点" disabled={interactionLocked} value={captureParent} onChange={e => setCaptureParent(e.target.value)}>
+                      <option value="">独立节点</option>{board?.nodes.map(n => <option key={n.id} value={n.id}>接在：{n.title || '无标题节点'}</option>)}
+                    </select>
+                    <button type="button" className="ai-btn-secondary" disabled={interactionLocked || !captureTurns.length} onClick={() => void saveSelection(new Set(messages.map(m => m.id)))}>保存全部问答</button>
+                  </div>
+                  <div className="ai-conversation-action">
+                    <span>{selectedMessages.size ? '把所选问答存为已有节点的文档' : '把本对话存为已有节点的文档'}</span>
+                    <select aria-label="文档保存到" disabled={interactionLocked} value={documentTarget} onChange={e => setDocumentTarget(e.target.value)}>
+                      <option value="">选择已有节点</option>{board?.nodes.map(n => <option key={n.id} value={n.id}>{n.title || '无标题节点'}</option>)}
+                    </select>
+                    <button type="button" className="ai-btn-secondary" disabled={interactionLocked || !documentTarget || !captureTurns.length} onClick={() => void saveSelection(selectedMessages.size ? selectedMessages : new Set(messages.map(m => m.id)), documentTarget)}>存为节点文档</button>
+                  </div>
+              </>}</ConversationTools>}
+            </>}
+            send={() => void send()} stop={() => void stop()} tools={<>
+            {knowledgePreview && <div className="ai-knowledge-preview" role="dialog" aria-label="本次知识引用">
+              <div className="ai-reference-heading"><strong>参考你的知识</strong><span>{knowledgePreview.refs.length} 条</span></div>
+              <div className="ai-reference-list">{knowledgePreview.refs.map(ref => <details key={ref.entryId}><summary><span className="ai-reference-title">{ref.title}</span><small>{ref.kind === 'material' ? '材料' : ref.kind === 'experience' ? '经验' : '理解'}{ref.truncated ? ' · 节选' : ''}</small></summary><div className="ai-reference-content"><p>{ref.excerpt}</p>{ref.source && <p className="ai-reference-source">{ref.source}</p>}<button type="button" className="ai-btn-secondary" aria-label="查看知识版本" onClick={() => void openKnowledge(ref.entryId, ref.revisionId).catch(e => setCaptureStatus(String(e)))}>查看原文 ↗</button></div></details>)}</div>
+              <div className="ai-reference-footer"><span>将随问题发送</span><button type="button" className="ai-btn-secondary" onClick={() => setKnowledgePreview(undefined)}>取消</button><button type="button" className="ai-btn-primary" disabled={busy} onClick={() => void send(knowledgePreview)}>确认并发送</button></div>
+            </div>}
+            {!!selectedMessages.size && <div className="ai-capture-actions ai-selection-actions">
+              <span>已选 {selectedTurnCount} 轮问答</span>
+              <button type="button" className="ai-btn-secondary" disabled={interactionLocked || !selectedMessages.size} onClick={() => { const selected = messages.filter(m => selectedMessages.has(m.id) && !m.streaming && !m.error); if (selected.length) void openKnowledge(undefined, undefined, { title: `${boardName} · 讨论材料`.slice(0,200), body: selected.map(m => `## ${m.role === 'user' ? '我的问题' : 'AI 回答'}\n\n${m.content}`).join('\n\n'), source: `白板讨论 ${boardId} · 保留 AI 来源`, authorship: selected.some(m => m.role === 'assistant') ? 'ai_adopted' : 'user' }).catch(e => setCaptureStatus(String(e))); }}>存入知识库</button>
+              <button type="button" className="ai-btn-secondary" disabled={interactionLocked} onClick={() => void saveSelection(selectedMessages)}>保存为节点</button>
+            </div>}
+            {timing && <ChatResponseTiming report={timing} progress={progress}/>}
+            {loadError && <p className="ai-warn" role="alert">{loadError}</p>}
+            {memory && <details className="ai-memory-details"><summary>对话记忆 · 原始问答保留</summary><p>AI整理了 {memory.cursor.index} 条较早消息{memory.cursor.offset>0?"及下一条的部分内容":""}；原始问答完整保留，准确引述时会重新查阅。</p>{(["requirements","conclusions","unresolved"] as const).map((key,index)=><section key={key}><strong>{["你的要求与理解","AI结论与建议","未决事项"][index]}</strong>{memory.content[key].map((item,i)=><p key={i}>{item.text} <button className="ai-btn-secondary" onClick={()=>{pendingMessageJump.current=item.sources;setHighlightedMessages([]);setMessages(prev=>prev.slice());}}>查看原文</button></p>)}</section>)}</details>}
+            {captureStatus && <p role="status" className="ai-hint">{captureStatus}</p>}
+            {transcriptError&&messages.some(m=>m.content)&&<button type="button" className="ai-btn-secondary" onClick={()=>void exportTranscript()}>导出当前对话 Markdown</button>}
+            {transcriptError && <button type="button" className="ai-btn-secondary" disabled={savingTranscript} onClick={()=>void persist(messagesRef.current).then(async ok=>{if(ok){if(!requestActive.current&&!writeLock.current&&!pendingSaves.current)await releaseLease();setCaptureStatus('对话已保存。');}})}>重试保存对话</button>}
+            {savedCapture && <div className="ai-capture-actions"><button type="button" className="ai-btn-secondary" onClick={()=>void openReaderWindow({projectId,boardId,...savedCapture}).catch(error=>setCaptureStatus(String(error)))}>打开已保存笔记</button></div>}
+            {!configured && (
+              <div className="ai-warn">
+                先在右上角设置中连接 AI。
+              </div>
+            )}
+            </>}>
             {messages.length === 0 && (
               <div className="ai-empty">
                 <p className="ai-empty-title">从一个问题开始</p>
@@ -998,85 +1075,7 @@ export function ChatPane({ projectId, boardId, boardName, nodeId: requestedNode,
                 </details>}
               </div>
             ))}
-          </div>
-
-          <div className="ai-composer">
-            {knowledgePreview && <div className="ai-knowledge-preview" role="dialog" aria-label="本次知识引用">
-              <div className="ai-reference-heading"><strong>参考你的知识</strong><span>{knowledgePreview.refs.length} 条</span></div>
-              <div className="ai-reference-list">{knowledgePreview.refs.map(ref => <details key={ref.entryId}><summary><span className="ai-reference-title">{ref.title}</span><small>{ref.kind === 'material' ? '材料' : ref.kind === 'experience' ? '经验' : '理解'}{ref.truncated ? ' · 节选' : ''}</small></summary><div className="ai-reference-content"><p>{ref.excerpt}</p>{ref.source && <p className="ai-reference-source">{ref.source}</p>}<button type="button" className="ai-btn-secondary" aria-label="查看知识版本" onClick={() => void openKnowledge(ref.entryId, ref.revisionId).catch(e => setCaptureStatus(String(e)))}>查看原文 ↗</button></div></details>)}</div>
-              <div className="ai-reference-footer"><span>将随问题发送</span><button type="button" className="ai-btn-secondary" onClick={() => setKnowledgePreview(undefined)}>取消</button><button type="button" className="ai-btn-primary" disabled={busy} onClick={() => void send(knowledgePreview)}>确认并发送</button></div>
-            </div>}
-            {!!selectedMessages.size && <div className="ai-capture-actions ai-selection-actions">
-              <span>已选 {selectedTurnCount} 轮问答</span>
-              <button type="button" className="ai-btn-secondary" disabled={interactionLocked || !selectedMessages.size} onClick={() => { const selected = messages.filter(m => selectedMessages.has(m.id) && !m.streaming && !m.error); if (selected.length) void openKnowledge(undefined, undefined, { title: `${boardName} · 讨论材料`.slice(0,200), body: selected.map(m => `## ${m.role === 'user' ? '我的问题' : 'AI 回答'}\n\n${m.content}`).join('\n\n'), source: `白板讨论 ${boardId} · 保留 AI 来源`, authorship: selected.some(m => m.role === 'assistant') ? 'ai_adopted' : 'user' }).catch(e => setCaptureStatus(String(e))); }}>存入知识库</button>
-              <button type="button" className="ai-btn-secondary" disabled={interactionLocked} onClick={() => void saveSelection(selectedMessages)}>保存为节点</button>
-            </div>}
-            {messages.length > 0 && <details className="ai-conversation-tools">
-              <summary>对话操作</summary>
-              <div className="ai-conversation-action-list">
-                <div className="ai-conversation-action">
-                  <span>导出文件</span>
-                  <button type="button" className="ai-btn-secondary" onClick={() => void exportTranscript()}>导出当前对话 Markdown</button>
-                </div>
-                <div className="ai-conversation-action">
-                  <span>把本对话存为新节点</span>
-                  <select aria-label="新节点的来源节点" disabled={interactionLocked} value={captureParent} onChange={e => setCaptureParent(e.target.value)}>
-                    <option value="">独立节点</option>{board?.nodes.map(n => <option key={n.id} value={n.id}>接在：{n.title || '无标题节点'}</option>)}
-                  </select>
-                  <button type="button" className="ai-btn-secondary" disabled={interactionLocked || !captureTurns.length} onClick={() => void saveSelection(new Set(messages.map(m => m.id)))}>保存全部问答</button>
-                </div>
-                <div className="ai-conversation-action">
-                  <span>{selectedMessages.size ? '把所选问答存为已有节点的文档' : '把本对话存为已有节点的文档'}</span>
-                  <select aria-label="文档保存到" disabled={interactionLocked} value={documentTarget} onChange={e => setDocumentTarget(e.target.value)}>
-                    <option value="">选择已有节点</option>{board?.nodes.map(n => <option key={n.id} value={n.id}>{n.title || '无标题节点'}</option>)}
-                  </select>
-                  <button type="button" className="ai-btn-secondary" disabled={interactionLocked || !documentTarget || !captureTurns.length} onClick={() => void saveSelection(selectedMessages.size ? selectedMessages : new Set(messages.map(m => m.id)), documentTarget)}>存为节点文档</button>
-                </div>
-              </div>
-            </details>}
-            {timing && <ChatResponseTiming report={timing} progress={progress}/>}
-            {loadError && <p className="ai-warn" role="alert">{loadError}</p>}
-            {memory && <details className="ai-memory-details"><summary>对话记忆 · 原始问答保留</summary><p>AI整理了 {memory.cursor.index} 条较早消息{memory.cursor.offset>0?"及下一条的部分内容":""}；原始问答完整保留，准确引述时会重新查阅。</p>{(["requirements","conclusions","unresolved"] as const).map((key,index)=><section key={key}><strong>{["你的要求与理解","AI结论与建议","未决事项"][index]}</strong>{memory.content[key].map((item,i)=><p key={i}>{item.text} <button className="ai-btn-secondary" onClick={()=>{pendingMessageJump.current=item.sources;setHighlightedMessages([]);setMessages(prev=>prev.slice());}}>查看原文</button></p>)}</section>)}</details>}
-            {captureStatus && <p role="status" className="ai-hint">{captureStatus}</p>}
-            {transcriptError&&messages.some(m=>m.content)&&<button type="button" className="ai-btn-secondary" onClick={()=>void exportTranscript()}>导出当前对话 Markdown</button>}
-            {transcriptError && <button type="button" className="ai-btn-secondary" disabled={savingTranscript} onClick={()=>void persist(messagesRef.current).then(async ok=>{if(ok){if(!requestActive.current&&!writeLock.current&&!pendingSaves.current)await releaseLease();setCaptureStatus('对话已保存。');}})}>重试保存对话</button>}
-            {savedCapture && <div className="ai-capture-actions"><button type="button" className="ai-btn-secondary" onClick={()=>void openReaderWindow({projectId,boardId,...savedCapture}).catch(error=>setCaptureStatus(String(error)))}>打开已保存笔记</button></div>}
-            {!configured && (
-              <div className="ai-warn">
-                先在右上角设置中连接 AI。
-              </div>
-            )}
-            <div className="ai-composer-row">
-              <textarea
-                ref={inputRef}
-                className="ai-input"
-                placeholder={configured ? '写下你的问题…' : '请先连接 AI'}
-                aria-label="输入问题"
-                title="Enter 发送，Shift+Enter 换行"
-                value={input}
-                disabled={!configured || unlocking || savingCapture || writingBoard || preparing || savingTranscript || transcriptError || !loadedRef.current}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={onKeyDown}
-                rows={2}
-              />
-              {busy || preparing ? (
-                <button type="button" className="ai-send is-stop" aria-label="停止" title="停止生成" disabled={savingTranscript} onClick={()=>void stop()}>
-                  <Square size={15} fill="currentColor" aria-hidden="true"/>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="ai-send"
-                  aria-label="发送"
-                  title="发送（Enter）"
-                  onClick={() => void send()}
-                  disabled={!configured || !input.trim() || interactionLocked || deletedConversation || !loadedRef.current}
-                >
-                  <ArrowUp size={19} strokeWidth={2} aria-hidden="true"/>
-                </button>
-              )}
-            </div>
-          </div>
+          </ChatSurface>
         </>
       )}
     </div>

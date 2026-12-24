@@ -1,12 +1,7 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import { useState, useEffect, useRef, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Highlighter, PencilLine, Underline } from 'lucide-react';
-
-const tools = [
-  { title: '下划线', Icon: Underline },
-  { title: '荧光底', Icon: Highlighter },
-  { title: '手绘', Icon: PencilLine },
-];
+import { Check, PencilLine } from 'lucide-react';
+import { InkActions, InkPalette } from './InkActions';
 
 export function InkToolbar({
   anchor,
@@ -23,6 +18,7 @@ export function InkToolbar({
   pick: (color: string) => void;
   close: () => void;
 }) {
+  const [palette, setPalette] = useState(false);
   const bar = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = bar.current!;
@@ -48,7 +44,9 @@ export function InkToolbar({
           : box.bottom + h + 10 <= bottom
             ? box.bottom + 10
             : bottom - h;
-      el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(Math.max(top, Math.min(bottom - h, y)))}px, 0)`;
+      const clampedY = Math.max(top, Math.min(bottom - h, y));
+      el.classList.toggle('is-above', bottom - clampedY - h < 108 && clampedY - top > 108);
+      el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(clampedY)}px, 0)`;
       el.style.visibility = 'visible';
     };
     const escape = (event: KeyboardEvent) => {
@@ -75,16 +73,11 @@ export function InkToolbar({
   }, [anchor, close]);
   return createPortal(
     <div ref={bar} className="ink-tools" role="group" aria-label="划线与批注">
-      {tools.map(({ title, Icon }, i) => (
-        <button type="button" key={title} aria-pressed={mode === i} onClick={() => choose(i)}>
-          <Icon size={15} aria-hidden="true" />
-          {title}
-        </button>
-      ))}
-      <label className="ink-color" title="笔色">
-        <span style={{ backgroundColor: color }} />
-        <input type="color" aria-label="笔色" value={color} onChange={(e) => pick(e.target.value)} />
-      </label>
+      <InkActions mode={mode} onChoose={id => { setPalette(false); choose(id); }} />
+      <button type="button" aria-pressed={mode === 2} onClick={() => { setPalette(false); choose(2); }}>
+        <PencilLine size={15} aria-hidden="true"/>手绘
+      </button>
+      <InkPalette color={color} pick={pick} open={palette} toggle={setPalette}/>
       <button type="button" className="ink-done" title="完成批注 (Esc)" onClick={close}>
         <Check size={15} aria-hidden="true" />
         完成

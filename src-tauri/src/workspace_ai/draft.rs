@@ -14,6 +14,7 @@ use std::{
 };
 
 mod canvas;
+pub(crate) use canvas::edit_card;
 pub(super) mod resources;
 
 type BoardKey = (String, String);

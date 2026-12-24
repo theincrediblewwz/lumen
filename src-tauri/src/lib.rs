@@ -2,6 +2,7 @@ mod commands;
 mod chat_generation;
 mod chat_history;
 mod ai;
+mod ai_node;
 mod config;
 mod secrets;
 mod local_credentials;
@@ -207,6 +208,7 @@ pub fn run() {
             markdown_board::markdown_board_edit,
             markdown_board::markdown_board_export,
             markdown_bridge::markdown_bridge_check,
+            pocket::link::center::device_center,
             pocket::pocket_start,pocket::pocket_stop,pocket::pocket_status,
             markdown_bridge::markdown_bridge_inbox,
             markdown_bridge::markdown_bridge_status,

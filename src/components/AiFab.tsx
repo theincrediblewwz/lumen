@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AiChat } from './AiChat';
-import { MessageCircle } from 'lucide-react';
+import { MessageCircle, Settings2 } from 'lucide-react';
 import { openAiWindow, OPEN_AI_EVENT, type OpenAiArgs } from '../ai/aiWindow';
 
 interface Props {
@@ -84,7 +84,7 @@ export function AiFab({ projectId, boardId, boardName, suspended = false, onBoar
       if (!draggingRef.current) return;
       // right/bottom 锚定：向右拖 right 减小，向下拖 bottom 减小
       const right = Math.min(Math.max(base.right - dx, 8), window.innerWidth - SIZE - 8);
-      const bottom = Math.min(Math.max(base.bottom - dy, 8), window.innerHeight - SIZE - 8);
+      const bottom = Math.min(Math.max(base.bottom - dy, 8), window.innerHeight - 50);
       setPos({ right, bottom });
     };
     const onUp = () => {
@@ -112,10 +112,10 @@ export function AiFab({ projectId, boardId, boardName, suspended = false, onBoar
         onPointerDown={onPointerDown}
         onClick={open}
       >
-        <MessageCircle size={18} strokeWidth={1.7} aria-hidden="true"/><span>问 AI</span>
+        <MessageCircle size={19} strokeWidth={1.8} aria-hidden="true"/>
       </button>
 
-      {onBoardSettings&&<button type="button" className="board-settings-fab glass-surface" aria-label="白板设置" title="本白板字体、字号与缩放灵敏度" style={{right:pos.right+118,bottom:pos.bottom,visibility:suspended||!boardId?'hidden':undefined}} onClick={onBoardSettings}>⚙</button>}
+      {onBoardSettings&&<button type="button" className="board-settings-fab glass-surface" aria-label="白板设置" title="本白板字体、字号与缩放灵敏度" style={{right:pos.right+46,bottom:pos.bottom,visibility:suspended||!boardId?'hidden':undefined}} onClick={onBoardSettings}><Settings2 size={19} strokeWidth={1.8} aria-hidden="true"/></button>}
       {Object.entries(panels).map(([key,panel])=>(
         <div key={key} className="ai-overlay-backdrop" hidden={key!==overlay} style={suspended||key!==overlay ? { visibility:'hidden',pointerEvents:'none',display:'none' } : undefined} onClick={closeOverlay}>
           <div className="ai-overlay-panel" onClick={e=>e.stopPropagation()}>

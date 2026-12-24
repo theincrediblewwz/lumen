@@ -1,18 +1,33 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { ChevronDown, type LucideIcon } from 'lucide-react';
 
 /** 右键菜单项：分隔线 / 只读信息项 / 可点动作项 */
 export type MenuItem =
   | { type: 'separator' }
   | { type: 'info'; text: string; sub?: string }
-  | { type: 'group'; label: string; disabled?: boolean; items: Extract<MenuItem, { type: 'item' }>[] }
-  | { type: 'item'; label: string; onClick: () => void; danger?: boolean; disabled?: boolean };
+  | { type: 'group'; label: string; icon?: LucideIcon; disabled?: boolean; items: Extract<MenuItem, { type: 'item' }>[] }
+  | { type: 'item'; label: string; icon?: LucideIcon; shortcut?: string; onClick: () => void; danger?: boolean; disabled?: boolean };
+
+function renderAction(item: Extract<MenuItem, { type: 'item' }>, close: () => void, key: number) {
+  const Icon = item.icon;
+  return (
+    <button key={key} type="button" role="menuitem" disabled={item.disabled}
+      className={`ctx-item${Icon ? ' has-icon' : ''}${item.danger ? ' is-danger' : ''}`}
+      onClick={() => { close(); item.onClick(); }}>
+      {Icon && <Icon size={16} aria-hidden="true" />}
+      {item.label}
+      {item.shortcut && <kbd aria-hidden="true">{item.shortcut}</kbd>}
+    </button>
+  );
+}
 
 export interface ContextMenuState {
   x: number;
   y: number;
   items: MenuItem[];
   trigger?: Element;
+  align?: 'end';
 }
 
 /**
@@ -37,9 +52,10 @@ export function ContextMenu({
     if (!el) return;
     const pad = 8;
     const { offsetWidth: width, offsetHeight: height } = el;
-    const x = Math.max(pad, Math.min(state.x, window.innerWidth - width - pad));
-    if (state.trigger) {
-      const trigger = state.trigger.getBoundingClientRect();
+    const trigger = state.trigger?.getBoundingClientRect();
+    const anchorX = trigger && state.align === 'end' ? trigger.right - width : state.x;
+    const x = Math.max(pad, Math.min(anchorX, window.innerWidth - width - pad));
+    if (trigger) {
       const below = trigger.bottom + 4;
       const above = trigger.top - 4;
       const roomBelow = window.innerHeight - pad - below;
@@ -92,8 +108,9 @@ export function ContextMenu({
   return createPortal(
     <div
       ref={ref}
-      className={`ctx-menu${state.items.some(item => item.type === 'group') ? ' has-groups' : ''}`}
+      className={`ctx-menu${state.items.some(item => item.type === 'group') ? ' has-groups' : state.align === 'end' ? ' is-toolbar' : ''}`}
       role="menu"
+      aria-label={state.trigger?.getAttribute('aria-label') ?? undefined}
       style={{ left: pos.x, top: pos.y, maxHeight: pos.maxHeight, visibility: pos.ready ? 'visible' : 'hidden' }}
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => e.stopPropagation()}
@@ -109,29 +126,21 @@ export function ContextMenu({
               {it.sub && <span className="ctx-info-sub">{it.sub}</span>}
             </div>
           );
-        if (it.type === 'group') return <div key={i} className="ctx-group">
-          <button type="button" role="menuitem" className="ctx-item ctx-group-toggle" disabled={it.disabled}
-            aria-expanded={expanded === i} onClick={() => setExpanded(expanded === i ? null : i)}>
-            <span>{it.label}</span><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d={expanded === i ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4'} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-          </button>
-          {expanded === i && <div className="ctx-group-items" role="group" aria-label={it.label}>{it.items.map((child, index) => <button key={index} type="button" role="menuitem" className={`ctx-item${child.danger ? ' is-danger' : ''}`} disabled={child.disabled} onClick={() => { onClose(); child.onClick(); }}>{child.label}</button>)}</div>}
-        </div>;
-        return (
-          <button
-            key={i}
-            type="button"
-            role="menuitem"
-            className={`ctx-item${it.danger ? ' is-danger' : ''}`}
-            disabled={it.disabled}
-            onClick={() => {
-              if (it.disabled) return;
-              onClose();
-              it.onClick();
-            }}
-          >
-            {it.label}
-          </button>
-        );
+        if (it.type === 'group') {
+          const Icon = it.icon;
+          return <div key={i} className="ctx-group">
+            <button type="button" role="menuitem" className={`ctx-item ctx-group-toggle${Icon ? ' has-icon' : ''}`}
+              disabled={it.disabled} aria-expanded={expanded === i} onClick={() => setExpanded(expanded === i ? null : i)}>
+              {Icon && <Icon size={16} aria-hidden="true" />}
+              <span>{it.label}</span>
+              <ChevronDown className="ctx-disclosure" size={14} aria-hidden="true" />
+            </button>
+            {expanded === i && <div className="ctx-group-items" role="group" aria-label={it.label}>
+              {it.items.map((child, index) => renderAction(child, onClose, index))}
+            </div>}
+          </div>;
+        }
+        return renderAction(it, onClose, i);
       })}
     </div>,
     document.body,

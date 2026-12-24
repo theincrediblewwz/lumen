@@ -17,11 +17,17 @@ export const fileBytes = (value:unknown):number[] => [...encoder.encode(JSON.str
 function parse<T>(files:FileMap,path:string,fallback:T):T { return files[path] ? JSON.parse(decoder.decode(new Uint8Array(files[path]))) as T : fallback; }
 function text(v:unknown,fallback=''):string { return typeof v==='string'?v:fallback; }
 function num(v:unknown,fallback=0):number { return typeof v==='number' && Number.isFinite(v)?v:fallback; }
+function task(value:unknown) {
+  const item=value as Record<string,unknown>|null;
+  return typeof item?.check==='boolean'?{check:item.check,done:item.done===true}:{};
+}
 function pocket(value:unknown,field:'pocketText'|'pocketName') {
   const item = value as Record<string,unknown> | null;
   if (!item || typeof item.pocketId!=='string') return {};
   const photo = field === 'pocketText' ? text(item.pocketPhoto) : '';
   return {pocketId:item.pocketId,pocketRev:num(item.pocketRev),[field]:text(item[field]),
+    ...(field==='pocketText' && item.pocketState && typeof item.pocketState === 'object' ? {pocketState:item.pocketState} : {}),
+    ...(field==='pocketText' && item.pocketLook && typeof item.pocketLook==='object' ? {pocketLook:item.pocketLook,pocketLookRev:num(item.pocketLookRev)} : {}),
     ...(/^docs\/sticker_[0-9a-f]{64}\.md$/.test(photo) ? {pocketPhoto:photo} : {}),
     ...(field==='pocketText' && item.pocketSticker===true ? {pocketSticker:true} : {})};
 }
@@ -111,7 +117,7 @@ export async function captureDesktop(snapshot:DesktopSnapshot):Promise<{entities
         const old=previous[entityKey({kind:'nodes',id:node.id})]?.data;
         const heatLabel = readHeatLabel(node.heatLabel);
         const appearance = readNodeAppearance(node.appearance);
-        const presentation = Object.fromEntries((['h', 'sticker', 'imageAspect', 'flowOwnerId', 'flow'] as const)
+        const presentation = Object.fromEntries((['h', 'sticker', 'imageAspect', 'flowOwnerId', 'flow', 'deviceDocs', 'reminder'] as const)
           .filter(key => node[key] !== undefined).map(key => [key, node[key]]));
         emit('nodes', node.id, boardId, {
           id: node.id, project_id: boardId, title: node.title, subtitle: node.summary ?? '', x: node.x, y: node.y,
@@ -119,6 +125,7 @@ export async function captureDesktop(snapshot:DesktopSnapshot):Promise<{entities
           document_id: docId, _lumen_w: node.w, _lumen_color: node.color ?? null,
           _lumen_created_at: node.created_at, _lumen_updated_at: node.updated_at,
           ...(Object.keys(presentation).length ? { _lumen_presentation: presentation } : {}),
+          ...(typeof node.check==='boolean' ? {_lumen_task:{check:node.check,done:!!node.done}} : {}),
           ...(node.pocketId?{_pocket:pocket(node,'pocketText')}:{}),...(node.checklist?{_lumen_list:node.checklist}:{}),...(node.marks?{_lumen_marks:node.marks}:{}),
           ...(heatLabel || old?._lumen_heat_label !== undefined ? { _lumen_heat_label: heatLabel ?? null } : {}),
           ...(appearance || old?._lumen_node_appearance !== undefined ? { _lumen_node_appearance: appearance ?? null } : {}),
@@ -228,6 +235,7 @@ export function projectDesktop(entities:Record<string,SyncEntity>,blobs:Record<s
         ...(n._lumen_presentation && typeof n._lumen_presentation === 'object' ? n._lumen_presentation : {}),
         id: e.id, title: text(n.title), summary: text(n.subtitle), x: num(n.x), y: num(n.y), w: num(n._lumen_w, 240),
         color: n._lumen_color ?? null, docs: refs, ...(heatLabel ? { heatLabel } : {}),
+        ...task(n._lumen_task),
         ...pocket(n._pocket,'pocketText'),...(n._lumen_list?{checklist:n._lumen_list}:{}),...(n._lumen_marks?{marks:n._lumen_marks}:{}),...(appearance ? { appearance } : {}),
         created_at: text(n._lumen_created_at, text(d.created_at, date)), updated_at: text(n._lumen_updated_at, text(d.updated_at, date)),
       };

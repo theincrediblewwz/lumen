@@ -57,7 +57,24 @@ export function routeBoardEdges(boxes: Map<string, Box>, edges: RoutingEdge[], s
       : edgeGeometry(a, b, opposing ? 8 * scale : 0);
     routes.set(edge.id, { ...normal, labelPoint: normal.mid });
     if (!placeCaptions || !edge.label || edge.from === edge.to || edge.route?.kind === 'bent') continue;
-    if (a.y >= b.y + b.h || b.y >= a.y + a.h) continue;
+    if (a.y >= b.y + b.h || b.y >= a.y + a.h) {
+      // Vertical siblings can straddle another card after arranging a tree.
+      // Stay on the original shaft and use the gap on the destination side.
+      // Reverse links consequently occupy the other gap.
+      if (Math.abs(normal.start.x - normal.end.x) > scale) continue;
+      const { x, y } = normal.mid;
+      const direction = Math.sign(normal.end.y - normal.start.y);
+      const clearance = (Math.max(14, edgeLabelLines(edge.label).length * 9 + 6) + 6) * scale;
+      for (const box of boxes.values()) {
+        if (box === a || box === b || x < box.x || x > box.x + box.w || y < box.y || y > box.y + box.h) continue;
+        const next = direction > 0 ? box.y + box.h + clearance : box.y - clearance;
+        if ((normal.end.y - next) * direction > clearance) {
+          routes.set(edge.id, { ...normal, labelPoint: { x, y: next } });
+        }
+        break;
+      }
+      continue;
+    }
     const lines = edgeLabelLines(edge.label);
     const captionWidth = (Math.min(EDGE_LABEL_MAX_WIDTH, Math.max(...edge.label.split('\n').map(line => Array.from(line).length)) * 14) + 16) * scale;
     const gap = Math.max(b.x - a.x - a.w, a.x - b.x - b.w);

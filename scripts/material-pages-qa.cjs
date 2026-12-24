@@ -1,3 +1,4 @@
+const { boardTool } = require('./titlebar-qa.cjs');
 // Actual App, synthetic documents/images only. Browser plugin not available: project WebKit fallback.
 const {webkit}=require(process.env.LSQ_PLAYWRIGHT_MODULE||'playwright');
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
@@ -6,7 +7,7 @@ const base=process.env.LSQ_UI_URL||'http://127.0.0.1:5198',out=path.resolve(proc
  const browser=await webkit.launch({headless:true}),page=await browser.newPage({viewport:{width:1440,height:960}}),checks=[],errors=[];
  page.on('pageerror',e=>errors.push(e.message));page.on('console',e=>{if(e.type()==='error')errors.push(e.text());});
  const check=s=>{checks.push(s);console.log(s);},card=id=>page.locator(`.canvas-world>[data-node-id="${id}"]`),state=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('lumen.fixture-capture')));
- const fit=async()=>{await page.getByRole('button',{name:'适配全部内容到屏幕',exact:true}).click();await page.waitForTimeout(260);};
+ const fit=async()=>{await boardTool(page, '适配全部内容到屏幕');await page.waitForTimeout(260);};
  const preview=()=>card('materials').locator('.node-preview');
  const turnMaterial = async button => {
    await button.locator('..').hover();
@@ -103,7 +104,10 @@ const base=process.env.LSQ_UI_URL||'http://127.0.0.1:5198',out=path.resolve(proc
   await page.screenshot({path:path.join(out,'material-overview.png')});
   await page.emulateMedia({reducedMotion:'reduce'});assert.equal(await page.locator('.heat-cell.has-flow').evaluate(e=>getComputedStyle(e,'::after').animationName),'none');check('reduced-motion mode keeps a bright static perimeter');
   await page.setViewportSize({width:720,height:650});await page.locator('.canvas-zoom-label').click();await fit();
-  if (!await card('owner').isVisible()) await page.locator('.heat-cell.has-flow').click();
+  if (await page.locator('.heat-cell.has-flow').isVisible()) {
+    await page.locator('.heat-cell.has-flow').click();
+    await page.locator('.board-canvas-live[data-detail-view]').waitFor();
+  }
   await card('owner').click();
   const narrowFlow = await page.locator('.flow-panel').boundingBox();
   assert.ok(narrowFlow && narrowFlow.width <= 688);

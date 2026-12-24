@@ -1,6 +1,6 @@
 import type { BoardFile } from '../api';
 
-type Match={field:'标题命中'|'概括命中'|'文档命中';keyword:string;docIndex?:number;docTitle?:string;offset?:number;snippet?:string};
+type Match={field:'标题命中'|'概括命中'|'文档命中'|'清单命中'|'热力命中'|'标注命中';keyword:string;docIndex?:number;docTitle?:string;offset?:number;snippet?:string};
 /** Search the full mounted source, but return only bounded locators/excerpts. */
 export async function searchBoard(board:BoardFile,args:Record<string,unknown>,readDoc:(path:string)=>Promise<string>,cancelled:()=>boolean=()=>false,maxChars=16000):Promise<string>{
  const supplied=Array.isArray(args.keywords)?args.keywords:[];
@@ -14,7 +14,10 @@ export async function searchBoard(board:BoardFile,args:Record<string,unknown>,re
  const rows=board.nodes.map(node=>({node,matched:new Set<number>(),docTerms:new Set<number>(),matches:[] as Match[],score:0}));
  const paths=new Map<string,{row:typeof rows[number];docIndex:number;title:string}[]>();
  for(const row of rows){
-  for(const[index,pattern]of patterns.entries())for(const[field,value,weight]of [['标题命中',row.node.title,8],['概括命中',row.node.summary??'',4]] as const){if(pattern.test(value)){row.matched.add(index);row.matches.push({field,keyword:terms[index]});row.score+=weight;}}
+  const list=row.node.checklist;
+  const fields=list?[...list.headers,...list.rows.flatMap(r=>r.cells.map(c=>c.text))].join('\n'):'';
+  const quotes=row.node.marks?.map(m=>m.quote).join('\n')??'';
+  for(const[index,pattern]of patterns.entries())for(const[field,value,weight]of [['标题命中',row.node.title,8],['概括命中',row.node.summary??'',4],['清单命中',fields,5],['标注命中',quotes,3],['热力命中',row.node.heatLabel?.name??'',7]] as const){if(pattern.test(value)){row.matched.add(index);row.matches.push({field,keyword:terms[index]});row.score+=weight;}}
   row.node.docs.forEach((doc,docIndex)=>{const owners=paths.get(doc.path)??[];owners.push({row,docIndex,title:doc.title});paths.set(doc.path,owners);});
  }
  const entries=[...paths.entries()];let cursor=0,failed=0,scanned=0;

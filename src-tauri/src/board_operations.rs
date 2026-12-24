@@ -115,6 +115,11 @@ pub enum Operation {
         #[serde(default, rename = "includeDescendants")]
         include_descendants: bool,
     },
+    EditNode {
+        #[serde(rename = "nodeId")]
+        node_id: String,
+        change: Box<crate::ai_node::Edit>,
+    },
     PlaceMeasuredNodes {
         positions: BTreeMap<String, Bounds>,
     },
@@ -579,6 +584,14 @@ fn apply_full_at(
             return Err("重复操作标识包含不同内容".into());
         }
         let current = storage::load_board(root, p, b)?;
+        if let Some(results) = old["editedNodes"].as_object() {
+            for (id, expected) in results {
+                let node = current.nodes.iter().find(|n| n.id == *id).ok_or("原节点已移除，未自动重放")?;
+                if *expected != crate::documents::hash(&serde_json::to_vec(node).map_err(err)?) {
+                    return Err("原节点已被修改或恢复，未自动重放".into());
+                }
+            }
+        }
         let produced = old["documents"].as_array().ok_or("回执缺少文档")?;
         let node_ids = old["nodes"].as_object().ok_or("回执缺少节点")?;
         let edge_ids = old["edges"].as_array().ok_or("回执缺少连线")?;
@@ -628,6 +641,8 @@ fn apply_full_at(
     let mut files = BTreeMap::new();
     let mut presentation = PresentationChanges::default();
     let mut presents = false;
+    let mut edited = BTreeSet::new();
+    let mut actions = Vec::new();
     let resolve = |value: &str, refs: &BTreeMap<String, String>| -> Result<String, String> {
         let id = refs.get(value).map(String::as_str).unwrap_or(value);
         storage::safe_id(id)?;
@@ -729,6 +744,16 @@ fn apply_full_at(
                 update_presentation(&mut board, &id, *position, color.clone(), *include_descendants, &mut presentation, &now)?;
                 presents = true;
             }
+            Operation::EditNode { node_id, change } => {
+                let id = resolve(node_id, &refs)?;
+                let mut edit = change.clone();
+                edit.resolve(|key| resolve(key, &refs))?;
+                let before = board.edges.len();
+                let action = crate::ai_node::apply(root, &mut board, &id, &edit)?;
+                edges += board.edges.len().saturating_sub(before);
+                edited.insert(id);
+                if !actions.contains(&action) { actions.push(action); }
+            }
             Operation::PlaceMeasuredNodes { positions } => {
                 if batch.operations.len() != 1 {
                     return Err("测量后的重排需要单独保存".into());
@@ -759,11 +784,18 @@ fn apply_full_at(
                 .map(|name| format!("docs/{name}"))
         })
         .collect::<Vec<_>>();
-    let mut summary = if !presents || nodes + docs + edges > 0 {
+    let mut summary = if (!presents && edited.is_empty()) || nodes + docs + edges > 0 {
         format!("已创建 {nodes} 个节点，追加 {docs} 篇文档、{edges} 条连线。")
     } else { String::new() };
     if presents {
         summary.push_str(&format!("已调整 {} 个节点的位置、{} 个节点的颜色。", presentation.moved.len(), presentation.colored.len()));
+    }
+    let mut fingerprints = BTreeMap::new();
+    if !edited.is_empty() {
+        summary.push_str(&format!("已调整 {} 个节点（{}）。", edited.len(), actions.join("、")));
+        for node in board.nodes.iter().filter(|node| edited.contains(&node.id)) {
+            fingerprints.insert(&node.id, crate::documents::hash(&serde_json::to_vec(node).map_err(err)?));
+        }
     }
     let created_edges = board
         .edges
@@ -771,7 +803,7 @@ fn apply_full_at(
         .filter(|e| !previous_edges.contains(&e.id))
         .map(|e| e.id.clone())
         .collect::<Vec<_>>();
-    let receipt = json!({"digest":digest(&batch)?,"summary":summary,"backup":backup,"nodes":refs,"edges":created_edges,"documents":documents,"presentation":presentation.receipt(&board)});
+    let receipt = json!({"editedNodes":fingerprints,"digest":digest(&batch)?,"summary":summary,"backup":backup,"nodes":refs,"edges":created_edges,"documents":documents,"presentation":presentation.receipt(&board)});
     files.insert(receipt_path, serde_json::to_vec(&receipt).map_err(err)?);
     if let Some(conversation) = conversation {
         files.insert(
@@ -1447,6 +1479,106 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(),b"  \n");
         fs::remove_dir_all(r).unwrap();fs::remove_dir_all(other).unwrap();
     }
+    #[test]
+    fn node_edits_keep_ids_anchors_and_images_and_restore_bytes() {
+        let (r, p, b) = setup();
+        let path = storage::board_file(&r, &p, &b);
+        let rev = || sync::board_revision(&r, &p, &b).unwrap();
+        let run = |request: &str, ops: Value| {
+            apply_at(
+                &r,
+                &p,
+                &b,
+                &rev(),
+                request,
+                serde_json::from_value(
+                    json!({"schema":"lumen.board-operations/v1","operations":ops}),
+                )
+                .unwrap(),
+                8,
+            )
+        };
+        let original = fs::read(&path).unwrap();
+        let first=run("request_origin",json!([
+            {"type":"create_node","reference":"t","title":"重试重试"},
+            {"type":"create_node","reference":"l","title":"进度"},
+            {"type":"edit_node","nodeId":"t","change":{"kind":"task","done":true}},
+            {"type":"edit_node","nodeId":"l","change":{"kind":"create_list","rows":[["9:00","🖌校稿","明天"]]}},
+            {"type":"edit_node","nodeId":"l","change":{"kind":"appearance","fontFamily":"serif","fontSize":19,"backgroundColor":"#164430","backgroundEffect":"water","listStyle":3}},
+            {"type":"edit_node","nodeId":"t","change":{"kind":"heat_label","name":"待核对","color":"#e30011","fontSize":20}}
+        ])).unwrap();
+        let t = &first["nodes"]["t"];
+        let l = &first["nodes"]["l"];
+        let list = &first["board"]["nodes"][1];
+        assert_eq!(list["w"], 908.0);
+        assert_eq!(list["appearance"]["fontSize"], 19);
+        assert_eq!(first["board"]["nodes"][0]["done"], true);
+        let row = &list["checklist"]["rows"][0]["id"];
+        let mut f = storage::load_board(&r, &p, &b).unwrap();
+        f.nodes[1].extra.get_mut("checklist").unwrap()["rows"][0]["cells"][1]["image"] =
+            json!("private-test-image");
+        f.nodes[1].extra.insert("custom".into(), json!("opaque"));
+        storage::save_board(&r, &f).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(run(
+            "request_deny",
+            json!([
+                {"type":"edit_node","nodeId":t,"change":{"kind":"task","done":false}},
+                {"type":"edit_node","nodeId":t,"change":{"kind":"annotate","quote":"重试"}}
+            ])
+        )
+        .is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let ops = json!([
+            {"type":"edit_node","nodeId":l,"change":{"kind":"annotate","source":"cell","rowId":row,"column":1,"quote":"校稿","wide":true,"connectTo":t,"label":"处理"}},
+            {"type":"edit_node","nodeId":l,"change":{"kind":"row","action":"update","rowId":row,"done":true}},
+            {"type":"edit_node","nodeId":l,"change":{"kind":"cell","rowId":row,"column":1,"text":"先🖌校稿","hot":true}},
+            {"type":"edit_node","nodeId":l,"change":{"kind":"column","action":"insert","name":"排序","column":0}},
+            {"type":"edit_node","nodeId":t,"change":{"kind":"annotate","quote":"重试","occurrence":1}},
+            {"type":"edit_node","nodeId":t,"change":{"kind":"ink_stroke","points":[[0.1,0.2],[0.9,0.3]]}}
+        ]);
+        let applied = run("request_existing", ops.clone()).unwrap();
+        assert_eq!(
+            run("request_existing", ops.clone()).unwrap()["reused"],
+            true
+        );
+        let target = &applied["board"]["nodes"][1];
+        assert_eq!(target["marks"][0]["cell"]["column"], 2);
+        assert_eq!(target["marks"][0]["offset"], 3);
+        assert_eq!(
+            target["checklist"]["rows"][0]["cells"][2]["image"],
+            "private-test-image"
+        );
+        assert_eq!(target["custom"], "opaque");
+        assert_eq!(
+            applied["board"]["edges"][0]["origin"]["key"],
+            target["marks"][0]["id"]
+        );
+        assert!(
+            !crate::ai_node::details(&storage::load_board(&r, &p, &b).unwrap().nodes[1], 0)
+                .to_string()
+                .contains("private-test-image")
+        );
+        assert!(run(
+            "request_lost_quote",
+            json!([{"type":"edit_node","nodeId":t,"change":{"kind":"card","title":"丢失划线"}}])
+        )
+        .is_err());
+        let resized=run("request_resize",json!([{"type":"edit_node","nodeId":t,"change":{"kind":"card","title":"重试重试项目","width":380}}])).unwrap();
+        assert_eq!(resized["board"]["nodes"][0]["w"], 380.);
+        let stable = fs::read(&path).unwrap();
+        assert!(run("request_remove",json!([{"type":"edit_node","nodeId":l,"change":{"kind":"column","action":"remove","column":2}}])).is_err());
+        assert_eq!(fs::read(&path).unwrap(), stable);
+        let removed=run("request_remove_mark",json!([{"type":"edit_node","nodeId":l,"change":{"kind":"mark","markId":target["marks"][0]["id"],"remove":true}}])).unwrap();
+        assert!(removed["board"]["edges"][0]["origin"].is_null());
+        restore_at(&r, &p, &b, applied["backup"].as_str().unwrap(), &rev(), 8).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(run("request_existing", ops).is_err());
+        restore_at(&r, &p, &b, first["backup"].as_str().unwrap(), &rev(), 8).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        fs::remove_dir_all(r).unwrap();
+    }
+
     #[test]
     fn create_append_idempotency_and_exact_restore() {
         let (r, p, b) = setup();

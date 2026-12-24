@@ -66,7 +66,7 @@ function GrowArea({
  * - 删除节点
  */
 export function NodePanel({
-  node, docVersions={}, tags, onEditTags,
+  node, docVersions={}, tags, onEditTags, fullscreen,
   onCommit,
   onColor,
   onDelete,
@@ -81,6 +81,7 @@ export function NodePanel({
 }: {
   onEditMarkdown:()=>void;onOpenFlow:()=>void;onPromoteDoc:(id:string,path:string)=>void;
   docVersions?:Record<string,number>;
+  fullscreen: boolean;
   node: BoardNode;
   tags: CatalogTag[];
   onEditTags: () => void;
@@ -150,15 +151,32 @@ export function NodePanel({
    *  坐标系统一为「视口坐标」：与 getBoundingClientRect() 同口径，配合
    *  .is-floating 的 position:fixed，写进 style 的 left/top 就是最终位置，
    *  无需再叠加画布容器的偏移（ADR-041）。 */
+  const topLimit = useRef(8);
   function clamp(r: Rect): Rect {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const width = Math.round(Math.min(Math.max(r.width, MIN_W), vw - 16));
-    const height = Math.round(Math.min(Math.max(r.height, MIN_H), vh - 16));
+    const height = Math.round(Math.min(Math.max(r.height, MIN_H), vh - topLimit.current - 8));
     const left = Math.round(Math.min(Math.max(r.left, 8), Math.max(8, vw - width - 8)));
-    const top = Math.round(Math.min(Math.max(r.top, 8), Math.max(8, vh - height - 8)));
+    const top = Math.round(Math.min(Math.max(r.top, topLimit.current), Math.max(topLimit.current, vh - height - 8)));
     return { left, top, width, height };
   }
+
+  // The floating panel uses window coordinates, including when restoring an
+  // old position. Reserve the title bar on first open and on leaving fullscreen.
+  useLayoutEffect(() => {
+    const fit = () => {
+      const panel = asideRef.current;
+      if (!panel) return;
+      const overlap = parseFloat(getComputedStyle(panel).getPropertyValue('--titlebar-overlap')) || 0;
+      topLimit.current = 8 + (fullscreen ? 0 : overlap);
+      heightAnimation.current?.cancel();
+      setRect(prev => prev && clamp(prev));
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [fullscreen]);
 
   // 首次挂载（或双击标题栏复位后）：以默认停靠位（画布右侧）初始化为具体像素，方便后续拖拽。
   // 依赖里带 rect：rect 被置回 null 时会重新量一次，用于「复位到默认位置」。
@@ -196,16 +214,6 @@ export function NodePanel({
       /* 忽略 */
     }
   }, [rect]);
-
-  // 窗口尺寸变化（含侧栏展开挤压可视区、外接显示器切换）时重新夹紧，避免面板被挤出屏幕。
-  useEffect(() => {
-    const onResize = () => {
-      heightAnimation.current?.cancel();
-      setRect((prev) => (prev ? clamp(prev) : prev));
-    };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
 
   /** 双击标题栏：复位到默认停靠位（位置记错 / 被挤出屏幕时的逃生口） */
   const resetDock = () => {

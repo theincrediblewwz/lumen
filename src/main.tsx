@@ -9,6 +9,7 @@ import './ui.css';
 import './reader/reader.css';
 import './reader/headingSections.css';
 import './components/ai.css';
+import './components/preferences.css';
 
 // 独立阅读窗口通过 ?reader=1 复用同一 index.html（M4-4）
 const params = new URLSearchParams(window.location.search);

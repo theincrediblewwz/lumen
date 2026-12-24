@@ -1,3 +1,9 @@
+import { BoardTools } from './BoardTools';
+import { legacyTask } from '../canvas/pocketTask';
+import { ConfirmAction } from './ConfirmAction';
+import { retainedCards } from '../canvas/detailRetention';
+import { useDetailLayer } from './useDetailLayer';
+import { useCardEvents } from './useCardEvents';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Focus, Move, X } from 'lucide-react';
@@ -67,7 +73,7 @@ function newEdgeId(): string {
 const DEFAULT_NODE_W = 240;
 /** 未测得真实高度前的兜底高度（首帧连线用） */
 const FALLBACK_NODE_H = 64;
-const WARM_DETAIL_LIMIT = 64;
+
 const PREVIEWS_PER_FRAME = 3;
 const EMPTY_PREVIEW_IDS: ReadonlySet<string> = new Set();
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i;
@@ -114,7 +120,7 @@ export function BoardCanvas({
   onChange, onViewportChange, onFlush, saveState,
   guessMath = false,
   focusNode = null,
-  actionSlot, onBranchFocusChange, fullscreen,
+  actionSlot, toolsSlot, onBranchFocusChange, fullscreen,
   tags, tagStore, tagFilter, onEditTags,
 }: {
   onFlush:()=>Promise<void>; saveState:'saved'|'dirty'|'saving'|'error';
@@ -127,6 +133,7 @@ export function BoardCanvas({
   /** AI 引用跳转目标（M5-6）：居中并闪烁高亮该节点。nonce 变化即重新触发。 */
   focusNode?: { id: string; nonce: number } | null;
   actionSlot: HTMLElement | null;
+  toolsSlot: HTMLElement | null;
   onBranchFocusChange: (active: boolean) => void;
   fullscreen: boolean;
   tags: CatalogTag[];
@@ -237,6 +244,9 @@ export function BoardCanvas({
   useEffect(()=>{const el=wrapRef.current;if(!el)return;const report=()=>setCanvasSize({width:el.clientWidth,height:el.clientHeight});report();const observer=new ResizeObserver(report);observer.observe(el);return()=>observer.disconnect();},[]);
   useEffect(()=>{const show=(e:Event)=>{if((e as CustomEvent).detail===board.id)setAppearanceOpen(v=>!v);};window.addEventListener('lumen:board-settings',show);return()=>window.removeEventListener('lumen:board-settings',show);},[board.id]);
   const appearance=boardAppearance(board.appearance);
+  const [convertId, setConvertId] = useState<string>();
+  const convertNode = convertId ? nodes.find(n => n.id === convertId) : undefined;
+  const conversion = legacyTask(board, convertNode);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [heatEditorIds, setHeatEditorIds] = useState<string[]>([]);
   const closeHeatEditor = useCallback(() => setHeatEditorIds([]), []);
@@ -1135,6 +1145,7 @@ export function BoardCanvas({
       y: e.clientY,
       items: [
         { type: 'item', label: '在此新建节点', onClick: () => addNode(world.x, world.y) },
+        { type: 'item', label: '在此新建待办', onClick: () => addNode(world.x, world.y, false, true) },
         {type:'item',label:'在此新建清单',onClick:()=>addNode(world.x,world.y,true)},
         {type:'item',label:'插入贴图…',onClick:()=>void pickSticker(world)},
         { type: 'separator' },
@@ -1173,6 +1184,9 @@ export function BoardCanvas({
           const node = graphRef.current.nodes.find(node => node.id === id);
           if (node) onEditTags(node);
         } },
+        ...(legacyTask(board,graphRef.current.nodes.find(n=>n.id===id)) ? [{
+          type:'item' as const, label:'预览转换为待办…', onClick:()=>setConvertId(id)
+        }] : []),
         { type:'item',label:'划线与批注…',onClick:()=>openNodeTool(id,'ink') },
         { type: 'item', label: '节点外观…', disabled: mutationsBlocked(), onClick: () => openNodeTool(id,'appearance') },
         { type: 'item', label: '热力名称…', disabled: mutationsBlocked(), onClick: () => setHeatEditorIds([id]) },
@@ -1181,7 +1195,7 @@ export function BoardCanvas({
         { type: 'item', label: '删除节点', danger: true, onClick: () => removeNodeRef.current(id) },
       ],
     });
-  }, [clearTip, mutationsBlocked, onEditTags, stopCamera, openNodeTool]);
+  }, [board, clearTip, mutationsBlocked, onEditTags, stopCamera, openNodeTool]);
 
   const onFocusNodeContextMenu = (event: React.MouseEvent, id: string) => {
     event.preventDefault();
@@ -1528,12 +1542,13 @@ export function BoardCanvas({
     addNode(world.x, world.y);
   };
 
-  const addNode = (x: number, y: number,list=false) => {
+  const addNode = (x: number, y: number, list=false, task=false) => {
     const checklist=list?blankList():undefined;
     const now = new Date().toISOString();
     const node: BoardNode = {
       id: newNodeId(),
-      title: list?'新清单':'新问题', checklist,
+      title: list ? '新清单' : task ? '新待办' : '新问题', checklist,
+      ...(task ? { check:true, done:false } : {}),
       summary: null,
       x: Math.round(x - DEFAULT_NODE_W / 2),
       y: Math.round(y - 20),
@@ -1605,11 +1620,17 @@ export function BoardCanvas({
   /* ── 缩放越小、节点热力光越明显 ── */
   const zoom = engine.viewport.zoom;
   const level = heatLevel(zoom), heatMode = level > 0;
+  const detailLayer = useDetailLayer();
   const heatRelations = useMemo(() => heatMode ? namedHeatRelations(mainNodes, mainEdges) : [],
     [heatMode, mainNodes, mainEdges]);
-  const detailZoom = useRef(Math.max(zoom, DETAIL_ZOOM));
-  useLayoutEffect(() => { if (!heatMode) detailZoom.current = zoom; }, [heatMode, zoom]);
-  const glowZoom = heatMode ? detailZoom.current : zoom;
+  // A changing inherited property forces WebKit to restyle every KaTeX
+  // glyph. Transform immediately, settle decorative metrics after the gesture.
+  const [glowZoom, setGlowZoom] = useState(() => Math.max(zoom, DETAIL_ZOOM));
+  useEffect(() => {
+    if (heatMode || Math.abs(glowZoom - zoom) < .03 * zoom) return;
+    const timer = window.setTimeout(() => setGlowZoom(zoom), 220);
+    return () => clearTimeout(timer);
+  }, [heatMode, zoom, glowZoom]);
   const intensity = Math.max(0, Math.min(1, (0.85 - glowZoom) / 0.6));
   const glowVars = {
     ['--image-pager-scale' as string]: 1 / Math.min(glowZoom, 1),
@@ -1655,6 +1676,13 @@ export function BoardCanvas({
     heatCache.set(tier, cells);
     return cells;
   }, [heatCache, mainNodes]);
+  const cardEvents = useCardEvents({
+    onPointerDown: onNodePointerDown, onAnchorPointerDown, onResizeStart,
+    onOpen: openPanel, onContextMenu: onNodeContextMenu, onChecklistTool: openNodeTool,
+    onEndMark: endMark, removeMark, updateContent, onCommit: commitNode,
+    onEditCancel: exitNodeEdit, onExitEdit: exitNodeEdit, onHoverChange: onNodeHover,
+  });
+
   const nearOverview = !heatMode && zoom < DETAIL_ZOOM * 1.25;
   useEffect(() => {
     if (!nearOverview || heatCache.has(1)) return;
@@ -1692,7 +1720,7 @@ export function BoardCanvas({
       return;
     }
     // Keep nearby previews mounted, then reveal them in batches when returning.
-    warmDetailIds.current = visibleNodes.slice(0, WARM_DETAIL_LIMIT).map(node => node.id);
+    warmDetailIds.current = retainedCards(visibleNodes, selected);
     if (warmPreviewIds.current.size) {
       warmPreviewIds.current = new Set(visibleNodes.filter(node => warmPreviewIds.current.has(node.id)).map(node => node.id));
     }
@@ -1715,6 +1743,32 @@ export function BoardCanvas({
     if (previewFrame.current !== null) cancelAnimationFrame(previewFrame.current);
     previewFrame.current = null;
   }, [board.id]);
+  // After the camera settles near the detail threshold, prepare title-only
+  // cards in the next viewport. Keep the current paper previews untouched.
+  useEffect(() => {
+    if (level !== 1 || zoom < DETAIL_ZOOM * .72) return;
+    let frame = 0;
+    const idle = window.setTimeout(() => {
+      const previous = new Set(warmDetailIds.current);
+      const targets = mainNodes.filter(node => intersects(boxOf(node), visibleBox, 40 / zoom)
+        && (previous.has(node.id) || !(node.summary || node.docs.length || node.checklist || node.marks?.length)));
+      const keep = new Set(retainedCards(targets, selected));
+      const pending = targets.filter(node => keep.has(node.id) && !previous.has(node.id));
+      // Small zoom reversals already have an overscan margin. Avoid building
+      // the outer ring during a gesture just to discard it on the next frame.
+      if (!pending.length || pending.length < keep.size / 3) return;
+      const retained = warmDetailIds.current.filter(id => keep.has(id));
+      warmPreviewIds.current = new Set(retained.filter(id => warmPreviewIds.current.has(id)));
+      const prepare = () => {
+        retained.push(...pending.splice(0, 10).map(n => n.id));
+        warmDetailIds.current = retained;
+        rerender();
+        if (pending.length) frame = requestAnimationFrame(prepare);
+      };
+      frame = requestAnimationFrame(prepare);
+    }, 70);
+    return () => { clearTimeout(idle); cancelAnimationFrame(frame); };
+  }, [level, vpSig, mainNodes, boxOf, selected, canvasSize.width, canvasSize.height, rerender]);
   const heatCells = heatMode ? heatAt(level) : [];
   // A heat cell may cover many nodes. Keep the selected node's own measured
   // bounds and pointer capture independent of the cell, even across grid lines.
@@ -1918,36 +1972,7 @@ export function BoardCanvas({
       onDoubleClick={onCanvasDoubleClick}
     >
       {arrangeBusy&&<div className="arrange-progress" role="status"><span>{documentStatus||'正在适配节点内容…'}</span><button className="btn" onClick={()=>arrangeJob.current?.abort()}>停止整理</button></div>}
-      {/* 悬浮工具栏：撤销 / 重做 / 整理 / 缩放 / 适配 */}
       {notice&&<div className={`document-import-status${notice.fading ? ' is-fading' : ''}`} role="status" onPointerDown={e=>e.stopPropagation()}><span>{notice.text}</span>{dropBusy&&<button type="button" className="btn" disabled={!documentImport.current||notice.text==='正在保存文档与原件'} onClick={()=>documentImport.current?.abort()}>停止</button>}<button type="button" className="btn" onClick={()=>setDocumentStatus('')} disabled={dropBusy}>关闭</button></div>}
-      <div className="canvas-toolbar" role="toolbar" aria-label="画布工具" onPointerDown={(e) => e.stopPropagation()}>
-        <button type="button" className="tb-btn" title="撤销 (Ctrl+Z)" aria-label="撤销" disabled={!canUndo(history)} onClick={doUndo}>
-          <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M6 4L2.5 7.2 6 10.4M3 7.2h6.2A4 4 0 0 1 13 11.2v.3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
-        <button type="button" className="tb-btn" title="重做 (Ctrl+Shift+Z)" aria-label="重做" disabled={!canRedo(history)} onClick={doRedo}>
-          <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M10 4l3.5 3.2L10 10.4M13 7.2H6.8A4 4 0 0 0 3 11.2v.3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
-        <span className="tb-sep" aria-hidden="true" />
-        <button type="button" className="tb-btn" title="整理布局（按分支自适应，可撤销）" aria-label="整理布局" disabled={nodes.length === 0} onClick={autoArrange}>
-          <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
-            <rect x="6" y="1.5" width="4" height="3" rx="0.8" fill="none" stroke="currentColor" strokeWidth="1.3" />
-            <rect x="1.5" y="11.5" width="4" height="3" rx="0.8" fill="none" stroke="currentColor" strokeWidth="1.3" />
-            <rect x="10.5" y="11.5" width="4" height="3" rx="0.8" fill="none" stroke="currentColor" strokeWidth="1.3" />
-            <path d="M8 4.5v3M8 7.5H3.5v4M8 7.5h4.5v4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
-        <span className="tb-sep" aria-hidden="true" />
-        <button type="button" className="tb-btn" title="适配全部内容 (Shift+1)" aria-label="适配全部内容到屏幕" onClick={fitAll}>
-          <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M2 5.5V2.5h3M14 5.5V2.5h-3M2 10.5v3h3M14 10.5v3h-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
-      </div>
-
       {/* 连线层：覆盖整块画布的全尺寸 SVG，用屏幕坐标绘制（避免 0×0 世界层不渲染）。
           置于节点层之下（DOM 顺序在前 + CSS 定位），指针默认穿透、仅命中区可点。 */}
       <button className="canvas-zoom-label" title="点击恢复100% · 滚轮或快捷键缩放" aria-label={`当前缩放 ${zoom<0.01?(zoom*100).toFixed(1):Math.round(zoom*100)}%，点击重置为100%`} onPointerDown={e=>e.stopPropagation()} onClick={zoomReset}>{zoom<0.01?(zoom*100).toFixed(1):Math.round(zoom*100)}%</button>
@@ -2003,12 +2028,12 @@ export function BoardCanvas({
           y={geo.labelPoint.y + vp.y - (selectedEdge === edge.id && geo.labelPoint === geo.mid ? 24 : 0)} zoom={zoom}
           selected={selectedEdge === edge.id} onSelect={() => selectEdge(edge.id)} onEdit={() => startEdgeLabel(edge.id)} />)}</div>}
       {/* 世界层：只改 transform（DESIGN §5.4） */}
-      <div className={`canvas-world${arranging ? ' is-arranging' : ''}`} aria-hidden={heatMode || undefined}
+      <div ref={detailLayer} className={`canvas-world${arranging ? ' is-arranging' : ''}`} aria-hidden={heatMode || undefined}
         style={{ transform: engine.transform, transformOrigin: '0 0', ...glowVars }}>
         {visibleNodes.map((n) => (
           <NodeCard
             key={n.id}
-            node={n} projectId={board.projectId} boardId={board.id} onResizeStart={onResizeStart} onImageSize={imageSizing.observe} docVersions={docVersions}
+            node={n} projectId={board.projectId} boardId={board.id} onImageSize={imageSizing.observe} docVersions={docVersions}
             previewCollapsed={Boolean(matches && !matches.matched.has(n.id))}
             pendingPreviewHeight={(n.summary || n.docs.length) && !previewIds.has(n.id) && !interactive(n.id) ? boxOf(n).h : undefined}
             keepPreviewMounted={warmPreviewIds.current.has(n.id)}
@@ -2018,16 +2043,9 @@ export function BoardCanvas({
             showAnchors={(selected === n.id || hoverNode === n.id) && editingId !== n.id}
             connectTarget={connect?.hoverId === n.id}
             dropTarget={dropTargetId === n.id}
-            onPointerDown={onNodePointerDown}
-            onAnchorPointerDown={onAnchorPointerDown}
-            onOpen={openPanel}
-            onStartEdit={setEditingId}
-            onContextMenu={onNodeContextMenu}
-            onChecklistTool={openNodeTool} marking={marking===n.id} onEndMark={endMark} removeMark={removeMark} inkSides={inkSides.get(n.id)} onInkTips={onInkTips} updateContent={updateContent} onCommit={commitNode}
-            onEditCancel={exitNodeEdit}
-            onExitEdit={exitNodeEdit}
-            onMeasure={onMeasure}
-            onHoverChange={onNodeHover}
+            {...cardEvents}
+            marking={marking === n.id} inkSides={inkSides.get(n.id)}
+            onMeasure={onMeasure} onStartEdit={setEditingId} onInkTips={onInkTips}
           />
         ))}
       </div>
@@ -2066,7 +2084,7 @@ export function BoardCanvas({
         const labels = assignedTags(tagStore, { kind: 'node', projectId: board.projectId, boardId: board.id, id: pn.id });
         const legacy = colorTag(pn.color);
         return (
-          <NodePanel
+          <NodePanel fullscreen={fullscreen}
             node={pn} docVersions={docVersions}
             onCommit={commitNode}
             onColor={setNodeColor}
@@ -2117,6 +2135,13 @@ export function BoardCanvas({
       })()}
 
       {menu && <ContextMenu state={menu} onClose={() => setMenu(null)} />}
+      {conversion && convertNode && <ConfirmAction
+        message={`把「${convertNode.title}」转换为${conversion.done ? '已完成' : '未完成'}待办「${conversion.title}」？原有附件、批注和位置会保留。可撤销。`}
+        confirmLabel="转换为待办" onCancel={() => setConvertId(undefined)}
+        onConfirm={() => {
+          updateContent(convertNode.id, n => legacyTask(board,n) ?? {});
+          setConvertId(undefined);
+        }} />}
       {heatEditorNodes.length > 0 && <HeatLabelEditor candidates={heatEditorNodes} onClose={closeHeatEditor} onSave={saveHeatLabel} />}
       {appearanceNode && <NodeAppearancePanel key={appearanceNode.id} node={appearanceNode} board={appearance}
         onClose={closeNodeAppearance} onSave={saveNodeAppearance} />}
@@ -2124,6 +2149,10 @@ export function BoardCanvas({
     {branchRoot && <BranchFocusView key={branchRoot} rootId={branchRoot} nodes={nodes} edges={edges} size={canvasSize}
       projectId={board.projectId} boardId={board.id} docVersions={docVersions} fontStyle={fontStyle} zoomSensitivity={appearance.zoomSensitivity}
       quickMove={quickMove} onNodeContextMenu={onFocusNodeContextMenu} />}
+    {toolsSlot && !fullscreen && !branchRoot && createPortal(
+      <BoardTools canOpen={() => !drag.current && !edgeRouteCleanup.current && !mutationsBlocked()}
+        undo={canUndo(history) ? doUndo : undefined} redo={canRedo(history) ? doRedo : undefined}
+        arrange={nodes.length && !arrangeBusy && !dropBusy ? autoArrange : undefined} fit={fitAll}/>, toolsSlot)}
     {actionSlot && createPortal(<>
       <TitleBarButton className="titlebar-btn titlebar-menu quick-move-toggle" aria-label="快速移动" aria-pressed={quickMove}
         hint={quickMove ? '关闭快速移动，恢复先选中再拖动' : '光标放在节点上，三指拖动即可移动'}

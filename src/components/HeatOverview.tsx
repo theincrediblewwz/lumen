@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { visibleWorldRect, worldToScreen, type Size, type Viewport } from '../canvas/CanvasEngine';
+import { visibleWorldRect, type Size, type Viewport } from '../canvas/CanvasEngine';
 import { edgeGeometry, segmentHitsBox, type Box } from '../canvas/geometry';
 import type { HeatRelation } from '../canvas/heatRelations';
 import { flowHighlight } from '../canvas/preview';
@@ -135,15 +135,14 @@ export function HeatOverview({ cells, relations, level, viewport, size, descript
   return <>
     <div className="heat-layer" aria-label={description} data-level={level}>
       {relations.length > 0 && <HeatArrows cells={cells} relations={relations} viewport={viewport} size={size} />}
+      <div className="heat-pan" style={{ transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0)` }}>
       {visibleCells.map(cell => {
-        const at = worldToScreen(viewport, cell);
         const single = cell.labels.length === 1 ? cell.labels[0] : undefined;
         const named = cell.labels.length > 0;
         const active = popup?.cellId === cell.id && cell.labels.length > 1;
-        const labelPoint = single ? worldToScreen(viewport, single) : null;
         const counts = `${cell.count} 个节点${cell.flowCount ? ` · ${cell.flowCount} 个含子流程` : ''}`;
         return <div className={`heat-region${active ? ' is-active' : ''}`} key={cell.id}
-          style={{ left: at.x, top: at.y, width: Math.max(8, cell.w * viewport.zoom), height: Math.max(8, cell.h * viewport.zoom) }}
+          style={{ left: cell.x * viewport.zoom, top: cell.y * viewport.zoom, width: Math.max(8, cell.w * viewport.zoom), height: Math.max(8, cell.h * viewport.zoom) }}
           onDoubleClick={event => event.stopPropagation()}
           onContextMenu={event => {
             event.preventDefault(); event.stopPropagation(); setPopup(null); onEdit?.(cell, event);
@@ -165,7 +164,7 @@ export function HeatOverview({ cells, relations, level, viewport, size, descript
             {cell.count > 1 && <span className="heat-cell-count">{cell.count}</span>}
           </button>
           {single && <button type="button" className="heat-label-anchor" data-heat-node={single.nodeId} data-canvas-pan=""
-            title={`定位到 ${single.name}`} style={{ left: labelPoint!.x - at.x, top: labelPoint!.y - at.y }}
+            title={`定位到 ${single.name}`} style={{ left: (single.x - cell.x) * viewport.zoom, top: (single.y - cell.y) * viewport.zoom }}
             onClick={event => { event.stopPropagation(); onLocate(single.nodeId, false); }}>
             <HeatLabelText label={single}/>
           </button>}
@@ -181,6 +180,7 @@ export function HeatOverview({ cells, relations, level, viewport, size, descript
           </button>}
         </div>;
       })}
+      </div>
     </div>
     {popup && members && members.length > 1 && createPortal(<div id={id} ref={list}
       className="heat-label-list" role="dialog" aria-label="重要节点" onPointerEnter={clearClose} onPointerLeave={closeSoon}

@@ -112,6 +112,13 @@ const latest=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('lumen.fixtur
  const actions=page.locator('.ai-conversation-action-list');
  assert.ok(await actions.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
  await shot('lifecycle-07-conversation-actions');
+ await page.keyboard.press('Escape');
+ await actions.waitFor({state:'detached'});
+ await page.locator('.ai-conversation-tools summary').click();
+ await actions.waitFor();
+ await page.locator('.ai-input').click();
+ await actions.waitFor({state:'detached'});
+ await shot('lifecycle-07b-composer');
  checks.push('old-window captions use the new send snapshot and live saved titles, distinguish untitled and nonexistent nodes, and state both conversation destinations at narrow widths');
  await page.setViewportSize({width:1180,height:820});
  await page.evaluate(()=>{

@@ -20,7 +20,7 @@ describe('desktop portable adapter',()=>{
     const snapshot=fixture(),path='p1/b1/board.json';
     const read=(file:number[])=>JSON.parse(new TextDecoder().decode(new Uint8Array(file)));
     const board=read(snapshot.files[path]);
-    const link={pocketId:'mobile',pocketRev:3,pocketText:'',pocketPhoto:'docs/sticker_'+'a'.repeat(64)+'.md',pocketSticker:true};
+    const link={check:true,done:true,pocketState:{check:true,done:false,checklist:null},pocketId:'mobile',pocketRev:3,pocketText:'',pocketPhoto:'docs/sticker_'+'a'.repeat(64)+'.md',pocketSticker:true};
     Object.assign(board.nodes[0],link);
     snapshot.files[path]=fileBytes(board);
     const {entities,blobs}=await captureDesktop(snapshot);

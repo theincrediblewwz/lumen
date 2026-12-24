@@ -320,3 +320,148 @@ fn native_transaction_reverts_created_files_and_removals_together() {
     assert!(!lib.0.join("a-new").exists());
     assert_eq!(lib.read("z-file"), b"already a regular file");
 }
+
+#[test]
+fn node_edits_are_scoped_previewed_and_reversible() {
+    let lib = Library::new();
+    let folder = storage::create_project(&lib.0, "工作区节点").unwrap();
+    let b = storage::create_board(&lib.0, &folder.id, "追踪").unwrap();
+    let path = storage::board_file(&lib.0, &folder.id, &b.id);
+    let before = fs::read(&path).unwrap();
+    let board = json!({"projectId":folder.id,"boardId":b.id});
+    let prepared=stage(&lib,json!([
+        {"op":"create_node","key":"@a","board":board,"fields":{"title":"周二联调"}},
+        {"op":"create_node","key":"@b","board":board,"fields":{"title":"进度"}},
+        {"op":"edit_node","board":board,"nodeId":"@a","change":{"kind":"task","done":true}},
+        {"op":"edit_node","board":board,"nodeId":"@b","change":{"kind":"create_list","rows":[["12:00","确认两端","等反馈"]]}},
+        {"op":"edit_node","board":board,"nodeId":"@a","change":{"kind":"annotate","quote":"联调","connectTo":"@b"}}
+    ])).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(prepared.plan.changes.len(), 5);
+    let applied = commit_at(&lib.0, &prepared).unwrap();
+    let saved = storage::load_board(&lib.0, &folder.id, &b.id).unwrap();
+    assert_eq!(saved.edges[0].to, saved.nodes[1].id);
+    let query = || {
+        serde_json::from_value(
+            json!({"kind":"node_details","board":board,"nodeId":saved.nodes[1].id}),
+        )
+        .unwrap()
+    };
+    assert!(read::read_at(&lib.0, query(), false).is_err());
+    let details = serde_json::to_value(read::read_at(&lib.0, query(), true).unwrap()).unwrap();
+    assert_eq!(
+        details["data"]["checklist"]["rows"][0]["cells"][1]["text"],
+        "确认两端"
+    );
+    let matches =
+        serde_json::from_value(json!({"kind":"nodes","board":board,"query":"反馈"})).unwrap();
+    let results = serde_json::to_value(read::read_at(&lib.0, matches, true).unwrap()).unwrap();
+    assert!(results["data"].to_string().contains(&saved.nodes[1].id));
+    undo_at(&lib.0, &applied.id).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn node_edits_copy_rich_record_between_boards_and_undo_only_the_copy() {
+    let lib = Library::new();
+    let p = storage::create_project(&lib.0, "归整").unwrap().id;
+    let a = storage::create_board(&lib.0, &p, "收件箱").unwrap().id;
+    let b = storage::create_board(&lib.0, &p, "归档").unwrap().id;
+    let source = json!({"projectId":p,"boardId":a});
+    let target = json!({"projectId":p,"boardId":b});
+    let seed=stage(&lib,json!([
+        {"op":"create_node","board":source,"key":"@task","fields":{"title":"随手记","summary":"说明"}},
+        {"op":"add_markdown","board":source,"nodeId":"@task","title":"原稿","markdown":"原文"},
+        {"op":"edit_node","board":source,"nodeId":"@task","change":{"kind":"create_list","headers":["要点"],"rows":[["重点"]]}},
+        {"op":"assign_tags","target":{"kind":"node","board":source,"nodeId":"@task"},"add":["color_green"]}
+    ])).unwrap();
+    commit_at(&lib.0, &seed).unwrap();
+    let mut f = storage::load_board(&lib.0, &p, &a).unwrap();
+    let row = f.nodes[0].extra["checklist"]["rows"][0]["id"].clone();
+    f.nodes[0].extra.get_mut("checklist").unwrap()["rows"][0]["cells"][0]["image"] =
+        json!("opaque image");
+    f.nodes[0]
+        .extra
+        .insert("pocketId".into(), json!("origin_phone_only"));
+    f.nodes[0].extra.insert(
+        "marks".into(),
+        json!([{"id":"original","quote":"重点","points":[],"cell":{"rowId":row,"column":0}}]),
+    );
+    storage::save_board(&lib.0, &f).unwrap();
+    let read = |id: &str| fs::read(storage::board_file(&lib.0, &p, id)).unwrap();
+    let original = read(&a);
+    let before = read(&b);
+    let copy=stage(&lib,json!([
+        {"op":"copy_node","sourceBoard":source,"board":target,"nodeId":f.nodes[0].id,"key":"@copy"},
+        {"op":"edit_node","board":target,"nodeId":"@copy","change":{"kind":"heat_label","name":"归档"}}
+    ])).unwrap();
+    assert_eq!(read(&b), before);
+    let receipt = commit_at(&lib.0, &copy).unwrap();
+    let saved = storage::load_board(&lib.0, &p, &b).unwrap();
+    let node = &saved.nodes[0];
+    assert_ne!(node.id, f.nodes[0].id);
+    assert!(!node.extra.contains_key("pocketId"));
+    let copy_row = &node.extra["checklist"]["rows"][0];
+    assert_ne!(copy_row["id"], row);
+    assert_eq!(copy_row["cells"][0]["image"], "opaque image");
+    assert_eq!(node.extra["marks"][0]["cell"]["rowId"], copy_row["id"]);
+    assert_ne!(node.extra["marks"][0]["id"], "original");
+    let layout = project_canvas::read(&lib.0, &storage::read_index(&lib.0).unwrap()).unwrap();
+    assert!(layout
+        .tags
+        .assigned(&format!("{p}/{b}/{}", node.id))
+        .unwrap()
+        .contains("color_green"));
+    let doc = node.docs.iter().find(|d| d.title == "原稿").unwrap();
+    assert_eq!(
+        documents::read_payload(&lib.0, &p, &b, &doc.path)
+            .unwrap()
+            .markdown,
+        "原文"
+    );
+    assert_eq!(read(&a), original);
+    undo_at(&lib.0, &receipt.id).unwrap();
+    assert_eq!(read(&b), before);
+    assert_eq!(read(&a), original);
+}
+
+#[test]
+fn node_edits_fit_verified_picture_and_undo_without_leaking_image_bytes() {
+    let lib = Library::new();
+    let p = storage::create_project(&lib.0, "图片测试").unwrap().id;
+    let b = storage::create_board(&lib.0, &p, "清单").unwrap().id;
+    let board = json!({"projectId":p,"boardId":b});
+    let seed = stage(&lib, json!([
+        {"op":"create_node","board":board,"key":"@list","fields":{"title":"行程"}},
+        {"op":"edit_node","board":board,"nodeId":"@list","change":{"kind":"create_list","headers":["凭据"],"widths":[65],"rows":[["车票"]]}}
+    ])).unwrap();
+    commit_at(&lib.0, &seed).unwrap();
+    let mut original = storage::load_board(&lib.0, &p, &b).unwrap();
+    let png = include_bytes!("../../icons/128x128.png");
+    let image = documents::prepare_image(png.to_vec(), "隔离图片".into()).unwrap();
+    for (path, bytes) in image.files {
+        sync::atomic_bytes(&lib.0.join(format!("{p}/{b}/{path}")), &bytes).unwrap();
+    }
+    let node = &mut original.nodes[0];
+    let id = node.id.clone();
+    let row = node.extra["checklist"]["rows"][0]["id"].clone();
+    let index = node.docs.len();
+    node.docs.push(image.reference);
+    storage::save_board(&lib.0, &original).unwrap();
+    let path = storage::board_file(&lib.0, &p, &b);
+    let before = fs::read(&path).unwrap();
+    let plan = stage(&lib, json!([
+        {"op":"edit_node","board":board,"nodeId":id,"change":{"kind":"cell","column":0,"rowId":row,"image":{"nodeId":id,"docIndex":index}}}
+    ])).unwrap();
+    assert!(!serde_json::to_string(&plan.plan).unwrap().contains("base64"));
+    let receipt = commit_at(&lib.0, &plan).unwrap();
+    let saved = storage::load_board(&lib.0, &p, &b).unwrap();
+    let list = &saved.nodes[0].extra["checklist"];
+    assert_eq!(list["widths"][0].as_f64(), Some(148.));
+    assert_eq!(list["rows"][0]["height"].as_f64(), Some(164.));
+    assert_eq!(list["rows"][0]["cells"][0]["text"], "车票");
+    let data = list["rows"][0]["cells"][0]["image"].as_str().unwrap();
+    assert_eq!(STANDARD.decode(data.strip_prefix("data:image/png;base64,").unwrap()).unwrap(), png.as_slice());
+    undo_at(&lib.0, &receipt.id).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+}

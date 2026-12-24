@@ -8,8 +8,8 @@ export function SyncSettings() {
     if(!config)return;
     try{setError('');setConfig(await saveSyncSettings({...config,enabled},password));setPassword('');if(enabled)await runDesktopSync();}catch(e){setError(String(e));}
   };
-  return <details className="settings-section settings-disclosure sync-settings">
-    <summary><span>跨设备同步</span><span className="settings-summary-value">{status.pendingProjection || status.conflicts.length ? '需要处理' : error ? '未配置' : status.busy ? '同步中' : config?.enabled ? '已开启' : '未开启'}</span></summary>
+  return <details open className="settings-section settings-disclosure sync-settings">
+    <summary><span>WebDAV</span><span className="settings-summary-value">{status.pendingProjection || status.conflicts.length ? '需要处理' : error ? '未配置' : status.busy ? '同步中' : config?.enabled ? '已开启' : '未开启'}</span></summary>
     <div className="sync-settings-body">
     <p className="settings-hint">将白板、文档、知识库和附件同步到你自己的 WebDAV；各设备使用相同的同步库标识。</p>
     {config&&<>

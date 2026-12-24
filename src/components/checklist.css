@@ -383,7 +383,7 @@ html.motion-off .cl-track span {
   white-space: nowrap;
   user-select: none;
 }
-.ink-tools button, .ink-color {
+.ink-tools button {
   display: inline-flex;
   height: 30px;
   align-items: center;
@@ -398,7 +398,7 @@ html.motion-off .cl-track span {
   font: inherit;
   transition: background var(--dur-fast), color var(--dur-fast);
 }
-.ink-tools button:is(:hover, [aria-pressed='true']), .ink-color:hover {
+.ink-tools button:is(:hover, [aria-pressed='true']) {
   background: var(--accent-soft);
   color: var(--accent);
 }
@@ -410,21 +410,25 @@ html.motion-off .cl-track span {
   color: var(--bg-node);
 }
 .ink-done:hover { filter: brightness(1.1); }
-.ink-color { position: relative; margin: 0 3px; }
-.ink-color span {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 1px #0002, 0 0 0 2px var(--bg-node), 0 0 0 3px var(--border-color);
-}
-.ink-color:focus-within { outline: 2px solid var(--accent); }
-.ink-color input {
+.ink-palette .selection-highlight-colors {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  cursor: pointer;
+  inset: calc(100% + 4px) 0 auto auto;
+  width: 188px;
+  padding: 10px;
+  gap: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  box-shadow: var(--shadow-node-hover);
+  background: var(--bg-node);
+}
+.is-above .ink-palette .selection-highlight-colors { top: auto; bottom: calc(100% + 4px); }
+.selection-highlight .ink-palette .selection-highlight-colors { right: auto; left: 0; }
+.ink-palette .selection-highlight-colors button.highlight-swatch {
+  height: 19px;
+  width: 19px;
+  border-radius: 50%;
+  padding: 0;
+  border: 1px solid #0001;
 }
 .node-card:has(.ink):hover:not(.is-editing) { transform: none; }
 .ink-pin {

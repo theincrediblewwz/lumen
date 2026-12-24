@@ -1,4 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useState } from 'react';
+import { Palette, Cloud, HardDrive, PenLine, X } from 'lucide-react';
+import { useModalFocus } from './useModalFocus';
 import { createPortal } from 'react-dom';
 import type { Settings, ThemeName, GlassMode, FolderFavoriteEffect } from '../settings';
 import { SyncSettings } from './SyncSettings';
@@ -22,10 +24,10 @@ const FOLDER_FAVORITE_EFFECTS: { id: FolderFavoriteEffect; label: string }[] = [
   { id: 'waves', label: '海浪' },
 ];
 
-/**
- * 设置面板：主题、液态玻璃开关与通透度/模糊、动画开关。
- * 以玻璃卡片形式居中浮出；点击遮罩或 Esc 关闭。
- */
+const PAGES = [
+  ['外观', Palette], ['编辑与 AI', PenLine], ['本地存储', HardDrive], ['跨设备同步', Cloud],
+] as const;
+
 export function SettingsPanel({
   settings,
   platform,
@@ -45,23 +47,8 @@ export function SettingsPanel({
 }) {
   const isMac = platform === 'macos';
   const effectiveGlassMode = !settings.glass || (settings.glassMode === 'native' && !isMac) ? 'off' : settings.glassMode;
-  const card = useRef<HTMLDivElement>(null);
-  const close = useRef(onClose); close.current = onClose;
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    card.current?.querySelector<HTMLButtonElement>('.settings-close')?.focus();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); close.current(); }
-      if (event.key === 'Tab') {
-        const controls = Array.from(card.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),summary,select:not(:disabled),a[href]') ?? []).filter(el => el.getClientRects().length > 0);
-        const first = controls[0], last = controls[controls.length - 1];
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => { window.removeEventListener('keydown', onKey, true); previous?.focus(); };
-  }, []);
+  const [section, show] = useState(0);
+  const card = useModalFocus(onClose);
 
   return createPortal(
     <div className="settings-overlay" onMouseDown={onClose}>
@@ -73,25 +60,24 @@ export function SettingsPanel({
         aria-label="设置"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <div className="settings-head">
+        <div className="settings-rail">
           <h2>设置</h2>
-          <button type="button" className="settings-close" title="关闭 (Esc)" onClick={onClose}>
-            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-            </svg>
-          </button>
+          <nav aria-label="设置分类">
+            {PAGES.map(([name, Icon], i) =>
+              <button key={name} type="button" onClick={() => show(i)} aria-current={section === i ? 'page' : undefined}>
+                <Icon size={16} aria-hidden="true"/>{name}
+              </button>)}
+          </nav>
         </div>
-
-        <div className="settings-body">
-        <BoardWriteSettings/>
-        <section className="settings-section settings-storage">
-          <div className="settings-row"><h3 className="settings-label">保存位置</h3><button type="button" className="btn" disabled={storageBusy} onClick={onChooseStorage}>更改目录</button></div>
-          <p className="settings-storage-path" title={storageRoot ?? undefined}>{storageRoot ?? '尚未选择保存目录'}</p>
-          <p className="settings-hint">白板、文档和知识库共用此目录；知识库保存在其中的 knowledge 文件夹。切换目录时，原资料留在原处。</p>
-        </section>
+        <div className="settings-page">
+          <div className="settings-head">
+            <h2>{PAGES[section][0]}</h2>
+            <button type="button" className="settings-close" title="关闭 (Esc)" aria-label="关闭设置" onClick={onClose}><X size={17}/></button>
+          </div>
+          <div className="settings-body" hidden={section !== 0}>
         <section className="settings-section">
           <h3 className="settings-label">主题</h3>
-          <div className="seg" role="group" aria-label="主题">
+          <div className="seg theme-choices" role="group" aria-label="主题">
             {THEMES.map((t) => (
               <button
                 key={t.id}
@@ -100,7 +86,7 @@ export function SettingsPanel({
                 className={`seg-btn${settings.theme === t.id ? ' is-active' : ''}`}
                 onClick={() => onChange({ theme: t.id })}
               >
-                {t.label}
+                <i data-paper={t.id} aria-hidden="true"/>{t.label}
               </button>
             ))}
           </div>
@@ -113,11 +99,11 @@ export function SettingsPanel({
               <button key={id} type="button" aria-pressed={settings.folderFavoriteEffect === id}
                 className={`seg-btn${settings.folderFavoriteEffect === id ? ' is-active' : ''}`}
                 onClick={() => onChange({ folderFavoriteEffect: id })}>
-                {label}
+                <i data-favorite={id} aria-hidden="true"/>{label}
               </button>
             ))}
           </div>
-          <p className="settings-hint">海浪水位随文件夹内的收藏比例升降，全部收藏时水位为 80%。</p>
+          <p className="settings-hint">{settings.folderFavoriteEffect === 'waves' ? '海浪水位反映收藏比例，全部收藏时水位为 80%。' : '文件夹内有收藏时显示。'}</p>
         </section>
 
         <details className="settings-section settings-disclosure">
@@ -175,6 +161,23 @@ export function SettingsPanel({
 
         <section className="settings-section">
           <div className="settings-row">
+            <span className="settings-label">动画</span>
+            <button
+              type="button"
+              className={`switch${settings.motion ? ' is-on' : ''}`}
+              role="switch"
+              aria-label="动画"
+              aria-checked={settings.motion}
+              onClick={() => onChange({ motion: !settings.motion })}
+            >
+              <span className="switch-knob" />
+            </button>
+          </div>
+        </section>
+          </div>
+          <div className="settings-body" hidden={section !== 1}>
+        <section className="settings-section">
+          <div className="settings-row">
             <span className="settings-label">自动识别公式</span>
             <button
               type="button"
@@ -192,22 +195,18 @@ export function SettingsPanel({
           </p>
         </section>
 
-        <section className="settings-section">
-          <div className="settings-row">
-            <span className="settings-label">动画</span>
-            <button
-              type="button"
-              className={`switch${settings.motion ? ' is-on' : ''}`}
-              role="switch"
-              aria-label="动画"
-              aria-checked={settings.motion}
-              onClick={() => onChange({ motion: !settings.motion })}
-            >
-              <span className="switch-knob" />
-            </button>
+            <BoardWriteSettings/>
           </div>
+          <div className="settings-body" hidden={section !== 2}>
+        <section className="settings-section settings-storage">
+          <div className="settings-row"><h3 className="settings-label">保存位置</h3><button type="button" className="btn" disabled={storageBusy} onClick={onChooseStorage}>更改目录</button></div>
+          <p className="settings-storage-path" title={storageRoot ?? undefined}>{storageRoot ?? '尚未选择保存目录'}</p>
+          <p className="settings-hint">白板、文档和知识库共用这个目录。切换后，原资料仍保留在原处。</p>
         </section>
-        <SyncSettings key={storageRoot ?? ''} />
+          </div>
+          <div className="settings-body" hidden={section !== 3}>
+            <SyncSettings key={storageRoot ?? ''} />
+          </div>
         </div>
       </div>
     </div>,

@@ -1,3 +1,4 @@
+const { followPath } = require('./titlebar-qa.cjs');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const{chromium,webkit}=require(process.env.LSQ_PLAYWRIGHT_MODULE||'playwright');
 const base=process.env.LSQ_UI_URL||'http://127.0.0.1:5198',output=process.env.LSQ_UI_EVIDENCE||'output/playwright';fs.mkdirSync(output,{recursive:true});let browser,page;const errors=[],checks=[];
@@ -7,7 +8,7 @@ const state=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('lumen.fixture
 async function shot(name){await page.screenshot({path:path.join(output,name+'.png'),animations:'disabled'});}
 async function upload(){await page.getByLabel('选择 Markdown 文件',{exact:true}).setInputFiles({name:'学习对话.md',mimeType:'text/markdown',buffer:Buffer.from(original)});await page.waitForFunction(()=>document.querySelector('textarea[aria-label="对话原文"]').value.includes('完整原文'));assert.equal(await page.getByLabel('对话原文',{exact:true}).inputValue(),original.replace(/\r\n/g,'\n'));}
 async function analyse(){await page.getByRole('button',{name:'分析并预览',exact:true}).click();await page.getByRole('region',{name:'树结构预览'}).waitFor();}
-async function newBoard(){const parent=page.getByRole('navigation',{name:'项目路径'}).getByRole('button',{name:'桌面夹',exact:true});if(await parent.count())await parent.click();await page.getByRole('button', { name: '新建', exact: true }).click();await page.getByText('从对话新建白板…',{exact:true}).click();await page.getByRole('dialog').waitFor();}
+async function newBoard(){if(await page.locator('.board-canvas-live').isVisible())await followPath(page, '桌面夹');await page.getByRole('button', { name: '新建', exact: true }).click();await page.getByText('从对话新建白板…',{exact:true}).click();await page.getByRole('dialog').waitFor();}
 async function existing(){await page.getByRole('button',{name:'菜单',exact:true}).click();await page.getByRole('menuitem',{name:'导入',exact:true}).click();await page.getByRole('menuitem',{name:'对话 → 当前白板…',exact:true}).click();await page.getByRole('dialog').waitFor();}
 (async()=>{
  const engine=process.env.LSQ_UI_BROWSER||'chromium';browser=await(engine==='webkit'?webkit:chromium).launch({headless:true,...(engine==='chromium'&&process.env.LSQ_UI_CHANNEL?{channel:process.env.LSQ_UI_CHANNEL}:{})});const context=await browser.newContext({viewport:{width:1180,height:820}});page=await context.newPage();page.setDefaultTimeout(12000);page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});

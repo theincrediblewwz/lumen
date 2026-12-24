@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUp, ArrowUpRight, ListChecks, Settings2, Sparkles, Square, Undo2, X } from 'lucide-react';
+import { ChatMark, ChatSurface } from './ChatSurface';
+import { useEffect, useRef, useState } from 'react';
+import { BookOpen, ArrowUpRight, ListChecks, Settings2, Undo2, X } from 'lucide-react';
 import { loadAiSettingsDeferred, isAiConfigured, resolveAiCredentials } from '../ai/aiSettings';
 import { streamChatAgentic, type StreamHandle } from '../ai/aiClient';
 import type { ChatMessage } from '../ai/provider';
@@ -104,8 +105,7 @@ export function WorkspaceAssistant({ open, scope, context, onClose, onOpenLocati
     if (entries.length) setMessage('已更新共享范围，下一条消息将开启新的上下文');
   }
 
-  async function send(event: FormEvent) {
-    event.preventDefault();
+  async function send() {
     if (running || working || plan || !scope || !input.trim()) return;
     const settings = loadAiSettingsDeferred();
     if (!isAiConfigured(settings)) {
@@ -284,7 +284,7 @@ export function WorkspaceAssistant({ open, scope, context, onClose, onOpenLocati
         }
       }}>
         <header className="workspace-ai-head">
-          <span className="workspace-ai-mark"><Sparkles size={19} aria-hidden="true" /></span>
+          <ChatMark />
           <div className="workspace-ai-heading">
             <h2 id="workspace-ai-title" ref={heading} tabIndex={-1}>AI 工作区</h2>
             <p>{[context.project?.path, context.board?.name].filter(Boolean).join(' / ') || '项目首页'}</p>
@@ -297,7 +297,32 @@ export function WorkspaceAssistant({ open, scope, context, onClose, onOpenLocati
             onCancel={() => setSettingsOpen(false)} onBusyChange={setSettingsBusy} />
         </div> : <div className={plan ? 'workspace-ai-body is-reviewing' : 'workspace-ai-body'}>
           <section className="workspace-ai-conversation" aria-label="工作区对话">
-            <div ref={scroller} className="workspace-ai-messages">
+            <ChatSurface scope="workspace" scrollRef={scroller} inputRef={textarea}
+              active={open} running={running} disableSend={working || !!plan || !scope}
+              text={input} setText={setInput} placeholder="告诉 AI 你想做什么…"
+              actions={<div className="workspace-ai-scope">
+                <span title="发送时，目录、标签与授权内容会发往所选模型">
+                  {share ? '白板与目录' : '目录与标签'}
+                </span>
+                <label className="workspace-ai-share" title="允许模型按需读取已有节点、连线和附件正文">
+                  <input type="checkbox" aria-label="允许读取现有白板的节点、连线和附件正文"
+                    checked={share} disabled={working || running || !!plan}
+                    onChange={event => toggleShare(event.target.checked)} />
+                  <BookOpen size={14} aria-hidden="true"/>读取正文<i aria-hidden="true"/>
+                </label>
+              </div>}
+              send={() => void send()} stop={stop} tools={<>
+            {latest && <div className="workspace-ai-receipt">
+              <span>已应用 {latest.changeCount} 项</span>
+              <div className="workspace-ai-links">
+                {latest.destinations.slice(0, 8).map(item => <button key={item.boardId ?? item.projectId} type="button" className="workspace-ai-link" disabled={working || running} onClick={() => {
+                  onClose();
+                  onOpenLocation(item);
+                }}>{item.name}<ArrowUpRight size={13} /></button>)}
+              </div>
+              <button type="button" className="workspace-ai-link" disabled={working || running || !!plan} onClick={() => void undo()}><Undo2 size={15} /> 撤销上一批</button>
+            </div>}
+            </>}>
               {!entries.length && <div className="workspace-ai-welcome">
                 <h3>一起整理你的白板</h3>
                 <p>可以指定上级项目、组织主题和分支、添加标签与子流程。</p>
@@ -309,35 +334,7 @@ export function WorkspaceAssistant({ open, scope, context, onClose, onOpenLocati
               {entries.map((row, index) => row.text && <div key={index} className={`workspace-ai-message is-${row.role}`}>
                 {row.role === 'user' ? <div className="workspace-ai-user-text">{row.text}</div> : <MarkdownView value={row.text} />}
               </div>)}
-            </div>
-            {latest && <div className="workspace-ai-receipt">
-              <span>已应用 {latest.changeCount} 项</span>
-              <div className="workspace-ai-links">
-                {latest.destinations.slice(0, 8).map(item => <button key={item.boardId ?? item.projectId} type="button" className="workspace-ai-link" disabled={working || running} onClick={() => {
-                  onClose();
-                  onOpenLocation(item);
-                }}>{item.name}<ArrowUpRight size={13} /></button>)}
-              </div>
-              <button type="button" className="workspace-ai-link" disabled={working || running || !!plan} onClick={() => void undo()}><Undo2 size={15} /> 撤销上一批</button>
-            </div>}
-            <form className="workspace-ai-compose" onSubmit={event => void send(event)}>
-              <label className="workspace-ai-share">
-                <input type="checkbox" checked={share} disabled={working || running || !!plan} onChange={event => toggleShare(event.target.checked)} />
-                允许读取现有白板的节点、连线和附件正文
-              </label>
-              <p className="workspace-ai-disclosure">发送时，资料库目录、标签和允许读取的内容可能发往所选模型。</p>
-              <div className="workspace-ai-input-wrap">
-                <textarea ref={textarea} aria-label="输入工作区请求" placeholder="告诉 AI 你想做什么…" value={input} onChange={event => setInput(event.target.value)}
-                  onKeyDown={event => {
-                    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                      event.preventDefault();
-                      event.currentTarget.form?.requestSubmit();
-                    }
-                  }} />
-                {running ? <button type="button" className="workspace-ai-send" aria-label="停止生成" onClick={stop}><Square size={17} /></button>
-                  : <button type="submit" className="workspace-ai-send" disabled={!input.trim() || working || !!plan || !scope} aria-label="发送工作区请求"><ArrowUp size={20} /></button>}
-              </div>
-            </form>
+            </ChatSurface>
           </section>
           {plan && <aside className="workspace-ai-plan" aria-label="待确认方案">
             <header><ListChecks size={18}/><h3>待确认方案</h3><span>{plan.changes.length} 项变更</span></header>

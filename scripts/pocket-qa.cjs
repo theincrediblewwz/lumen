@@ -1,3 +1,4 @@
+const { boardTool } = require('./titlebar-qa.cjs');
 const base = process.env.LSQ_UI_URL || 'http://127.0.0.1:5198';
 const { webkit } = require(process.env.LSQ_PLAYWRIGHT_MODULE || 'playwright');
 const assert = require('node:assert/strict');
@@ -32,7 +33,7 @@ const assert = require('node:assert/strict');
     const node = page.locator('.canvas-world .node-card').filter({ hasText: '研究进度' }).first();
     const more = cl.getByRole('button', { name: '清单操作' });
     const item = (name) => page.getByRole('menuitem', { name, exact: true });
-    const undo = () => page.getByRole('button', { name: '撤销', exact: true }).click();
+    const undo = () => boardTool(page, '撤销');
     assert.equal(await cl.getByRole('button').count(), 1);
     assert.equal(
       await cl

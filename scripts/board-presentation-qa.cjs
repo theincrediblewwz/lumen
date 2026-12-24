@@ -1,3 +1,4 @@
+const { boardTool } = require('./titlebar-qa.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -192,10 +193,10 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'board-presentation
     await body.waitFor();
     assert.equal(await body.evaluate(el => getComputedStyle(el).fontSize), '28px');
 
-    await canvas.getByRole('button', { name: '撤销', exact: true }).click();
+    await boardTool(page, '撤销');
     await waitSaved('appearance', null);
     assert.equal(await card('overlap').getAttribute('data-node-effect'), null);
-    await canvas.getByRole('button', { name: '重做', exact: true }).click();
+    await boardTool(page, '重做');
     await waitSaved('appearance', settings);
     await page.evaluate(() => localStorage.removeItem('lumen.fixture-navigation'));
     await page.reload();

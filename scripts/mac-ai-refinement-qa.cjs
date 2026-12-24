@@ -1,3 +1,4 @@
+const { followPath, boardTool } = require('./titlebar-qa.cjs');
 // Actual components, isolated browser context, synthetic native storage, no Provider calls.
 const { createRequire } = require('node:module');
 const { mkdirSync, writeFileSync } = require('node:fs');
@@ -26,19 +27,18 @@ async function profileState(page) { return page.evaluate(async () => { const { l
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   const fixture = mode => `${base}/scripts/knowledge-ui-fixture.html?platform=macos&mode=${mode}&project=project&board=board&name=Mac学习白板`;
   const projects = () => page.locator('.project-tile.is-project').filter({ hasText: '桌面夹' });
-  const breadcrumb = name => page.getByRole('navigation', { name: '项目路径' }).getByRole('button', { name, exact: true });
-  const isOpen = () => breadcrumb('桌面夹').isVisible();
+  const isOpen = () => page.locator('.board-canvas-live').isVisible();
   await page.goto(fixture('main') + '&nodes=1'); await page.locator('.titlebar.is-mac').waitFor();
   await projects().dblclick();
   await click(page, page.locator('.project-tile.is-board').filter({ hasText: '合成学习白板' }));
   await page.locator('.node-card').waitFor();
   await theme(page, 'paper'); await shot(page, '04-after-board');
-  await breadcrumb('桌面夹').click();
+  await followPath(page, '桌面夹');
   await page.locator('.project-canvas[data-folder-id="project"]').waitFor();
   assert.equal(await page.locator('.node-card').count(), 0);
   await page.locator('.project-tile.is-board').getByRole('button', { name: '合成学习白板', exact: true }).click();
   await page.locator('.node-card').waitFor();
-  assert.equal(await page.getByRole('navigation', { name: '项目路径' }).getByText('合成学习白板', { exact: true }).count(), 1);
+  assert.equal(await page.getByRole('tab', { name: '合成学习白板', exact: true, selected: true }).count(), 1);
   checks.push('parent breadcrumb returns to the project canvas and the board reopens with its content');
   let box = await page.locator('.board-canvas-live').boundingBox();
   await page.mouse.move(box.x + 30, box.y + 500); await page.mouse.down(); await page.mouse.move(box.x + 90, box.y + 510, { steps: 8 }); await page.mouse.up();
@@ -48,7 +48,7 @@ async function profileState(page) { return page.evaluate(async () => { const { l
   const node = await page.locator('.node-card').boundingBox();
   await page.mouse.move(node.x + 60, node.y + 24); await page.mouse.down(); await page.mouse.move(node.x + 100, node.y + 45, { steps: 8 }); await page.mouse.up();
   assert.equal(await isOpen(), true);
-  await click(page, page.locator('.canvas-toolbar button:not(:disabled)').last());
+  await boardTool(page, '适配全部内容到屏幕');
   assert.equal(await isOpen(), true);
   await page.locator('.board-canvas-live').click({ button: 'right', position: { x: 30, y: 500 } }); await page.locator('.ctx-menu').waitFor();
   assert.equal(await isOpen(), true); await page.keyboard.press('Escape'); await page.locator('.ctx-menu').waitFor({ state: 'detached' });

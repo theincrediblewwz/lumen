@@ -1,3 +1,4 @@
+const { showPath, followPath, mainAction } = require('./titlebar-qa.cjs');
 // Exercise the real desktop application with an isolated, synthetic storage bridge.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -20,9 +21,8 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'mac-ui-evidence');
   const arrow = (from, to) => page.getByRole('button', { name: `${from} → ${to}`, exact: true });
   // A horizontal or vertical SVG path has zero height or width before its stroke is applied.
   const waitArrow = line => line.waitFor({ state: 'attached' });
-  const crumb = name => page.getByRole('navigation', { name: '项目路径' }).getByRole('button', { name, exact: true });
   const canvas = () => page.locator('.project-canvas');
-  const trail = () => page.locator('.project-path [aria-current=page]').innerText();
+  const trail = () => page.locator('.project-path [aria-current=page]').textContent();
   const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('lumen.fixture-navigation')));
   const menuItem = name => page.getByRole('menuitem', { name, exact: true });
   const branches = owner => page.locator(`.project-tile[data-preview-owner="${owner}"]`);
@@ -57,20 +57,21 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'mac-ui-evidence');
   }), endpoint);
   const watchNavigation = () => page.evaluate(() => new Promise(resolve => {
     const frames = [];
-    const end = performance.now() + 720;
+    const host = document.querySelector('.workspace');
+    const outgoing = host.firstElementChild;
+    const end = performance.now() + 1200;
     function read(now) {
-      const host = document.querySelector('.workspace'), phase = host?.dataset.canvasNavigation;
-      const canvas = host?.firstElementChild;
-      if (phase && canvas) frames.push({ phase, opacity: Number(getComputedStyle(canvas).opacity) });
-      if (now < end) requestAnimationFrame(read); else resolve(frames);
+      const canvas = host.firstElementChild;
+      if (canvas !== outgoing) frames.push(canvas ? Number(getComputedStyle(canvas).opacity) : 0);
+      if (now < end && frames.length < 24) requestAnimationFrame(read); else resolve(frames);
     }
     requestAnimationFrame(read);
   }));
   const assertTransition = frames => {
-    for (const phase of ['leaving', 'entering']) {
-      const samples = frames.filter(frame => frame.phase === phase && frame.opacity > 0 && frame.opacity < 1);
-      assert.ok(new Set(samples.map(sample => sample.opacity)).size >= 3, JSON.stringify(frames));
-    }
+    // The new canvas fades in immediately, without blanking the old one first.
+    assert.ok(frames.every(opacity => opacity >= .9), JSON.stringify(frames));
+    assert.ok(new Set(frames.filter(opacity => opacity < 1)).size >= 3, JSON.stringify(frames));
+    assert.equal(frames.at(-1), 1);
   };
   const point = async (locator, offsetY = 32) => {
     const rect = await locator.boundingBox();
@@ -125,7 +126,7 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'mac-ui-evidence');
     await menuItem('新建项目').waitFor();
     assert.equal(await menuItem('新建白板').count(), 0);
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: '设置', exact: true }).click();
+    await mainAction(page, '设置…');
     await page.locator('.settings-card').waitFor(); await page.keyboard.press('Escape');
     check('legacy projects appear on the root canvas; creation stays in the canvas and the top menu keeps import and export');
 
@@ -182,7 +183,7 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'mac-ui-evidence');
     await branches('project-other').getByRole('button', { name: '另一项目的白板', exact: true }).click();
     await page.locator('.board-canvas-live').waitFor();
     assert.equal(await trail(), '另一项目的白板');
-    await crumb('项目首页').click();
+    await followPath(page, '项目首页');
     await folder('桌面夹').waitFor();
     assert.deepEqual(await positions(), originals);
     assert.equal(await allBranches().count(), 0);
@@ -301,16 +302,16 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'mac-ui-evidence');
     await newItem('board', '最深白板');
     await board('最深白板').click(); await page.locator('.board-canvas-live').waitFor();
     assert.equal(await trail(), '最深白板');
-    assert.equal(await crumb('阅读资料').count(), 1);
+    assert.equal(await (await showPath(page)).getByRole('button', { name: '阅读资料', exact: true }).count(), 1);
     const returning = watchNavigation();
-    await crumb('桌面夹').click(); await board('补充白板').waitFor();
+    await followPath(page, '桌面夹'); await board('补充白板').waitFor();
     assertTransition(await returning);
     assert.equal(await page.locator('.project-canvas-world').getAttribute('style'), transform);
     assert.deepEqual(await positions(), parentPositions);
     assert.deepEqual((await saved()).layout.boards.project.board, boardPosition);
-    check('project entry and breadcrumb return fade out and in over multiple frames; returning restores the pan, zoom, and tile layout exactly');
+    check('project entry and breadcrumb return keep content visible and fade in over multiple frames; returning restores the pan, zoom, and tile layout exactly');
 
-    await crumb('项目首页').click();
+    await followPath(page, '项目首页');
     await folder('桌面夹').click();
     await settled('project');
     assert.equal(await branches('project').locator('.project-preview-open').count(), 4);
@@ -365,7 +366,7 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'mac-ui-evidence');
     await deep.press('Space'); await settled(deepest.id);
     await deepPreview.click(); await page.locator('.board-canvas-live').waitFor();
     assert.equal(await trail(), '最深白板');
-    await crumb('项目首页').click(); await folder('桌面夹').waitFor();
+    await followPath(page, '项目首页'); await folder('桌面夹').waitFor();
     assert.equal(await allBranches().count(), 0);
     check('nested folders expand on the same canvas, animate their own spokes, and collapse a level without changing positions or saved content');
 
@@ -374,14 +375,14 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'mac-ui-evidence');
     await reading.dblclick();
     await folder('第三层').waitFor();
     assert.equal(await trail(), '阅读资料');
-    await crumb('项目首页').click();
+    await followPath(page, '项目首页');
     await folder('桌面夹').waitFor();
     assert.equal(await allBranches().count(), 0);
     await folder('桌面夹').dblclick();
     await folder('阅读资料').waitFor();
     check('project previews show saved directional arrows, bends and rendered names; double-clicking opens the real folder');
 
-    await crumb('项目首页').click();
+    await followPath(page, '项目首页');
     const moving = await point(folder('另一项目')), destination = await point(folder('桌面夹'));
     await page.mouse.move(moving.x, moving.y); await page.mouse.down();
     await page.mouse.move(destination.x, destination.y, { steps: 12 });
@@ -395,11 +396,11 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'mac-ui-evidence');
     await folder('另一项目').dblclick(); await board('另一项目的白板').waitFor();
     check('reparenting preserves content and hides arrows across levels; folders can also connect inside a project');
 
-    await crumb('桌面夹').click();
+    await followPath(page, '桌面夹');
     await folder('另一项目').click({ button: 'right' });
     await menuItem('移到项目…').click(); await menuItem('项目首页').click();
     await folder('另一项目').waitFor({ state: 'detached' });
-    await crumb('项目首页').click(); await folder('另一项目').waitFor();
+    await followPath(page, '项目首页'); await folder('另一项目').waitFor();
     await waitArrow(rootArrow);
     await folder('桌面夹').click({ button: 'right' });
     assert.equal(await menuItem('先移出子项目再删除').isEnabled(), false);
@@ -437,12 +438,12 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'mac-ui-evidence');
     });
     await favorite('白板', '最深白板').click();
     assert.equal(await favorite('白板', '最深白板').getAttribute('aria-pressed'), 'true');
-    await crumb('桌面夹').click();
+    await followPath(page, '桌面夹');
     await favorite('白板', '合成学习白板').click();
     await favorite('项目', '阅读资料').click();
     const boardStar = await favoriteStyle(favorite('白板', '合成学习白板'));
     const folderStar = await favoriteStyle(favorite('项目', '阅读资料'));
-    await crumb('项目首页').click();
+    await followPath(page, '项目首页');
     await folder('桌面夹').click();
     await settled('project');
     const previewStar = name => allBranches().filter({ has: page.getByRole('button', { name, exact: true }) }).getByRole('img', { name: '已收藏', exact: true });
@@ -457,7 +458,7 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'mac-ui-evidence');
     const settings = page.getByRole('dialog', { name: '设置', exact: true });
     const effects = settings.getByRole('group', { name: '文件夹收藏特效' });
     const closeSettings = () => page.keyboard.press('Escape');
-    const openSettings = () => page.getByRole('button', { name: '设置', exact: true }).click();
+    const openSettings = () => mainAction(page, '设置…');
     assert.equal(await glow(folder('桌面夹')).count(), 1);
     assert.equal(await glow(reading).count(), 1);
     assert.equal(await glow(folder('第三个项目')).count(), 0);
@@ -663,7 +664,7 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'mac-ui-evidence');
         const { DEFAULT_SETTINGS, applySettings } = await import('/src/settings.ts');
         applySettings({ ...DEFAULT_SETTINGS, theme, glass: false }, 'macos');
       }, theme);
-      for (const name of ['设置', '菜单', '新建']) {
+      for (const name of ['当前路径', '菜单', '新建']) {
         const box = await design.getByRole('button', { name, exact: true }).boundingBox();
         assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= 721 && box.y + box.height <= 481);
       }

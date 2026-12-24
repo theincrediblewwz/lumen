@@ -20,8 +20,9 @@
 }
 
 .titlebar-navigation {
+  position: relative;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   flex: 1 1 auto;
   min-width: 0;
@@ -31,16 +32,56 @@
   user-select: none;
 }
 
-.project-path {
-  position: relative;
+.project-path-picker {
   display: flex;
   align-items: center;
-  min-width: 0;
-  height: 26px;
-  padding-left: 11px;
+  padding-left: 9px;
   border-left: 1px solid var(--border-color);
+}
+
+.project-path-toggle {
+  gap: 6px;
+  padding: 0 8px;
+  height: 30px;
+  font: inherit;
   font-size: 13px;
   white-space: nowrap;
+}
+
+.project-path-toggle[aria-expanded="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.project-path-toggle svg:last-child { transition: transform var(--dur-fast) var(--ease-standard); }
+.project-path-toggle[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+
+.project-path {
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 8px;
+  display: flex;
+  align-items: center;
+  width: max-content;
+  max-width: calc(100% - 8px);
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-node);
+  box-shadow: var(--shadow-node-hover);
+  font-size: 13px;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+  transform-origin: 32px top;
+  transition: transform var(--dur-fast) var(--ease-standard), opacity var(--dur-fast) var(--ease-standard), visibility 0s;
+}
+
+.project-path[aria-hidden="true"] {
+  visibility: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-4px) scale(.98);
+  transition-delay: 0s, 0s, var(--dur-fast);
 }
 
 .project-path-scroll,
@@ -703,7 +744,9 @@
   .titlebar-logo { gap: 0; }
   .titlebar-logo span { display: none; }
   .titlebar-navigation { margin-left: 5px; gap: 4px; }
-  .project-path { padding-left: 4px; font-size: 12px; }
+  .project-path { left: 0; max-width: calc(100vw - 144px); font-size: 12px; }
+  .project-path-picker { padding-left: 3px; }
+  .project-path-toggle span { display: none; }
   .project-path-segment button { padding-inline: 5px; }
   .project-path .project-path-start { inset-inline-start: 1px; }
 }

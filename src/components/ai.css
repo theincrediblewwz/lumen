@@ -1,36 +1,28 @@
 /* ── AI 助手（M5）：FAB + 对话窗/浮层 ── */
 
 /* 悬浮按钮 */
-.ai-fab {
+.ai-fab, button.board-settings-fab {
   position: fixed;
-  right: 24px;
-  bottom: 24px;
-  min-width: 92px;
-  height: 44px;
-  padding: 0 15px;
-  gap: 8px;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  border-radius: 16px;
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 14px;
   border: 1px solid var(--border-color);
-  background: var(--bg-node, #fff);
+  background: var(--bg-node);
   color: var(--accent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
   box-shadow: 0 3px 14px rgba(14, 30, 24, 0.09);
-  z-index: 60;
-  transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+  cursor: pointer;
+  z-index: 45;
+  transition: transform var(--dur-fast), background var(--dur-fast);
 }
-.ai-fab:hover {
+.ai-fab:hover, button.board-settings-fab:hover {
   transform: translateY(-2px);
-  box-shadow: 0 5px 18px rgba(14, 30, 24, 0.13);
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg-node));
 }
-.ai-fab:active {
-  transform: scale(0.96);
-}
+.ai-fab:active, button.board-settings-fab:active { transform:scale(.96); }
 
 /* 浮层（浏览器回退 / 开窗失败） */
 .ai-overlay-backdrop {
@@ -86,7 +78,8 @@
   justify-content: space-between;
   padding: 0 18px;
   gap: 12px;
-  background: var(--bg-canvas, #fff);
+  background: linear-gradient(175deg, var(--bg-node), transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent);
   -webkit-app-region: drag;
   user-select: none;
 }
@@ -105,7 +98,22 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.ai-title > span:first-child { flex: none; }
+.ai-title > span:not(.ai-board-name) { flex: none; }
+.chat-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  color: var(--accent);
+  background: var(--bg-hover);
+}
+.ai-title .chat-mark { margin-right: -5px; pointer-events: none; }
+@media(max-width:480px) {
+  .ai-title .chat-mark { display: none; }
+  .ai-title { gap: 7px; }
+}
 .ai-board-name { font-size:12px; color:var(--text-secondary); font-weight:400; overflow:hidden; text-overflow:ellipsis; }
 .ai-titlebar-actions {
   flex-shrink: 0;
@@ -449,30 +457,38 @@
 }
 .ai-composer-row {
   display: flex;
-  gap: 8px;
-  align-items: flex-end;
+  position: relative;
+  flex-direction: column;
   background: var(--bg-node);
   border: 1px solid var(--border-color);
   border-radius: 20px;
-  box-shadow: 0 3px 14px rgba(14,30,24,.035);
-  padding: 5px;
+  box-shadow: 0 4px 18px rgba(14,30,24,.045);
+  transition: border-color .16s, box-shadow .16s;
+  padding: 7px;
 }
-.ai-composer-row:focus-within { border-color:var(--accent); }
+.ai-composer-row:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 65%, var(--border-color));
+  box-shadow: 0 4px 24px color-mix(in srgb, var(--accent) 9%, transparent);
+}
+.chat-composer-bar, .chat-composer-actions { display:flex; align-items:center; gap:10px; }
+.chat-composer-bar { justify-content:space-between; padding-left:9px; }
+.chat-composer-actions { min-width:0; flex-wrap:wrap; row-gap:2px; }
+.chat-scope { display:flex; align-items:center; gap:6px; color:var(--text-secondary); font-size:12px; }
+.chat-scope::before { content:''; width:6px; height:6px; background:var(--accent); border-radius:50%; }
 .ai-input {
-  flex: 1 1 auto;
   resize: none;
   border: 0;
   min-width: 0;
-  border-radius: 16px;
-  padding: 11px 14px;
+  border-radius: 13px;
+  padding: 7px 10px;
   font-size: 14px;
   font-family: inherit;
   line-height: 1.5;
   background: transparent;
   color: inherit;
   box-sizing: border-box;
-  min-height: 64px;
-  max-height: min(34vh, 280px);
+  min-height: 54px;
+  max-height: min(30vh, 280px);
   overflow-y: hidden;
 }
 .ai-input:focus {
@@ -489,7 +505,7 @@
   border: none;
   border-radius: 13px;
   background: var(--accent, #2f9e77);
-  color: #fff;
+  color: var(--bg-node);
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
@@ -500,6 +516,7 @@
   cursor: not-allowed;
 }
 .ai-send.is-stop {
+  color: #fff;
   background: #c95a4f;
 }
 
@@ -644,9 +661,22 @@
 .ai-message-tools.is-selected > summary { color:var(--accent); letter-spacing:0; }
 .ai-message-tools .ai-capture-actions { margin:4px 0; }
 .ai-selection-actions { margin:0 0 12px; }
-.ai-conversation-tools { margin-bottom:10px; font-size:12px; color:var(--text-secondary); }
-.ai-conversation-tools > summary { width:fit-content; cursor:pointer; }
-.ai-conversation-action-list{display:grid;gap:8px;margin-top:10px;padding:12px 14px;background:var(--bg-hover);border-radius:14px}
+.ai-conversation-tools { font-size:12px; color:var(--text-secondary); }
+.ai-conversation-tools > summary {
+  display:inline-flex; align-items:center; gap:6px; list-style:none;
+  padding:7px 10px; border-radius:10px; cursor:pointer; color:var(--accent);
+  transition:background-color .15s;
+}
+.ai-conversation-tools > summary::-webkit-details-marker { display:none; }
+.ai-conversation-tools > summary:hover, .ai-conversation-tools[open] > summary { background:var(--bg-hover); }
+.ai-conversation-action-list {
+  position:absolute; bottom:calc(100% + 8px); left:0; z-index:5;
+  display:grid; gap:6px; box-sizing:border-box; width:min(100%, 550px);
+  max-height:min(42vh, 360px); overflow:auto; overscroll-behavior:contain;
+  background:var(--bg-node); box-shadow:var(--shadow-node-hover);
+  border:1px solid var(--border-color); border-radius:16px; padding:10px 16px;
+}
+.ai-conversation-action + .ai-conversation-action { border-top:1px solid var(--border-color); padding-top:11px; }
 .ai-conversation-action{display:grid;grid-template-columns:minmax(170px,auto) minmax(0,1fr) auto;align-items:center;gap:10px;min-width:0;padding:5px 0}
 .ai-conversation-action>span{font-size:12px;color:var(--text-secondary);line-height:1.45}
 .ai-conversation-action:first-child>button{grid-column:2 / -1;justify-self:start}
@@ -724,3 +754,12 @@
 .ai-memory-details[open] { max-height:min(28vh,220px); overflow-y:auto; }
 .ai-memory-details section { padding:8px 12px; margin-top:6px; border-radius:12px; background:var(--bg-node); }
 .ai-memory-details p { margin:6px 0; }
+
+@media (prefers-reduced-motion:no-preference) {
+  @keyframes chat-reveal {
+    from { opacity:0; transform:translateY(5px); }
+    to { opacity:1; transform:translateY(0); }
+  }
+  .ai-conversation-action-list, .ai-knowledge-preview, .ai-history, .workspace-ai-plan,
+  .workspace-assistant.ai-root, .workspace-ai-settings { animation: chat-reveal .16s ease-out; }
+}

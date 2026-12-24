@@ -6,11 +6,24 @@ import { restoreHighlightColor } from '../reader/highlight';
 import { scrollToSlug, typesetMath } from '../reader/reader';
 
 const preparedPreviews = new Map<string, string>();
+const preparedTitles = new Map<string, string>();
+let titleBytes = 0;
 const PREPARED_LIMIT = 1_500_000;
 let preparedSize = 0;
 
 function rememberPreview(source: string, html: string) {
   const size = source.length + html.length;
+  if (source.startsWith('title:')) {
+    if (size > 65536 || preparedTitles.has(source)) return;
+    preparedTitles.set(source, html);
+    titleBytes += size * 2;
+    while (preparedTitles.size > 448 || titleBytes > 4_194_304) {
+      const key = preparedTitles.keys().next().value!;
+      titleBytes -= 2 * (key.length + preparedTitles.get(key)!.length);
+      preparedTitles.delete(key);
+    }
+    return;
+  }
   if (size > PREPARED_LIMIT / 4) return;
   const old = preparedPreviews.get(source);
   if (old !== undefined) {
@@ -27,17 +40,17 @@ function rememberPreview(source: string, html: string) {
 }
 
 /** Shared, offline Markdown for titles, question documents and live previews. */
-export const MarkdownView = memo(function MarkdownView({value, className='', inline=false, references, foldHeadings=false, boardPreview=false, preserveLines=false}: {
-  value:string; className?:string; inline?:boolean; references?:LinkReferences; foldHeadings?:boolean; boardPreview?:boolean; preserveLines?:boolean;
+export const MarkdownView = memo(function MarkdownView({value, className='', inline=false, references, foldHeadings=false, boardPreview=false, boardTitle=false, preserveLines=false}: {
+  value:string; className?:string; inline?:boolean; references?:LinkReferences; foldHeadings?:boolean; boardPreview?:boolean; boardTitle?:boolean; preserveLines?:boolean;
 }) {
   const ref=useRef<HTMLDivElement>(null);
   const closed = useRef(new Set<string>());
-  const canReusePreview = boardPreview && !references && !foldHeadings;
-  const cacheKey = canReusePreview ? (preserveLines ? 'lines:' : 'md:') + value : '';
-  const html = useMemo(() => (canReusePreview ? preparedPreviews.get(cacheKey) : undefined) ??
+  const canReusePreview = (boardPreview || boardTitle) && !references && !foldHeadings;
+  const cacheKey = canReusePreview ? boardTitle ? 'title:' + value : (preserveLines ? 'lines:' : 'md:') + value : '';
+  const html = useMemo(() => (canReusePreview ? (boardTitle ? preparedTitles : preparedPreviews).get(cacheKey) : undefined) ??
     DOMPurify.sanitize(renderMarkdown(value, undefined, { guessMath: true, references, foldHeadings, preserveLines }).html,
       { FORBID_TAGS: ['img', 'iframe', 'style', 'script', 'input', 'form'], FORBID_ATTR: ['style'] }),
-  [value, references, foldHeadings, canReusePreview, cacheKey, preserveLines]);
+  [value, references, foldHeadings, canReusePreview, boardTitle, cacheKey, preserveLines]);
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element || !foldHeadings) return;
@@ -61,7 +74,7 @@ export const MarkdownView = memo(function MarkdownView({value, className='', inl
     if (!element) return;
     if (html.includes('data-lumen-highlight')) element.querySelectorAll('mark[data-lumen-highlight]').forEach(restoreHighlightColor);
     const formulas = element.querySelectorAll<HTMLElement>('.math[data-tex]:not([data-done])');
-    if (canReusePreview) {
+    if (canReusePreview && !boardTitle) {
       if (!formulas.length) { rememberPreview(cacheKey, html); return; }
       const job = typesetMath(element, 16, formulas.length > 24 ? 'html' : 'htmlAndMathml');
       let active = true;
@@ -69,12 +82,18 @@ export const MarkdownView = memo(function MarkdownView({value, className='', inl
       void job.done.then(() => { if (active) rememberPreview(cacheKey, element.innerHTML); });
       return () => { active = false; job.cancel(); };
     }
-    if (formulas.length > 24) { const job = typesetMath(element, 16); return () => job.cancel(); }
+    if (formulas.length > 24) {
+      const job = typesetMath(element, 16);
+      let active = true;
+      void job.done.then(() => { if (active && boardTitle && cacheKey) rememberPreview(cacheKey, element.innerHTML); });
+      return () => { active = false; job.cancel(); };
+    }
     formulas.forEach(el=>{
       try { katex.render(el.dataset.tex??'',el,{displayMode:el.classList.contains('math-block'),throwOnError:false,trust:false,strict:false}); el.setAttribute('data-done','1'); }
       catch { el.textContent=el.dataset.tex??''; el.setAttribute('data-done','1'); }
     });
-  },[html, canReusePreview, cacheKey]);
+    if (boardTitle && cacheKey && !preparedTitles.has(cacheKey)) rememberPreview(cacheKey, formulas.length ? element.innerHTML : html);
+  },[html, canReusePreview, cacheKey, boardTitle]);
   return <div ref={ref} className={`markdown-body markdown-live${preserveLines?' keep-lines':''}${inline?' is-inline':''} ${className}`} dangerouslySetInnerHTML={{__html:html}} onClick={e=>{
     const link = (e.target as HTMLElement).closest('a');
     if (!link) return;

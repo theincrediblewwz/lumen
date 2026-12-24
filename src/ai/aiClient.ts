@@ -22,7 +22,7 @@ import {
 } from './provider';
 import { aiToolLimits, type AiSettings } from './aiSettings';
 import { modelLimits, modelPreset, PROTOCOL_RESERVE, type ModelPreset } from './modelCatalog';
-import { TOOL_DEFS, WRITE_TOOL, executeTool, type ToolContext } from './tools';
+import { boardTools, WRITE_TOOL, executeTool, type ToolContext } from './tools';
 import { CONVERSATION_TOOLS } from './conversationTools';
 import { packToolHistory, type ToolHistory } from './toolHistory';
 
@@ -382,7 +382,7 @@ export function streamChatAgentic(
     toolCtx.cancelled = () => token.cancelled;
     toolCtx.signal = toolCancellation?.signal;
   }
-  const definitions = handlers.tools?.definitions ?? (toolCtx ? [...(toolCtx.shareBoard===false?[]:TOOL_DEFS),...(toolCtx.conversationMessages?CONVERSATION_TOOLS:[]),...(toolCtx.shareBoard!==false&&toolCtx.applyOperations?[WRITE_TOOL]:[])] : undefined);
+  const definitions = handlers.tools?.definitions ?? (toolCtx ? boardTools(inputBudget,toolCtx.shareBoard!==false,!!toolCtx.applyOperations,toolCtx.conversationMessages?CONVERSATION_TOOLS:[]) : undefined);
   const hasTools = !!definitions?.length;
 
   (async () => {

@@ -1,6 +1,7 @@
 import { useState, useLayoutEffect, useRef } from 'react';
 import type { BoardNode } from '../api';
-import type { CellAnchor } from '../canvas/checklistMarks';
+import { useInkColor } from './InkActions';
+import { applyInk, type CellAnchor } from '../canvas/checklistMarks';
 import type { Update } from './Checklist';
 import { InkToolbar } from './InkToolbar';
 
@@ -10,6 +11,7 @@ export type InkSides = Record<string, { x: number; y: number; width: number }[]>
 export type Mark = {
   id: string;
   color: string;
+  resource?: string;
   points: Pt[][];
   cell?: CellAnchor;
   quote?: string;
@@ -70,6 +72,11 @@ function quoteRange(content: HTMLElement, mark: Mark) {
     );
     return mirror && cellRange(mirror, mark.offset ?? 0, mark.quote!);
   }
+  if(mark.resource){
+    const field=content.querySelector<HTMLElement>(mark.resource==='title'?'.node-title':'.node-preview[data-preview-resource="'+CSS.escape(mark.resource)+'"]');
+    if(!field)return;
+    content=field;
+  }
   const text = content.textContent ?? '',
     q = mark.quote!;
   let start = text.indexOf(q);
@@ -112,8 +119,9 @@ export function Ink({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [mode, choose] = useState(0),
-    [color, pick] = useState('#ffc229'),
     [page, setPage] = useState('');
+  const {color, pick, refresh} = useInkColor();
+  useLayoutEffect(() => { if (active) refresh(); }, [active]);
   const [stroke, setStroke] = useState<Pt[]>([]);
   const [anchors, layout] = useState<Map<string, { points: Pt[][]; width?: number }>>(new Map());
   const marks = (node.marks ?? [])
@@ -122,7 +130,7 @@ export function Ink({
       ...m,
       points: anchors.get(m.id)?.points ?? m.points,
       width: anchors.get(m.id)?.width,
-    }));
+    })).filter(m=>!!m.points.at(-1)?.length);
   useLayoutEffect(() => {
     const el = ref.current!,
       content = el.parentElement!.querySelector<HTMLElement>('.node-card-content')!;
@@ -191,7 +199,7 @@ export function Ink({
       wide: mode === 1,
       page: onPage ? page : undefined,
     };
-    update?.(node.id, (n) => ({ marks: [...(n.marks ?? []), m] }));
+    update?.(node.id, (n) => ({ marks: applyInk(n.marks, m, n.checklist) }));
   };
   useLayoutEffect(() => {
     const card = ref.current!.parentElement!;

@@ -44,6 +44,11 @@ pub enum Query {
         board: BoardRef,
         offset: Option<usize>,
     },
+    NodeDetails {
+        board: BoardRef,
+        node_id: String,
+        offset: Option<usize>,
+    },
     Attachments {
         board: BoardRef,
         node_id: String,
@@ -79,6 +84,7 @@ pub(super) fn read_at(
         query,
         Query::Nodes { .. }
             | Query::Edges { .. }
+            | Query::NodeDetails { .. }
             | Query::Attachments { .. }
             | Query::Markdown { .. }
     ) && !share_board_contents
@@ -164,6 +170,7 @@ pub(super) fn read_at(
                 .iter()
                 .filter(|n| {
                     matches_name(&n.title, &query)
+                        || query.as_ref().is_some_and(|q| crate::ai_node::matches(n,q))
                         || n.summary
                             .as_ref()
                             .is_some_and(|s| matches_name(&part(s, 4000), &query))
@@ -176,7 +183,7 @@ pub(super) fn read_at(
                     .get("flow")
                     .and_then(|f| f.get("nodeIds"))
                     .and_then(Value::as_array);
-                json!({"nodeId":n.id,"title":part(&n.title,240),"summary":n.summary.as_deref().map(|s| part(s, 220)),
+                json!({"details":crate::ai_node::summary(n),"nodeId":n.id,"title":part(&n.title,240),"summary":n.summary.as_deref().map(|s| part(s, 220)),
                     "position":{"x":n.x,"y":n.y},"width":n.w,"height":n.extra.get("h"),"color":n.color,
                     "flowOwnerId":n.extra.get("flowOwnerId"),"flowSteps":step_ids.map(|ids|ids.len()),
                     "flowStepIds":step_ids.map(|ids|ids.iter().take(24).collect::<Vec<_>>()),
@@ -194,8 +201,13 @@ pub(super) fn read_at(
             let graph = load_board(root, &mut revisions, &index, &board)?;
             page(&graph.edges, offset, |e| {
                 json!({"edgeId":e.id,"from":e.from,"to":e.to,"directed":e.directed,
-                "label":e.label.as_deref().map(|s|part(s,240)),"route":e.extra.get("route")})
+                "label":e.label.as_deref().map(|s|part(s,240)),"route":e.extra.get("route"),"markId":e.extra.get("origin").and_then(|o|o.get("key"))})
             })
+        }
+        Query::NodeDetails { board, node_id, offset } => {
+            let graph = load_board(root, &mut revisions, &index, &board)?;
+            let node = graph.nodes.iter().find(|n| n.id == node_id).ok_or("节点不在指定白板中")?;
+            crate::ai_node::details(node, offset.unwrap_or(0))
         }
         Query::Attachments {
             board,

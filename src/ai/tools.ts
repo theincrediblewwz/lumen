@@ -6,6 +6,7 @@
  * 访问白板与文档读取能力，因此可脱离 Tauri 单测。
  */
 
+import { nodeChange, readNodeDetails } from './nodeTools';
 import type { BoardFile } from '../api';
 import { MAX_ARRANGEMENT_NODES } from '../canvas/autoLayout';
 import { boardToolPage } from './boardContext';
@@ -44,11 +45,12 @@ const operation = (type: string, fields: Record<string, unknown>, required: stri
 
 export const WRITE_TOOL: ToolDef = { type: 'function', function: {
   name: 'apply_board_operations',
-  description: '按用户要求整理当前白板。可创建节点、追加 Markdown 和有向连线、修改位置和配色、按实测尺寸重排。原生原子提交，保存前备份。每批最多新增 8 个节点、8 篇文档、12 条连线。新节点 reference 是批内局部引用。只有成功回执表示已保存。',
+  description: '按用户要求整理当前白板。可编辑待办、清单、热力名称、外观和标注，创建节点、追加 Markdown 和有向连线、修改位置和配色、按实测尺寸重排。原生原子提交，保存前备份。每批最多新增 8 个节点、8 篇文档、12 条连线。新节点 reference 是批内局部引用。只有成功回执表示已保存。',
   parameters: object({
     schema: { enum: ['lumen.board-operations/v1'] },
     operations: { type: 'array', minItems: 1, maxItems: 28, items: { oneOf: [
       operation('create_node', { reference: text, title: text, summary: text, markdown: text, parentId: text }, ['reference', 'title']),
+      operation('edit_node',{nodeId:text,change:nodeChange},['nodeId','change']),
       operation('append_document', { nodeId: text, title: text, markdown: text }, ['nodeId', 'title', 'markdown']),
       operation('connect_nodes', { from: text, to: text, label: text }, ['from', 'to']),
       operation('update_node_presentation', {
@@ -71,6 +73,10 @@ export const WRITE_TOOL: ToolDef = { type: 'function', function: {
 } };
 
 export const TOOL_DEFS: ToolDef[] = [
+  {type:'function',function:{
+    name:'read_node_details',description:'读取节点待办、外观、热力名称、清单行 ID 和单元格、批注 ID、文档序号。按 nextOffset 续查，不传图片原文。',
+    parameters:object({nodeId:text,offset:{type:'integer',minimum:0}},['nodeId']),
+  }},
   {
     type: 'function',
     function: {
@@ -109,7 +115,7 @@ export const TOOL_DEFS: ToolDef[] = [
     type: 'function',
     function: {
       name: 'search_board',
-      description: '全文检索当前白板的标题、简介和全部挂载文档。可提供1–8个不同关键词，any找相关候选，all要求这些词共同出现于同一节点的任意材料。返回nodeId、docIndex、offset、片段；再用read_node_doc细读。标题/简介不足以定位时优先使用。',
+      description: '全文检索当前白板的标题、简介、清单、热力名称、批注和全部挂载文档。可提供1–8个不同关键词，any找相关候选，all要求这些词共同出现于同一节点的任意材料。返回nodeId、docIndex、offset、片段；再用read_node_doc细读。标题/简介不足以定位时优先使用。',
       parameters: {
         type: 'object',
         properties: {
@@ -124,6 +130,31 @@ export const TOOL_DEFS: ToolDef[] = [
     },
   },
 ];
+
+// Keep the latest complete tool turn in small-context models. Derive a
+// short signature from the same schema. The native validator stays strict.
+const signatures=nodeChange.oneOf.map(({properties})=>{
+  const {kind,...fields}=properties as Record<string,{const?:string;enum?:string[]}>;
+  return {name:kind.const!,args:Object.entries(fields).map(([k,v])=>v.enum?k+'='+v.enum.join('|'):k).join(',')};
+});
+const shortChange={type:'object',properties:{kind:{enum:signatures.map(s=>s.name)}},required:['kind'],
+  additionalProperties:true,description:signatures.map(s=>s.name+'('+s.args+')').join(' ')};
+const shortDescriptions:Record<string,string>={
+  read_board_outline:'分页查节点和关系。',list_nodes:'分页查 ID、标题、坐标。',read_node_details:'查清单行与批注 ID、外观和待办，按 nextOffset 续读。',
+  read_node_doc:'按序号分段读正文，metadataOnly 查目录。',search_board:'检索白板含文档、清单和批注。',
+  apply_board_operations:'按用户要求写白板，每批最多新增 8 节点、8 篇文档、12 条连线。以回执为准。',
+};
+function compact(tool:ToolDef):ToolDef{
+  const parameters=JSON.parse(JSON.stringify(tool.function.parameters,(key,value)=>
+    value===nodeChange?shortChange:key==='description'&&value!==shortChange.description?undefined:value));
+  return {type:'function',function:{name:tool.function.name,description:shortDescriptions[tool.function.name],parameters}};
+}
+const shortReads=TOOL_DEFS.map(compact);
+const shortWrite=compact(WRITE_TOOL);
+export function boardTools(budget:number,share:boolean,write:boolean,extra:ToolDef[]=[]){
+  const short=budget<12000;
+  return [...(share?(short?shortReads:TOOL_DEFS):[]),...extra,...(share&&write?[short?shortWrite:WRITE_TOOL]:[])];
+}
 
 /** 找节点 */
 function findNode(board: BoardFile, nodeId: string) {
@@ -150,6 +181,10 @@ export async function executeTool(
       return boardToolPage(ctx.board,args,ctx.maxDocChars,false);
     }
 
+    case 'read_node_details': {
+      const node=findNode(ctx.board,String(args.nodeId??''));
+      return node?readNodeDetails(node,args,ctx.maxDocChars):'未找到节点，请先用 list_nodes 核对 ID。';
+    }
     case 'read_node_doc': {
       const nodeId = String(args.nodeId ?? '');
       const idx = Number(args.docIndex ?? 0);

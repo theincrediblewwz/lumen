@@ -1,3 +1,4 @@
+const { followPath } = require('./titlebar-qa.cjs');
 // Actual App, synthetic storage and images; no Provider or user library access.
 // Browser plugin not available; use the project's Playwright/WebKit runtime.
 const { webkit } = require(process.env.LSQ_PLAYWRIGHT_MODULE || 'playwright');
@@ -23,9 +24,8 @@ fs.mkdirSync(out, { recursive: true });
   const card = id => page.locator(`.canvas-world>[data-node-id="${id}"]`);
   const openBoard = async name => {
     const tile = page.locator('.project-tile.is-board').getByRole('button', { name, exact: true });
-    const folder = page.getByRole('navigation', { name: '项目路径' }).getByRole('button', { name: '桌面夹', exact: true });
-    if (await folder.isVisible()) {
-      await folder.click();
+    if (await page.locator('.board-canvas-live').isVisible()) {
+      await followPath(page, '桌面夹');
       await page.locator('.project-canvas[data-folder-id="project"]').waitFor();
     } else if (!await tile.isVisible()) {
       await page.locator('.project-tile.is-project').getByRole('button',{name:'桌面夹',exact:true}).dblclick();

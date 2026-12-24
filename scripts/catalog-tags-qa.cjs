@@ -1,3 +1,4 @@
+const { followPath } = require('./titlebar-qa.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -15,7 +16,6 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'mac-ui-evidence');
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   const button = (name, parent = page) => parent.getByRole('button', { name, exact: true });
   const card = name => button(name, page.locator('.project-canvas'));
-  const crumb = name => button(name, page.getByRole('navigation', { name: '项目路径' }));
   const eye = () => button('按标签筛选');
   const options = page.locator('.catalog-filter-panel');
   const tag = name => button(name, options);
@@ -142,7 +142,7 @@ const evidence = path.resolve(process.env.LSQ_UI_EVIDENCE || 'mac-ui-evidence');
     assert.deepEqual(boardBefore.edges, boardAfter.edges);
     check('main and flow nodes can use named tags, and filtering preserves hidden steps and the full saved graph');
 
-    await crumb('项目首页').click();
+    await followPath(page, '项目首页');
     await card('理论').waitFor();
     await page.reload();
     await card('理论').waitFor();

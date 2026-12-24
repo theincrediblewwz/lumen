@@ -1,3 +1,4 @@
+const { followPath } = require('./titlebar-qa.cjs');
 // Actual import component and native-event bridge, using disposable synthetic text.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),{createHash}=require('node:crypto');
 const{chromium,webkit}=require(process.env.LSQ_PLAYWRIGHT_MODULE||'playwright');
@@ -10,7 +11,7 @@ const last='最后一轮原回答。\n\n$$\\frac{1}{2}$$\n\n';
 const source='# 忠实合成对话\n\n## 提问\n\n请保留第一条回答。\n\n## 回答\n\n'+first+'\n## 提问\n\n继续记录长回答。\n\n## 回答\n\n'+long+'\n## 提问\n\n最后的公式是什么？\n\n## 回答\n\n'+last;
 const normal=text=>text.replace(/\r\n/g,'\n'),hash=text=>createHash('sha256').update(text).digest('hex'),marker='\n\n---\n\n## 原始AI回答（未改写）\n\n';assert.ok(Buffer.byteLength(long)>65536);
 async function shot(name){await page.screenshot({path:path.join(output,name+'.png'),animations:'disabled'});}
-async function newBoard(){const parent=page.getByRole('navigation',{name:'项目路径'}).getByRole('button',{name:'桌面夹',exact:true});if(await parent.count())await parent.click();await page.getByRole('button', { name: '新建', exact: true }).click();await page.getByText('从对话新建白板…',{exact:true}).click();await page.getByRole('dialog').waitFor();}
+async function newBoard(){if(await page.locator('.board-canvas-live').isVisible())await followPath(page, '桌面夹');await page.getByRole('button', { name: '新建', exact: true }).click();await page.getByText('从对话新建白板…',{exact:true}).click();await page.getByRole('dialog').waitFor();}
 async function analyse(){await page.getByRole('button',{name:/^(分析并预览|重新分析)$/}).click();}
 async function preview(){await page.getByRole('region',{name:'树结构预览',exact:true}).waitFor();}
 async function writes(){return page.evaluate(()=>window.__fixtureImportCalls.length);}

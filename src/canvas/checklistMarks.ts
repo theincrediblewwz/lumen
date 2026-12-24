@@ -47,3 +47,18 @@ export function updateChecklistMarks(
   }
   return result;
 }
+
+// Both the selection bubble and the persistent pen update this same anchor.
+// Preserve its id, since outgoing edges refer to the mark, not the quote.
+export function applyInk(marks: Mark[] = [], next: Mark, list?: ListData): Mark[] {
+  const { cell, quote, offset } = next;
+  if (!cell || !quote || offset === undefined) return [...marks, next];
+  const source = list?.rows.find(row => row.id === cell.rowId)?.cells[cell.column]?.text;
+  if (!quote.trim() || source?.slice(offset, offset + quote.length) !== quote) return marks;
+  const match = marks.find(mark =>
+    mark.cell?.rowId === cell.rowId && mark.cell.column === cell.column &&
+    mark.offset === offset && mark.quote === quote);
+  return match
+    ? marks.map(mark => mark === match ? { ...next, id: mark.id } : mark)
+    : [...marks, next];
+}

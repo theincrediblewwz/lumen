@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { useSelectionHighlight } from './SelectionHighlight';
 import { cellTextMark } from './Ink';
-import { updateChecklistMarks } from '../canvas/checklistMarks';
+import { applyInk, updateChecklistMarks } from '../canvas/checklistMarks';
 import { Ellipsis } from 'lucide-react';
 import { ContextMenu, type ContextMenuState, type MenuItem } from './ContextMenu';
 import { cellEdge, listWidth } from '../canvas/checklistSizing';
@@ -98,18 +98,7 @@ export function Checklist({
           if (!mark) return;
           update?.(node.id, (n) => {
             if (n.checklist?.rows.find((r) => r.id === rowId)?.cells[column]?.text !== value) return {};
-            const marks = n.marks ?? [];
-            const existing = marks.find(
-              (m) =>
-                m.cell?.rowId === rowId &&
-                m.cell.column === column &&
-                m.offset === start &&
-                m.quote === text &&
-                m.wide === wide,
-            );
-            return {
-              marks: existing ? marks.map((m) => (m === existing ? { ...m, color } : m)) : [...marks, mark],
-            };
+            return { marks: applyInk(n.marks, mark, n.checklist) };
           });
           field.setSelectionRange(end, end);
         },

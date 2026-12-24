@@ -1,13 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Highlighter, Underline } from 'lucide-react';
-import { DEFAULT_HIGHLIGHT, highlightColor, highlightMarkup } from '../reader/highlight';
-
-const RECENT_COLOR = 'lumen.markdown.highlight-color';
-const PRESETS = [
-  ['荧光黄', DEFAULT_HIGHLIGHT], ['荧光绿', '#82FF6B'], ['浅蓝', '#5CEAFF'],
-  ['桃粉', '#FF85C5'], ['浅紫', '#BE9DFF'], ['橙色', '#FFC265'],
-] as const;
+import { InkActions, InkPalette, useInkColor } from './InkActions';
+import { highlightMarkup } from '../reader/highlight';
 
 type SelectedText = { field: HTMLElement; text: string } & (
   | { replace: (text: string) => void }
@@ -18,7 +12,7 @@ type Selection = SelectedText & { x: number; y: number };
 export function useSelectionHighlight(onChange?: (value: string) => void) {
   const [selection, setSelection] = useState<Selection | null>(null);
   const [palette, setPalette] = useState(false);
-  const [color, setColor] = useState(DEFAULT_HIGHLIGHT);
+  const {color, pick, refresh} = useInkColor();
   const toolbar = useRef<HTMLDivElement>(null);
   const frame = useRef<number>();
 
@@ -56,8 +50,7 @@ export function useSelectionHighlight(onChange?: (value: string) => void) {
     frame.current = requestAnimationFrame(() => {
       const selected = read();
       if (!selected?.text.trim() || ('replace' in selected && /[\r\n]/.test(selected.text))) { close(); return; }
-      try { setColor(highlightColor(localStorage.getItem(RECENT_COLOR)) ?? DEFAULT_HIGHLIGHT); }
-      catch { /* The in-memory color still works with storage disabled. */ }
+      refresh();
       setPalette(false);
       setSelection({ ...selected, x, y });
     });
@@ -81,11 +74,6 @@ export function useSelectionHighlight(onChange?: (value: string) => void) {
     });
   };
 
-  const choose = (value: string) => {
-    setColor(value);
-    try { localStorage.setItem(RECENT_COLOR, value); } catch { /* Color is also held in state. */ }
-  };
-
   const apply = (wide: boolean) => {
     if (!selection) return;
     close();
@@ -101,24 +89,9 @@ export function useSelectionHighlight(onChange?: (value: string) => void) {
       role="group" aria-label="选中文字"
       onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
       <div className="selection-highlight-actions">
-        <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => apply(true)}>
-          <Highlighter size={15} aria-hidden="true"/>高亮
-        </button>
-        {'mark' in selection && <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => apply(false)}>
-          <Underline size={15} aria-hidden="true"/>下划线
-        </button>}
-        <button type="button" aria-label="高亮颜色" title="高亮颜色" aria-expanded={palette}
-          onMouseDown={event => event.preventDefault()} onClick={() => setPalette(!palette)}>
-          <span className="highlight-swatch" style={{ backgroundColor: color }}/><ChevronDown size={13} aria-hidden="true"/>
-        </button>
+        <InkActions onChoose={mode => apply(mode === 1)} underline={'mark' in selection} />
+        <InkPalette color={color} pick={pick} open={palette} toggle={setPalette} />
       </div>
-      {palette && <div className="selection-highlight-colors">
-        {PRESETS.map(([name, value]) => <button key={value} type="button" aria-label={name} title={name}
-          aria-pressed={color === value} className="highlight-swatch" style={{ backgroundColor: value }}
-          onMouseDown={event => event.preventDefault()} onClick={() => { choose(value); setPalette(false); }}/>) }
-        <label className="highlight-custom">自选颜色<input type="color" aria-label="自选高亮颜色" value={color}
-          onChange={event => choose(event.target.value.toUpperCase())}/></label>
-      </div>}
     </div>, document.body);
 
   return { onMouseUp, onMouseSelection, menu };

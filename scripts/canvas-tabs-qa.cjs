@@ -1,3 +1,4 @@
+const { showPath, followPath } = require('./titlebar-qa.cjs');
 // Exercise the real titlebar and canvas using a disposable library and clipboard.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -39,8 +40,8 @@ const names = {
     }, names);
 
     const crumbs = page.getByRole('navigation', { name: '项目路径' });
-    const current = crumbs.locator('[aria-current="page"]');
-    const crumb = name => crumbs.getByRole('button', { name, exact: true });
+    const current = page.locator('.project-path [aria-current="page"]');
+    const togglePath = page.getByRole('button', { name: '当前路径', exact: true });
     const tile = name => page.locator('.project-canvas').getByRole('button', { name, exact: true });
     const tab = name => page.getByRole('tab', { name, exact: true });
     const tabItem = name => tab(name).locator('..');
@@ -55,8 +56,8 @@ const names = {
     const world = page.locator('.board-canvas-live > .canvas-world');
     const home = () => page.getByRole('button', { name: '返回项目首页', exact: true }).click();
     const onPage = async name => {
-      await current.filter({ hasText: name }).waitFor();
-      assert.equal(await current.innerText(), name);
+      await current.filter({ hasText: name }).waitFor({ state: 'attached' });
+      assert.equal(await current.textContent(), name);
     };
     const select = async name => {
       await tab(name).click();
@@ -104,13 +105,30 @@ const names = {
     await tab(names.boardB).press('ArrowLeft');
     assert.equal(await tab(names.layer).evaluate(el => document.activeElement === el), true);
     assert.equal(await page.locator('.node-card').evaluate(el => el.style.left), nodeLeft);
-    await crumb(names.deep).click();
+    await followPath(page, names.deep);
     await tile(names.boardB).click();
     await onPage(names.boardB);
     assert.equal(await page.getByRole('tab').count(), 3);
     checks.push('Logo retains the existing board tab, descendants can open as folder tabs, and switching restores the saved camera without duplicating tabs');
 
-    await page.setViewportSize({ width: 890, height: 850 });
+    const stripBounds = await tabStrip.boundingBox();
+    await showPath(page);
+    const worldBefore = await world.boundingBox();
+    await togglePath.click();
+    await crumbs.waitFor({ state: 'hidden' });
+    assert.deepEqual(await world.boundingBox(), worldBefore);
+    assert.deepEqual(await tabStrip.boundingBox(), stripBounds);
+    await togglePath.press('Space');
+    await crumbs.waitFor();
+    await page.keyboard.press('Escape');
+    assert(await togglePath.evaluate(button => document.activeElement === button));
+    await showPath(page);
+    await page.mouse.click(710, 630);
+    await crumbs.waitFor({ state: 'hidden' });
+    checks.push('Current path toggles independently, dismisses on Escape or canvas press and does not shift tabs or workspace');
+
+    await page.setViewportSize({ width: 720, height: 850 });
+    await showPath(page);
     const scroll = page.locator('.project-path-scroll');
     await crumbs.getByRole('button', { name: '查看路径开头' }).waitFor();
     await page.waitForFunction(() => {
@@ -121,6 +139,7 @@ const names = {
     await current.click({ button: 'right' });
     await menu('复制完整路径').click();
     await page.waitForFunction(value => window.__copiedPaths[0] === value, fullPath);
+    await showPath(page);
     await crumbs.getByRole('button', { name: '查看路径开头' }).click();
     await page.waitForFunction(() => document.querySelector('.project-path-scroll').scrollLeft === 0);
     await scroll.hover();
@@ -179,7 +198,7 @@ const names = {
     assert.deepEqual(await tabOrder(), [names.boardB, names.boardA, names.layer]);
     await onPage(names.boardA);
 
-    await page.setViewportSize({ width: 845, height: 820 });
+    await page.setViewportSize({ width: 720, height: 820 });
     await tabStrip.evaluate(element => { element.scrollLeft = 0; });
     const viewport = await tabStrip.boundingBox();
     const middle = await tabCenter(names.boardA);

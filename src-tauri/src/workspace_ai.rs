@@ -12,6 +12,7 @@ use std::{
 };
 
 mod draft;
+pub(crate) use draft::edit_card;
 mod layout;
 mod operations;
 pub(crate) mod read;

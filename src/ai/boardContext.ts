@@ -19,14 +19,15 @@ export function truncate(text: string, max: number): string {
 export function nodeLine(n: BoardNode): string {
   const summary = n.summary ? ` —— ${truncate(n.summary, 60)}` : '';
   const docs = n.docs.length > 0 ? ` [${n.docs.length}篇文档]` : '';
-  return `#${n.id} ${truncate(n.title, 40)}${summary}${docs}`;
+  const info=[n.check&&(n.done?'已完成':'待办'),n.checklist&&'清单 '+n.checklist.rows.length+' 行',n.heatLabel?.name, n.marks?.length?n.marks.length+' 项标注':null].filter(Boolean).join(' · ');
+  return `#${n.id} ${truncate(n.title, 40)}${summary}${docs}${info?" ["+info+"]":""}`;
 }
 
 /** 连线一行：from →/— to (标签) */
 export function edgeLine(e: BoardEdge, titleOf: (id: string) => string): string {
   const arrow = e.directed ? '→' : '—';
   const label = e.label ? ` (${truncate(e.label, 30)})` : '';
-  return `#${e.from} ${titleOf(e.from)} ${arrow} #${e.to} ${titleOf(e.to)}${label}`;
+  return `#${e.from} ${titleOf(e.from)} ${arrow} #${e.to} ${titleOf(e.to)}${label}${e.origin?" [批注 "+e.origin.key+"]":""}`;
 }
 
 /** 生成整块白板大纲（节点清单 + 连线关系）。 */

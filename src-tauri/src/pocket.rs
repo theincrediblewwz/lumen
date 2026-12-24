@@ -1,6 +1,11 @@
 // Single-use, QR-paired inbox. No file paths, deletes or graph commands on the wire.
+mod channel;
+mod list;
+mod look;
+pub(crate) mod link;
 use crate::{commands, storage as st, sync};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use channel::Channel;
 use ring::{
     aead::*,
     rand::{SecureRandom, SystemRandom},
@@ -10,7 +15,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashSet},
     io::{Read, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::{Ipv4Addr, TcpStream},
     path::Path,
     sync::Mutex,
     time::{Duration, Instant},
@@ -27,6 +32,7 @@ struct Sheet {
     items: Vec<Item>,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Item {
     id: String,
     text: String,
@@ -38,6 +44,19 @@ struct Item {
     // Absent for legacy peers. A blank value detaches just the phone-managed reference.
     #[serde(default)]
     image: Option<String>,
+    #[serde(default, deserialize_with = "required_list")]
+    checklist: Option<Value>,
+    #[serde(default, deserialize_with="required_list")]
+    w:Option<Value>,
+    #[serde(default, deserialize_with="required_list")]
+    appearance:Option<Value>,
+    #[serde(default, rename="heatLabel", deserialize_with="required_list")]
+    heat_label:Option<Value>,
+    #[serde(default, rename="styleReset", deserialize_with="required_list")]
+    style_reset:Option<Value>,
+}
+fn required_list<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(input).map(Some)
 }
 fn err(e: impl ToString) -> String {
     e.to_string()
@@ -48,7 +67,7 @@ fn bytes(v: &impl serde::Serialize) -> Result<Vec<u8>, String> {
 
 // The phone sends a resized still image. Verify the pixels before preparing
 // any assets, so a damaged image cannot earn a successful batch receipt.
-fn photo_size(data: &[u8]) -> Result<(u32, u32), String> {
+pub(crate) fn photo_size(data: &[u8]) -> Result<(u32, u32), String> {
     use image::{ImageDecoder, ImageFormat, ImageReader};
     let invalid = "随手记贴图损坏或不符合规格（静态 PNG/JPEG，最长边 2048 像素）";
     let format = image::guess_format(data).map_err(|_| invalid)?;
@@ -130,6 +149,7 @@ fn occupied_height(node: &st::BoardNode) -> f64 {
         .map(|line| line.chars().count().max(1).div_ceil(14))
         .sum();
     let height = photo
+        + list::height(node)
         + if lines == 0 {
             0.
         } else {
@@ -232,6 +252,8 @@ fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
             }
         }
         for n in sheet.items {
+            list::validate(&n)?;
+            look::validate_item(&n)?;
             let has_photo = n.image.as_ref().is_some_and(|data| !data.is_empty());
             if (n.text.trim().is_empty() && !has_photo)
                 || n.text.len() > 65536
@@ -249,6 +271,24 @@ fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
             let mut replace = None;
             if let Some(&(rev, i)) = latest.get(&n.id) {
                 let old = &board.nodes[i];
+                if rev == n.rev && look::styled(&n) && old.extra.get("pocketLookRev").and_then(Value::as_u64).unwrap_or(0)<rev {
+                    let mut candidate=old.clone();
+                    if !look::apply(&mut candidate,&n,false,false){
+                        let mut copy=old.clone();
+                        copy.id=st::new_id("n");
+                        copy.x+=old.w+32.;
+                        look::apply(&mut copy,&n,false,true);
+                        board.nodes.push(copy);
+                        heights.push(occupied_height(board.nodes.last().unwrap()));
+                        conflicts+=1;
+                    }else{
+                        candidate.updated_at=now.clone();
+                        heights[i]=occupied_height(&candidate);
+                        board.nodes[i]=candidate;
+                    }
+                    changed=true;updated+=1;
+                    continue;
+                }
                 if rev >= n.rev {
                     continue;
                 }
@@ -257,7 +297,7 @@ fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
                     .get("pocketPhoto")
                     .and_then(Value::as_str)
                     .is_none_or(|p| old.docs.iter().any(|d| d.path == p));
-                if photo_intact && old.extra.get("pocketText") == Some(&json!(old.title)) {
+                if photo_intact && list::untouched(old, &n) && look::apply(&mut old.clone(),&n,false,false) {
                     replace = Some(i)
                 } else {
                     conflicts += 1;
@@ -271,11 +311,6 @@ fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
                 .map(|s| photo(root, &pid, &board.id, s, &mut files))
                 .transpose()?;
             let standalone = has_photo && !n.check && n.text.trim().is_empty();
-            let title = if n.check {
-                format!("{} {}", if n.done { "☑" } else { "☐" }, n.text)
-            } else {
-                n.text
-            };
             let node = if let Some(i) = replace {
                 &mut board.nodes[i]
             } else {
@@ -320,7 +355,9 @@ fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
             } else if node.extra.remove("pocketSticker").is_some() {
                 node.extra.remove("sticker");
             }
-            node.title = title;
+            list::apply(node, n.check, n.done, n.checklist.clone());
+            look::apply(node,&n,replace.is_none(),false);
+            node.title = n.text;
             node.updated_at = now.clone();
             node.extra.insert("pocketText".into(), json!(node.title));
             node.extra.insert("pocketId".into(), json!(n.id));
@@ -374,7 +411,8 @@ fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
     ))
 }
 static SESSION: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
-#[tauri::command]
+// Do not block the window on a batch that already holds SESSION during commit.
+#[tauri::command(async)]
 pub fn pocket_stop(id: String) {
     if let Ok(mut s) = SESSION.lock() {
         if s.0 == id {
@@ -452,7 +490,11 @@ fn exchange(
         .map_err(err)
 }
 #[tauri::command]
-pub fn pocket_start(scope: String, address: Option<Ipv4Addr>) -> Result<Value, String> {
+pub fn pocket_start(
+    scope: String,
+    address: Option<Ipv4Addr>,
+    transport: Option<Channel>,
+) -> Result<Value, String> {
     if scope.len() != 16
         || !scope
             .bytes()
@@ -460,28 +502,17 @@ pub fn pocket_start(scope: String, address: Option<Ipv4Addr>) -> Result<Value, S
     {
         return Err("请先打开有效的资料目录，再刷新二维码".into());
     }
-    let ip = if let Some(ip) = address {
-        ip
-    } else {
-        let sock = std::net::UdpSocket::bind("0.0.0.0:0").map_err(err)?;
-        sock.connect("192.168.1.1:80").map_err(err)?;
-        match sock.local_addr().map_err(err)?.ip() {
-            std::net::IpAddr::V4(v) => v,
-            _ => return Err("请选择局域网 IPv4 地址".into()),
-        }
-    };
-    if !ip.is_private() {
-        return Err("请指定本机局域网 IPv4 地址".into());
-    }
-    let server = TcpListener::bind((ip, 0)).map_err(err)?;
-    server.set_nonblocking(true).map_err(err)?;
+    let mode = transport.unwrap_or(Channel::Lan);
+    let (server, ip) = channel::listen(mode, address)?;
     let port = server.local_addr().map_err(err)?.port();
     let mut secret = [0; 32];
     SystemRandom::new().fill(&mut secret).map_err(err)?;
     let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &secret).map_err(err)?);
     let id = st::new_id("pair");
-    let ticket = json!({"id":id,"qr":{"v":"lumen1","images":1,"host":ip,"port":port,"key":STANDARD.encode(secret),"scope":scope}});
-    *SESSION.lock().map_err(err)? = (id.clone(), String::new());
+    let ticket = json!({"id":id,"qr":{"v":"lumen1","images":1,"lists":1,"appearance":1,"transport":mode,"host":ip,"port":port,"key":STANDARD.encode(secret),"scope":scope}});
+    *SESSION
+        .try_lock()
+        .map_err(|_| "上一批正在保存，稍后再刷新二维码")? = (id.clone(), String::new());
     std::thread::spawn(move || {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(120) {
@@ -489,7 +520,7 @@ pub fn pocket_start(scope: String, address: Option<Ipv4Addr>) -> Result<Value, S
                 return;
             }
             if let Ok((tcp, addr)) = server.accept() {
-                if matches!(addr.ip(),std::net::IpAddr::V4(a) if a.is_private()) {
+                if matches!(addr.ip(),std::net::IpAddr::V4(a) if mode.accepts(a)) {
                     let _ = tcp.set_nonblocking(false);
                     let _ = exchange(tcp, &key, &id, &scope, commands::root, start);
                 }
@@ -549,7 +580,7 @@ fn encrypted_inbox_socket() {
     let root = std::env::temp_dir().join(st::new_id("receiver"));
     std::fs::create_dir_all(&root).unwrap();
     let scope = crate::board_operations::scope(&root).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let mut secret = [0; 32];
     SystemRandom::new().fill(&mut secret).unwrap();
@@ -692,7 +723,9 @@ fn pocket_changes_preserve_mac_attachments_layout_and_conflicts() {
     send(3, Some(second));
     let updated = read();
     let node = &updated.nodes[0];
-    assert_eq!(node.title, "☑ 手机 3");
+    assert_eq!(node.title, "手机 3");
+    assert_eq!(node.extra["check"], true);
+    assert_eq!(node.extra["done"], true);
     assert_eq!(
         (node.x, node.y, node.w, updated.viewport.zoom),
         (425., 319., 380., 0.48)
@@ -736,8 +769,8 @@ fn pocket_changes_preserve_mac_attachments_layout_and_conflicts() {
     send(6, Some(second));
     send(7, Some(second));
     assert_eq!(read().nodes.len(), 2);
-    assert_eq!(read().nodes[0].title, "☑ 手机 7");
-    assert_eq!(read().nodes[1].title, "☑ 手机 5");
+    assert_eq!(read().nodes[0].title, "手机 7");
+    assert_eq!(read().nodes[1].title, "手机 5");
     assert_eq!(std::fs::read_to_string(dir.join(local)).unwrap(), "原稿");
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -767,4 +800,90 @@ fn pocket_rejects_bad_images_before_publishing_any_board() {
         assert!(st::read_index(&root).unwrap().projects.is_empty());
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(test)]
+mod list_sync_tests {
+    use super::*;
+
+    fn batch() -> Value {
+        json!({"boards":[{"id":"b","title":"日程","rev":1,"items":[
+            {"id":"t","text":"准备","rev":1,"check":true,"done":false,"x":0,"y":0},
+            {"id":"l","text":"野餐","rev":1,"check":false,"done":false,"x":0,"y":0,"checklist":{
+            "headers":["时间","事项","备注"],"widths":[88,186,122],
+            "rows":[{"id":"f","done":true,"cells":[{"text":"09:30"},{"text":"买花"},{"text":"两束"}]}]}}
+        ]}]})
+    }
+    #[test]
+    fn malformed_lists_reject_the_whole_packet() {
+        let root = std::env::temp_dir().join(st::new_id("bad_lists"));
+        std::fs::create_dir_all(&root).unwrap();
+        for i in 0..10 {
+            let mut data = batch();
+            let item = &mut data["boards"][0]["items"][1];
+            let l = &mut item["checklist"];
+            match i {
+                0 => l["rows"][0]["cells"][1]["text"] = json!("  "),
+                1 => l["rows"][0]["cells"][0]["image"] = json!("invalid"),
+                2 => l["rows"] = json!([l["rows"][0], l["rows"][0]]),
+                3 => l["headers"] = json!(["事项"]),
+                4 => l["rows"][0]["cells"][2]["text"] = json!("超".repeat(2731)),
+                5 => l["rows"] = json!([]),
+                6 => l["rows"][0]["done"] = json!(1),
+                7 => item["checklist"] = Value::Null,
+                8 => item["image"] = json!(""),
+                _ => item["check"] = json!(true),
+            }
+            assert!(ingest(&root, &bytes(&data).unwrap()).is_err());
+            assert!(st::read_index(&root).unwrap().projects.is_empty());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn tasks_lists_and_desktop_changes_survive_retries() {
+        let root = std::env::temp_dir().join(st::new_id("tasks"));
+        std::fs::create_dir_all(&root).unwrap();
+        let send = |d: &Value| ingest(&root, &bytes(d).unwrap()).unwrap();
+        let mut data = batch();
+        send(&data);
+        send(&data);
+        let pid = &st::read_index(&root).unwrap().projects[0].id;
+        let bid = &st::read_project(&root, pid).unwrap().boards[0].id;
+        let read = || st::load_board(&root, pid, bid).unwrap();
+        let b = read();
+        assert_eq!(b.nodes.len(), 2);
+        assert_eq!(b.nodes[0].title, "准备");
+        assert_eq!(b.nodes[0].extra["done"], false);
+        assert_eq!(b.nodes[1].w, 464.);
+        let list_id = b.nodes[1].id.clone();
+        data["boards"][0]["items"][1]["rev"] = json!(2);
+        data["boards"][0]["items"][1]["checklist"]["rows"][0]["done"] = json!(false);
+        send(&data);
+        let mut b = read();
+        assert_eq!(b.nodes[1].id, list_id);
+        assert_eq!(b.nodes[1].extra["checklist"]["rows"][0]["done"], false);
+        b.nodes[1].extra.get_mut("checklist").unwrap()["widths"][1] = json!(300);
+        b.nodes[1]
+            .extra
+            .insert("marks".into(), json!([{"id":"saved"}]));
+        b.nodes[0].extra.insert("done".into(), json!(true));
+        st::save_board(&root, &b).unwrap();
+        data["boards"][0]["items"][1]["rev"] = json!(3);
+        data["boards"][0]["items"][0]["rev"] = json!(2);
+        data["boards"][0]["items"][0]["text"] = json!("重写");
+        assert!(send(&data).contains("另存 2 条冲突"));
+        send(&data);
+        let b = read();
+        assert_eq!(b.nodes.len(), 4);
+        assert_eq!(b.nodes[0].extra["done"], true);
+        assert_eq!(b.nodes[1].extra["checklist"]["widths"][1], 300);
+        assert_eq!(b.nodes[1].extra["marks"][0]["id"], "saved");
+        assert_eq!(b.nodes[2].title, "重写");
+        assert_eq!(
+            b.nodes[3].extra["checklist"]["rows"][0]["cells"][2]["text"],
+            "两束"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

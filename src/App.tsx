@@ -1,6 +1,11 @@
+import {DeviceCenter, startDeviceSync} from './components/DeviceCenter';
 import {PocketInbox} from './components/PocketInbox';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { FileText, Minimize2 } from 'lucide-react';
+import {
+  Archive, ArchiveRestore, BookOpen, CodeXml, FileInput, FileOutput, FileText,
+  FolderOutput, History, Image as ImageIcon, Inbox, Keyboard, MessagesSquare, Minimize2,
+  Network, Package, PackageOpen, Search, Settings as SettingsIcon, Shapes, Sparkles, Unplug,
+} from 'lucide-react';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { api, pickStorageDir, rememberBoardRevision, type AppInfo, type BoardEdge, type BoardFile, type BoardMeta, type BoardNode, type MarkdownBridgeIncoming, type ProjectMeta } from './api';
 import { ContextMenu, type ContextMenuState } from './components/ContextMenu';
@@ -44,7 +49,7 @@ import { EMPTY_COVERS, readCover, type CoverTarget } from './projectCanvas/cover
 import { allTags, assignedTags, colorTag, NO_TAGS, tagKey, type TagDefinition, type TagTarget } from './projectCanvas/tags';
 
 type Phase = 'loading' | 'setup' | 'ready';
-type AppMenuState = ContextMenuState & { source?: 'titlebar' | 'create' | 'import' };
+type AppMenuState = ContextMenuState & { source?: 'titlebar' | 'create' };
 type CoverEdit = { target: CoverTarget; name: string; current: string | null; scope: string; trigger?: HTMLElement | null };
 
 type Editing =
@@ -113,6 +118,7 @@ export default function App() {
   const [activeBoard, setActiveBoardState] = useState<BoardFile | null>(null);
   const workspace = useRef<HTMLDivElement>(null);
   const switchCanvas = useCanvasNavigation(workspace);
+  const [boardToolsSlot, setBoardToolsSlot] = useState<HTMLSpanElement | null>(null);
   const [boardActionSlot, setBoardActionSlot] = useState<HTMLSpanElement | null>(null);
   const [branchFocusActive, setBranchFocusActive] = useState(false);
   const activeProjectRef = useRef(activeProject);
@@ -237,7 +243,7 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [snapshotOpen, setSnapshotOpen] = useState(false);
   const [importTarget,setImportTarget]=useState<{projectId:string;boardId?:string;boardName?:string}>();
-  const [pocket,setPocket]=useState(false);
+  const [deviceView,setDeviceView]=useState<'center'|'inbox'|null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const editRef = useRef<HTMLInputElement>(null);
   const mac = /darwin|mac/i.test(platform);
@@ -350,6 +356,7 @@ export default function App() {
     }).then(unlisten=>{if(disposed)unlisten();else stop=unlisten;});
     return()=>{disposed=true;stop?.();};
   },[flushBoards]);
+  useEffect(()=>{if(phase==='ready')return startDeviceSync(canvasScope);},[phase,canvasScope]);
   useEffect(()=>{if(phase==='ready')return startForegroundSync();},[phase,root]);
   useEffect(()=>{
     const lock=(value:boolean)=>{syncLockRef.current=value;setSyncLocked(value);};
@@ -1076,57 +1083,72 @@ export default function App() {
     ];
   };
 
-  const importItems = (): Extract<ContextMenuState['items'][number], { type: 'item' }>[] => {
+  const appMenu = (e: React.MouseEvent) => {
+    const settingsItem = { type: 'item' as const, icon: SettingsIcon, label: '设置…', onClick: () => setSettingsOpen(true) };
+    if (phase !== 'ready') {
+      openAt(e, [settingsItem], { source: 'titlebar' });
+      return;
+    }
     const target = activeBoard && !activeMarkdown ? activeBoard : null;
-    return [
-      { type: 'item', label: '文档展开模式…', disabled: phase !== 'ready' || !canvasScope, onClick: importMarkdown },
-      { type: 'item', label: '检查 TextCompare 在线状态', onClick: () => void checkTextCompare() },
-      { type: 'item', label: '项目/全库资料包（恢复到新目录）…', onClick: restoreLibrary },
-      { type: 'item', label: '白板资料包…', disabled: !activeProject, onClick: () => activeProject && leaveKnowledge(() => void withBusy(async () => {
-        const board = await importBoardPackage(activeProject.id);
-        if (board) { await refreshBoards(activeProject.id); setActiveBoard(board); setBoardGeneration(n => n + 1); }
-      })) },
-      { type: 'item', label: target ? '对话 → 当前白板…' : '对话 → 新白板…', disabled: !activeProject,
-        onClick: () => activeProject && leaveKnowledge(() => setImportTarget({ projectId: activeProject.id,
-          ...(target ? { boardId: target.id, boardName: target.name } : {}) })) },
+    const exportItems: Extract<ContextMenuState['items'][number], { type: 'item' }>[] = [
+      { type: 'item', icon: Archive, label: '备份全部内容…', onClick: () => exportLibrary() },
+      { type: 'item', icon: FolderOutput, label: '导出当前项目…', disabled: !activeProject, onClick: () => activeProject && exportLibrary(activeProject) },
     ];
+    if (activeBoard) {
+      exportItems.push({
+        type: 'item', icon: Package, label: '完整白板资料包（含原件）',
+        onClick: () => void withBusy(async () => {
+          const saved = await exportBoardPackage(activeBoard.projectId, activeBoard.id, activeBoard.name);
+          if (saved) reportNotice(`已导出到：${saved}`);
+        }),
+      });
+      if (activeMarkdown) {
+        exportItems.push(
+          { type: 'item', icon: FileText, label: '合成为 Markdown…', onClick: exportCombinedMarkdown },
+          { type: 'item', icon: CodeXml, label: 'HTML · 可折叠离线阅读', onClick: () => doExport('html') },
+        );
+      } else {
+        exportItems.push(
+          { type: 'item', icon: FileText, label: 'Markdown · 保留层级', onClick: () => doExport('md') },
+          { type: 'item', icon: CodeXml, label: 'HTML · 离线阅读', onClick: () => doExport('html') },
+          { type: 'item', icon: Shapes, label: 'SVG · 矢量图', onClick: () => doExport('svg') },
+          { type: 'item', icon: ImageIcon, label: 'PNG · 图片', onClick: () => doExport('png') },
+        );
+      }
+    }
+    const items: ContextMenuState['items'] = [
+      { type: 'item', icon: Search, label: '全局搜索', shortcut: mac ? '⌘ K' : 'Ctrl K', onClick: () => setSearchOpen(true) },
+      { type: 'item', icon: Sparkles, label: 'AI 工作区…', onClick: () => leaveKnowledge(() => setWorkspaceAiOpen(true)) },
+      { type: 'item', icon: BookOpen, label: '知识库', onClick: () => {
+        if (knowledgeOpen) leaveKnowledge();
+        else { setKnowledgeTarget({}); setKnowledgeOpen(true); }
+      } },
+      { type: 'item', icon: Inbox, label: '设备同步…', onClick: () => {
+        void flushBoards().then(() => setDeviceView('center')).catch(error => setError(String(error)));
+      } },
+      { type: 'separator' },
+      { type: 'group', icon: FileInput, label: '导入', items: [
+        { type: 'item', icon: Network, label: '文档展开模式…', disabled: !canvasScope, onClick: importMarkdown },
+        { type: 'item', icon: Unplug, label: '检查 TextCompare 在线状态', onClick: () => void checkTextCompare() },
+        { type: 'item', icon: ArchiveRestore, label: '项目/全库资料包（恢复到新目录）…', onClick: restoreLibrary },
+        { type: 'item', icon: PackageOpen, label: '白板资料包…', disabled: !activeProject, onClick: () => activeProject && leaveKnowledge(() => void withBusy(async () => {
+          const board = await importBoardPackage(activeProject.id);
+          if (board) { await refreshBoards(activeProject.id); setActiveBoard(board); setBoardGeneration(n => n + 1); }
+        })) },
+        { type: 'item', icon: MessagesSquare, label: target ? '对话 → 当前白板…' : '对话 → 新白板…', disabled: !activeProject,
+          onClick: () => activeProject && leaveKnowledge(() => setImportTarget({ projectId: activeProject.id,
+            ...(target ? { boardId: target.id, boardName: target.name } : {}) })) },
+      ] },
+      { type: 'group', icon: FileOutput, label: '导出', items: exportItems },
+    ];
+    if (activeBoard) items.push({ type: 'item', icon: History, label: '快照与恢复…', onClick: () => setSnapshotOpen(true) });
+    items.push(
+      { type: 'separator' },
+      { type: 'item', icon: Keyboard, label: '快捷键帮助', shortcut: '?', onClick: () => setHelpOpen(true) },
+      settingsItem,
+    );
+    openAt(e, items, { source: 'titlebar' });
   };
-
-  const appMenu = (e: React.MouseEvent) =>
-    openAt(e, [
-      { type: 'info', text: '脉络 Lumen' },
-      { type: 'separator' },
-      { type: 'item', label: '全局搜索  Ctrl/Cmd+K', onClick: () => setSearchOpen(true) },
-      ...(phase === 'ready' ? [
-        { type: 'item' as const, label: 'AI 工作区…', onClick: () => leaveKnowledge(() => setWorkspaceAiOpen(true)) },
-        { type: 'item' as const, label: '知识库', onClick: () => {
-          if (knowledgeOpen) leaveKnowledge();
-          else { setKnowledgeTarget({}); setKnowledgeOpen(true); }
-        } },
-      ] : []),
-      { type: 'group', label: '导入', items: importItems() },
-      { type: 'group', label: '导出', items: [
-              {type:'item',label:'备份全部内容…',onClick:()=>exportLibrary()},
-              {type:'item',label:'导出当前项目…',disabled:!activeProject,onClick:()=>activeProject&&exportLibrary(activeProject)},
-              ...(activeBoard ? [
-              {type:'item',label:'完整白板资料包（含原件）',onClick:()=>void withBusy(async()=>{const saved=await exportBoardPackage(activeBoard.projectId,activeBoard.id,activeBoard.name);if(saved)reportNotice(`已导出到：${saved}`);})},
-              ...(activeMarkdown ? [
-                { type: 'item', label: '合成为 Markdown…', onClick: exportCombinedMarkdown },
-                { type: 'item', label: 'HTML · 可折叠离线阅读', onClick: () => doExport('html') },
-              ] : [
-                { type: 'item', label: 'Markdown · 保留层级', onClick: () => doExport('md') },
-                { type: 'item', label: 'HTML · 离线阅读', onClick: () => doExport('html') },
-                { type: 'item', label: 'SVG · 矢量图', onClick: () => doExport('svg') },
-                { type: 'item', label: 'PNG · 图片', onClick: () => doExport('png') },
-              ]),
-              ] as Extract<ContextMenuState['items'][number], {type:'item'}>[] : []),
-            ] },
-      ...(activeBoard ? [{ type: 'item', label: '快照与恢复…', onClick: () => setSnapshotOpen(true) }] as ContextMenuState['items'] : []),
-      { type: 'separator' },
-      { type:'item',label:'随手记收件箱…',onClick:()=>{void flushBoards().then(()=>setPocket(true)).catch(e=>setError(String(e))) } },
-      { type: 'item', label: '快捷键帮助  ?', onClick: () => setHelpOpen(true) },
-      { type: 'item', label: '设置…', onClick: () => setSettingsOpen(true) },
-    ], { source: 'titlebar' });
 
   const coverMenuItem = (event: React.MouseEvent, target: CoverTarget, name: string) => {
     const trigger = event.currentTarget.closest('.project-tile')?.querySelector<HTMLElement>('.project-tile-open');
@@ -1264,7 +1286,7 @@ export default function App() {
   if (phase === 'setup') {
     return (
       <div className={`board-surface${fullscreen ? ' is-fullscreen' : ''}`} style={surfaceStyle}>
-        <TitleBar platform={platform} brand="脉络" onMenu={appMenu} menuOpen={menu?.source === 'titlebar'} onFullscreen={enterFullscreen} fullscreen={fullscreen} onSettings={() => setSettingsOpen(true)} />
+        <TitleBar platform={platform} brand="脉络" onMenu={appMenu} menuOpen={menu?.source === 'titlebar'} onFullscreen={enterFullscreen} fullscreen={fullscreen} />
         {fullscreenExit}
         <div className="screen-center">
           <div className="setup-card">
@@ -1296,13 +1318,12 @@ export default function App() {
         brand="脉络"
         onMenu={appMenu}
         menuOpen={menu?.source === 'titlebar'}
-        onImport={event => openAt(event, importItems(), { source: 'import' })}
-        importOpen={menu?.source === 'import'}
         onHome={() => navigateProject(null)}
-        onSettings={() => setSettingsOpen(true)}
         onFullscreen={enterFullscreen}
         fullscreen={fullscreen}
-        fadeToCanvas={!knowledgeOpen}
+        fadeToCanvas
+        boardTools={activeBoard && !activeMarkdown && !knowledgeOpen && !branchFocusActive &&
+          <span className="titlebar-board-action" ref={setBoardToolsSlot}/>}
         boardAction={activeBoard && !knowledgeOpen && (activeMarkdown
           ? <span className="titlebar-markdown-kind" title="Markdown 文档白板" aria-label="Markdown 文档白板" role="img"><FileText size={17} /><span>Markdown</span></span>
           : <span className="titlebar-board-action" ref={setBoardActionSlot}/>)}
@@ -1310,7 +1331,7 @@ export default function App() {
           onChange={ids => setTagFilters(old => ({ ...old, [filterKey]: ids }))} />}
         onToggleIndex={knowledgeOpen ? () => setKnowledgeIndexCollapsed(value => !value) : undefined}
         indexCollapsed={knowledgeIndexCollapsed}
-        path={<ProjectPath path={knowledgeOpen ? [] : projectTrail} board={knowledgeOpen ? '知识库' : activeBoard?.name} onNavigate={navigateProject}
+        path={<ProjectPath fullscreen={fullscreen} path={knowledgeOpen ? [] : projectTrail} board={knowledgeOpen ? '知识库' : activeBoard?.name} onNavigate={navigateProject}
           onCopy={copyProjectPath} onMenu={(event, path) => openAt(event, [{ type: 'item', label: '复制完整路径', onClick: () => void copyProjectPath(path) }])} />}
         tabs={<CanvasTabs tabs={tabs} activeKey={visibleTab} onOpen={openTab} onClose={closeTab} onMenu={tabMenu}
           onReorder={(from, to) => setTabs(tabs => moveCanvasTab(tabs, from, to))} />}
@@ -1332,7 +1353,7 @@ export default function App() {
             scope={canvasScope || root || ''}
             syncMutationLock={syncLockRef}
             fullscreen={fullscreen}
-            actionSlot={boardActionSlot} onBranchFocusChange={setBranchFocusActive}
+            actionSlot={boardActionSlot} toolsSlot={boardToolsSlot} onBranchFocusChange={setBranchFocusActive}
             onChange={onCanvasChange} onViewportChange={onViewportChange} onFlush={flushBoards} saveState={saveState}
             guessMath={settings.guessMath}
             tags={tags}
@@ -1413,7 +1434,8 @@ export default function App() {
         onClose={() => setSnapshotOpen(false)}
         onRestored={(board) => {pendingBoards.current.delete(board.id);setActiveBoard(board);setBoardGeneration(n=>n+1);}}
       />
-      {pocket&&<PocketInbox scope={canvasScope} close={()=>setPocket(false)} refresh={async()=>{
+      {deviceView==='center'&&<DeviceCenter key={'device-center-'+canvasScope} scope={canvasScope} close={()=>setDeviceView(null)} inbox={()=>setDeviceView('inbox')}/>}
+      {deviceView==='inbox'&&<PocketInbox scope={canvasScope} close={()=>setDeviceView(null)} refresh={async()=>{
         const catalog=await readCatalog();acceptCatalog(catalog)
         const folder=activeProjectRef.current
         if(folder)await refreshBoards(folder.id)

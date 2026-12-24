@@ -43,6 +43,12 @@ export type BoardNode = {
   imageAspect?: number;
   flowOwnerId?: string;
   flow?: { nodeIds: string[] };
+  check?: boolean;
+  done?: boolean;
+  deviceDocs?:Record<string,string>;
+  reminder?:Record<string,unknown>;
+  pocketLook?:Record<string,unknown>; pocketLookRev?:number;
+  pocketState?: { check:boolean; done:boolean; checklist:import('./components/Checklist').ListData | null };
   pocketId?:string; pocketText?:string; pocketRev?:number;
   pocketPhoto?:string; pocketSticker?:boolean;
   marks?: import('./components/Ink').Mark[];

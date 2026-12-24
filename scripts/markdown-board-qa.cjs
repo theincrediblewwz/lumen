@@ -1,3 +1,4 @@
+const { mainAction } = require('./titlebar-qa.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -16,7 +17,6 @@ const original = '\uFEFF导言保留。\r\n\r\n# 方法\r\n方法主干。\r\n\r
     const checks = [], issues = [];
     page.on('pageerror', error => issues.push(error.message));
     await page.goto(`${base}/scripts/knowledge-ui-fixture.html?platform=macos&markdownBoardQA=1`);
-    const importButton = page.getByRole('button', { name: '导入', exact: true });
     const menu = name => page.getByRole('menuitem', { name, exact: true });
     const tool = name => page.getByRole('button', { name, exact: true });
     const card = name => page.getByRole('article', { name, exact: true });
@@ -39,7 +39,7 @@ const original = '\uFEFF导言保留。\r\n\r\n# 方法\r\n方法主干。\r\n\r
         window.__fixtureMarkdownSource = text;
         window.__fixtureDocumentFiles = `E:/synthetic/${title}.md`;
       }, { text, title });
-      await importButton.click();
+      await mainAction(page, '导入');
       await menu('文档展开模式…').click();
       await canvas.waitFor();
       await page.getByRole('tab', { name: title, exact: true }).waitFor();

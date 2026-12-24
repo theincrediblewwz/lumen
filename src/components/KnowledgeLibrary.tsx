@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ChevronDown, FileText, Link2, MoreHorizontal, PencilLine, Search, X } from 'lucide-react';
+import { LibraryBig, Lightbulb, NotebookPen, ArrowLeft, ChevronDown, FileText, Link2, MoreHorizontal, PencilLine, Search, X } from 'lucide-react';
 import { ConfirmAction } from './ConfirmAction';
 import { loadAiSettingsDeferred } from '../ai/aiSettings';
 import type { BoardFile } from '../api';
@@ -120,18 +120,20 @@ export function KnowledgeLibrary({ boardId, boardName, boardPolicy, indexCollaps
   const bound = current && library.bindings.some(row => row.project_id === boardId && row.entry_id === current.id && !row.node_id);
   const sourceRestricted = boardPolicy?.mode === 'summary' && !boardPolicy.allowOutsideKnowledge;
   const policyLabel = policy === 'disabled' ? '关闭' : !boardReadAllowed ? '读取未开启' : sourceRestricted ? '资料范围受限' : policy === 'allowed' ? '按需' : '优先';
-  const entryRow = (row: KnowledgeEntry) => <button className={'knowledge-entry' + (selected === row.id ? ' is-selected' : '')} aria-pressed={selected === row.id} key={row.id} onClick={() => leaveWriting(() => { setEditor(undefined); setSelected(row.id); setOldRevision(undefined); })}>
-    <small>{knowledgeKindLabel(row.kind)}{row.archived ? ' · 已归档' : ''}</small><span>{row.title}</span>
+  const entryRow = (row: KnowledgeEntry) => {
+    const Kind = {material: FileText, understanding: Lightbulb, experience: NotebookPen}[row.kind];
+    return <button className={'knowledge-entry' + (selected === row.id ? ' is-selected' : '')} aria-pressed={selected === row.id} key={row.id} onClick={() => leaveWriting(() => { setEditor(undefined); setSelected(row.id); setOldRevision(undefined); })}>
+    <small><Kind size={14} aria-hidden="true"/>{knowledgeKindLabel(row.kind)}{row.archived ? ' · 已归档' : ''}</small><span>{row.title}</span>
   </button>;
+  };
   return <main ref={workspace} className={'knowledge-workspace' + (indexCollapsed ? ' is-index-collapsed' : '')} tabIndex={-1} onClick={event => {
     const button = (event.target as HTMLElement).closest('button');
     if (button?.closest('.knowledge-menu-panel')) { const menu = button.closest('details'); if (menu) menu.open = false; }
   }}>
     {confirmation && <ConfirmAction message={confirmation.message} confirmLabel="确认" onCancel={cancelConfirmation} onConfirm={() => { const action = confirmation.accept; setConfirmation(undefined); void Promise.resolve().then(action).catch(e => setError(String(e))); }} />}
     <header className="knowledge-header">
-      <div className="knowledge-index-cap" aria-hidden="true" />
       <div className="knowledge-header-main">
-        <div className="knowledge-heading"><button className="knowledge-back" aria-label="返回白板" onClick={close}><ArrowLeft size={16} aria-hidden="true" />返回白板</button><h1>知识库</h1></div>
+        <div className="knowledge-heading"><button className="knowledge-back" aria-label="返回白板" onClick={close}><ArrowLeft size={16} aria-hidden="true" />返回白板</button><h1><LibraryBig size={19} aria-hidden="true"/>知识库</h1></div>
         <div className="knowledge-toolbar">
           <button className="btn btn-primary knowledge-create" aria-label="写下理解" disabled={busy || loading} onClick={() => leaveWriting(() => edit())}><PencilLine size={16} aria-hidden="true" /><span>写下理解</span></button>
           <details className="knowledge-menu"><summary aria-label="知识库更多操作"><MoreHorizontal size={19} aria-hidden="true" /></summary><div className="knowledge-menu-panel">

@@ -43,6 +43,105 @@ impl Draft<'_> {
                 self.check_nodes.insert((key, id));
                 self.record("新建节点", location, None, body, false);
             }
+            Operation::CopyNode {
+                key: alias,
+                board,
+                source_board,
+                node_id,
+                position,
+            } => {
+                let source = self.board_key(&source_board)?;
+                let target = self.board_key(&board)?;
+                if source == target {
+                    return Err("跨板复制需要另一块目标白板".into());
+                }
+                let from = self.resolve(&node_id)?;
+                let old = self.node(&source, &from)?.clone();
+                if old.extra.contains_key("flow") || old.extra.contains_key("flowOwnerId") {
+                    return Err("请用 set_flow 重建完整子流程，不能单独复制流程步骤".into());
+                }
+                let trail = self.node_trail(&source, &old);
+                let question = question_path(&from);
+                let mut copy = old.clone();
+                copy.id = storage::new_id("n");
+                self.alias(&alias, &copy.id)?;
+                copy.created_at = storage::now_iso();
+                copy.updated_at = copy.created_at.clone();
+                copy.docs.clear();
+                // The destination must never impersonate a paired phone record.
+                copy.extra.retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "check"
+                            | "done"
+                            | "checklist"
+                            | "marks"
+                            | "appearance"
+                            | "heatLabel"
+                            | "sticker"
+                            | "imageAspect"
+                            | "h"
+                    )
+                });
+                crate::ai_node::renew_anchors(&mut copy, &question)?;
+                if let Some(pos) = position {
+                    pos.check()?;
+                    copy.x = pos.x;
+                    copy.y = pos.y;
+                } else {
+                    copy.x = 120.;
+                    copy.y = self.boards[&target]
+                        .board
+                        .nodes
+                        .iter()
+                        .map(|n| n.y + n.extra.get("h").and_then(Value::as_f64).unwrap_or(220.) + 96.)
+                        .fold(120., f64::max);
+                }
+                let id = copy.id.clone();
+                let location = self.node_trail(&target, &copy);
+                self.board_mut(&target).nodes.push(copy);
+                self.check_nodes.insert((target.clone(), id.clone()));
+                self.note("复制节点并保留来源", format!("{trail} → {location}"));
+                for doc in old.docs.iter().filter(|d| d.path != question) {
+                    self.apply(Operation::AttachDocument {
+                        board: board.clone(),
+                        source_board: Some(source_board.clone()),
+                        from_node_id: from.clone(),
+                        to_node_id: id.clone(),
+                        document_id: resources::doc_id(&doc.path),
+                    })?;
+                }
+                let label_key = format!("{}/{}/{}", source.0, source.1, from);
+                if let Some(tags) = self.layout.tags.assigned(&label_key).cloned() {
+                    self.layout
+                        .tags
+                        .set(format!("{}/{}/{}", target.0, target.1, id), tags)?;
+                    self.layout_changed = true;
+                }
+            }
+            Operation::EditNode {
+                board,
+                node_id,
+                mut change,
+            } => {
+                let key = self.board_key(&board)?;
+                let id = self.resolve(&node_id)?;
+                change.resolve(|key| self.resolve(key))?;
+                let old = self.node(&key, &id)?;
+                let location = self.node_trail(&key, old);
+                let before = crate::ai_node::preview(old, &change);
+                let root = self.root;
+                let action = crate::ai_node::apply(root, self.board_mut(&key), &id, &change)?;
+                let after = crate::ai_node::preview(self.node(&key, &id)?, &change);
+                self.check_nodes.insert((key, id));
+                self.record(
+                    action,
+                    location,
+                    Some(before),
+                    Some(after),
+                    change.removes(),
+                );
+            }
             Operation::UpdateNode {
                 board,
                 node_id,
@@ -347,10 +446,41 @@ fn range(value: f64, low: f64, high: f64, label: &str) -> Result<(), String> {
     }
 }
 
+pub(crate) fn edit_card(
+    node: &mut BoardNode,
+    title: Option<String>,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> Result<(), String> {
+    if title.is_none() && width.is_none() && height.is_none() {
+        return Err("请指定标题或尺寸".into());
+    }
+    if title.as_ref().is_some_and(|value| value.trim().is_empty()) {
+        return Err("请保留可读的标题".into());
+    }
+    if node.extra.contains_key("checklist") && (width.is_some() || height.is_some()) {
+        return Err("清单尺寸请通过列宽和行高来调节".into());
+    }
+    update_node(
+        node,
+        NodeFields {
+            title,
+            width,
+            height,
+            summary: None,
+            color: None,
+            position: None,
+        },
+    )
+}
+
 fn update_node(node: &mut BoardNode, fields: NodeFields) -> Result<(), String> {
     if let Some(title) = fields.title {
         if title.chars().count() > 600 || title.contains('\0') {
             return Err("标题最多 600 个字符".into());
+        }
+        if title != node.title {
+            crate::ai_node::check_title_marks(node, &title)?;
         }
         if !title.trim().is_empty() {
             node.extra.remove("sticker");
