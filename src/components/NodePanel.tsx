@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { BoardNode } from '../api';
 import { DocPreview } from './DocPreview';
 import { ChevronDown, MessageCircle, Minus } from 'lucide-react';
@@ -12,6 +12,7 @@ import { useSelectionHighlight } from './SelectionHighlight';
 import { useGrowingTextarea } from './useGrowingTextarea';
 
 const COLLAPSED_KEY = 'lumen.nodePanel.collapsed.v1';
+const nativeTitleSizing = typeof CSS !== 'undefined' && CSS.supports('field-sizing', 'content');
 
 /** 可选的节点颜色标记（左边框色条），null = 默认（用主题强调色） */
 const COLOR_SWATCHES: { id: string | null; label: string; color: string }[] = [
@@ -22,27 +23,29 @@ const COLOR_SWATCHES: { id: string | null; label: string; color: string }[] = [
 /** 自适应高度文本域（面板内编辑用） */
 function GrowArea({
   value,
+  scrollContainer,
   placeholder,
   className,
   onCommit,
 }: {
   value: string;
+  scrollContainer: RefObject<HTMLDivElement>;
   placeholder: string;
   className: string;
-  onCommit: (v: string) => void;
+  onCommit: (v: string, pasted?: boolean) => void;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const [draft,setDraft]=useState(value);
-  const change = (text: string) => { setDraft(text); onCommit(text); };
+  const change = (text: string, pasted?: boolean) => { setDraft(text); onCommit(text, pasted); };
   const highlight = useSelectionHighlight(change);
-  useGrowingTextarea(ref, draft, true);
+  useGrowingTextarea(ref, draft, !nativeTitleSizing, scrollContainer);
   useEffect(()=>{if(document.activeElement!==ref.current)setDraft(value);},[value]);
   return <>
     <textarea
       ref={ref}
       className={className}
       value={draft}
-      onChange={e=>change(e.target.value)}
+      onChange={e=>change(e.target.value, (e.nativeEvent as InputEvent).inputType === 'insertFromPaste')}
       onMouseUp={highlight.onMouseUp}
       placeholder={placeholder}
       rows={1}
@@ -81,7 +84,7 @@ export function NodePanel({
   node: BoardNode;
   tags: CatalogTag[];
   onEditTags: () => void;
-  onCommit: (id: string, patch: { title?: string; summary?: string }) => void;
+  onCommit: (id: string, patch: { title?: string; summary?: string }, pasted?: boolean) => void;
   onColor: (id: string, color: string | null) => void;
   onDelete: (id: string) => void;
   onClose: () => void;
@@ -364,13 +367,14 @@ export function NodePanel({
         <label className="np-label">概括标题</label>
         <GrowArea
           key={node.id}
+          scrollContainer={bodyRef}
           className="np-title"
           value={node.title}
           placeholder="用十几个字概括这个问题…"
-          onCommit={(v) => onCommit(node.id, { title: v })}
+          onCommit={(v, pasted) => onCommit(node.id, { title: v }, pasted)}
         />
 
-        {node.summary?<MarkdownView className="np-question-preview" value={node.summary.slice(0,1200)}/>:<p className="np-empty">为这个节点写下完整问题，或新建一篇文档。</p>}
+        {node.summary?<MarkdownView preserveLines className="np-question-preview" value={node.summary.slice(0,1200)}/>:<p className="np-empty">为这个节点写下完整问题，或新建一篇文档。</p>}
         <button type="button" className="np-markdown-open" onClick={onEditMarkdown}><span aria-hidden="true">✎</span> Markdown 编辑器 <span aria-hidden="true">↗</span></button>
 
 

@@ -410,7 +410,7 @@ html.glass-on body {
   position: fixed;
   z-index: 1301;
   width: max-content;
-  max-width: min(199px, calc(100vw - 16px));
+  max-width: min(224px, calc(100vw - 16px));
   padding: 4px;
   border: 1px solid var(--border-color);
   border-radius: 11px;
@@ -1072,6 +1072,21 @@ html.motion-off *::after {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.node-title-preview-toggle {
+  align-self: flex-start;
+  padding: 3px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit; font-size: 12px; font-weight: 500; line-height: 1.5;
+  cursor: pointer;
+}
+.node-title-preview-toggle:is(:hover, [aria-expanded="true"]) {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
 }
 
 .node-title-input,
@@ -2059,7 +2074,7 @@ html.motion-off .edge-line { animation: none; }
   word-break: break-word;
   transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
 }
-.np-title { font-size: 15px; font-weight: 650; line-height: 1.4; }
+.np-title { field-sizing: content; font-size: 15px; font-weight: 650; line-height: 1.4; }
 .np-question { font-size: 13px; line-height: 1.6; color: var(--text-secondary); }
 .np-title:focus,
 .np-question:focus {
@@ -2752,6 +2767,11 @@ html.motion-off .edge-line { animation: none; }
 .markdown-live>p:first-child,.markdown-live>h1:first-child,.markdown-live>h2:first-child {margin-top:0;}
 .markdown-live>p:last-child {margin-bottom:0;}
 .markdown-live.is-inline>p {display:inline;}
+.markdown-body.keep-lines > p { display: block; margin: 0; }
+.markdown-body.keep-lines > .md-blank-lines { line-height: inherit; user-select: none; }
+.markdown-body.keep-lines > .md-blank-lines + * { margin-top: 0; }
+.markdown-body.keep-lines > :is(:last-child, :has(+ .md-blank-lines)) { margin-bottom: 0; }
+.markdown-body.keep-lines > .math-block .katex-display { margin: .12em 0; }
 .markdown-live .katex {font-size:1.05em;}
 .node-card[style*="height:"] {overflow:visible;}
 .node-card .node-question {flex:1;min-height:0;}
@@ -2763,6 +2783,27 @@ html.motion-off .edge-line { animation: none; }
 .sticker-image {width:100%;height:100%;min-height:0;object-fit:contain;pointer-events:none;user-select:none;border-radius:8px;}
 .sticker-loading {height:100%;display:grid;place-items:center;color:var(--text-secondary);font-size:12px;}
 .heat-layer {position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:2;}
+.heat-selection {
+  position: absolute;
+  z-index: 5;
+  border-radius: 4px;
+  outline: 2px solid var(--accent);
+  box-shadow: 0 0 0 3px var(--bg-node), 0 0 10px 3px color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  cursor: grab;
+  touch-action: none;
+}
+/* Enlarge only the hit area, keeping the actual projected bounds intact. */
+.heat-selection::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: max(22px, 100%);
+  height: max(22px, 100%);
+}
+.heat-selection:active { cursor: grabbing; }
 .heat-arrows { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; color: var(--text-secondary); opacity: .72; }
 .heat-arrows > g > path { fill: none; stroke: currentColor; stroke-width: 1.6px; stroke-linecap: round; }
 .heat-cell {position:absolute;inset:0;width:100%;height:100%;pointer-events:auto;border:0;border-radius:18px;background:radial-gradient(ellipse,color-mix(in srgb,var(--heat-color) 75%,transparent),color-mix(in srgb,var(--heat-color) 30%,transparent));box-shadow:0 0 22px 4px color-mix(in srgb,var(--heat-color) 35%,transparent);color:var(--text-primary);font-size:11px;padding:0;cursor:zoom-in;min-width:0;overflow:hidden;}
@@ -2954,7 +2995,7 @@ html.motion-off .edge-line { animation: none; }
 .board-canvas .markdown-live {font-family:inherit;}
 .np-title {font-size:var(--board-font-size,15px);}
 .node-card .markdown-live h1,.node-card .markdown-live h2,.node-card .markdown-live h3 {font-size:1.1em;margin:.15em 0 .35em;}
-.node-card .markdown-live p {margin:.25em 0;}
+.node-card .markdown-live:not(.keep-lines) p {margin:.25em 0;}
 .node-card .node-question {max-height:calc(var(--node-font-size,var(--board-font-size,15px))*5.8);}
 .node-card[style*="height:"] .node-question {max-height:none;display:block;-webkit-line-clamp:unset;overflow:hidden;}
 .np-top>.np-ask,.np-top>.np-settings {display:inline-flex;width:auto;}

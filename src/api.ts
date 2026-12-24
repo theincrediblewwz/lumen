@@ -44,6 +44,7 @@ export type BoardNode = {
   flowOwnerId?: string;
   flow?: { nodeIds: string[] };
   pocketId?:string; pocketText?:string; pocketRev?:number;
+  pocketPhoto?:string; pocketSticker?:boolean;
   marks?: import('./components/Ink').Mark[];
   checklist?: import('./components/Checklist').ListData;
   heatLabel?: import('./canvas/presentation').HeatLabel;

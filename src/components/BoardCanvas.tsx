@@ -16,6 +16,7 @@ import {
   type History,
 } from '../canvas/history';
 import { nearStraightLine, straightPath, boxContains, boxCenter, type Box } from '../canvas/geometry';
+import type { InkSides, InkTips } from './Ink';
 import { computeAdaptiveTreeLayout } from '../canvas/autoLayout';
 import { EDGE_LABEL_MAX_WIDTH, layoutEdgeLayer, routeBoardEdges, edgeLabelLines } from '../canvas/edgeRouting';
 import { descendantIds, translateBends, translateFromBaseline } from '../canvas/subtree';
@@ -35,7 +36,9 @@ import { DocumentEditor } from './DocumentEditor';
 import { QuestionEditor } from './QuestionEditor';
 import { BoardAppearancePanel } from './BoardAppearancePanel';
 import { NodeAppearancePanel } from './NodeAppearancePanel';
+import { fitsTitle, measureTitle, pastedTextWidth, resizedTitle, type TitleMeasure } from '../canvas/titleSizing';
 import { readNodeAppearance, type NodeAppearance } from '../canvas/nodeAppearance';
+import {measureListGrip, resizeChecklist, type ListGrip} from '../canvas/checklistSizing';
 import {blankList,listWidth,type Update} from './Checklist';
 import { NodeCard, type PreviewImage } from './NodeCard';
 import { NodePanel } from './NodePanel';
@@ -378,7 +381,7 @@ export function BoardCanvas({
     for (const nn of topLevelNodes(graphRef.current.nodes)) {
       if (!mainIdsRef.current.has(nn.id)) continue;
       const s = sizesRef.current[nn.id];
-      const box = { x: nn.x, y: nn.y, w: Math.max(nn.w??DEFAULT_NODE_W,s?.w??0), h:Math.max(nn.h??0,s?.h??FALLBACK_NODE_H) };
+      const box = { x: nn.x, y: nn.y, w: s?.w ?? nn.w ?? DEFAULT_NODE_W, h: s?.h ?? nn.h ?? FALLBACK_NODE_H };
       if (boxContains(box, world)) return nn.id;
     }
     return null;
@@ -735,7 +738,7 @@ export function BoardCanvas({
     | null
     | { kind: 'pan'; pointerId: number; startX: number; startY: number; vx: number; vy: number; moved: boolean; allowsNewNode: boolean; nodeId?: string; control?: Element }
     | { kind: 'node'; id: string; pointerId:number;startX:number;startY:number;zoom:number; moved: boolean; baseline: Graph; positions:Map<string,{x:number;y:number}>;group:boolean }
-    | { kind: 'resize'; id:string; pointerId:number; startX:number;startY:number;zoom:number;corner:string;box:Box;baseline:Graph;titleCard?:HTMLElement;sticker:boolean;image?:PreviewImage;primary:boolean }
+    | { kind: 'resize'; id:string; pointerId:number; startX:number;startY:number;zoom:number;corner:string;box:Box;baseline:Graph;listGrip?:ListGrip;titleMeasure?:TitleMeasure;sticker:boolean;image?:PreviewImage;primary:boolean }
     | { kind: 'connect'; fromId: string }
   >(null);
   const blankClicks = useRef<{ x: number; y: number }[]>([]);
@@ -745,7 +748,22 @@ export function BoardCanvas({
   const connectCleanup=useRef<(()=>void)|null>(null);
   useEffect(()=>()=>connectCleanup.current?.(),[]);
   const [marking,setMarking]=useState<string>()
-  const inkStart=useRef<number>()
+  const inkStart=useRef<{x:number;y:number;color:string}>()
+  const inkTips = useRef(new Map<string, InkTips>());
+  const [inkVersion, setInkVersion] = useState(0);
+  const onInkTips = useCallback((id: string, tips?: InkTips) => {
+    const saved = inkTips.current.get(id);
+    if (!tips?.size) {
+      if (!inkTips.current.delete(id)) return;
+    } else {
+      if (saved?.size === tips.size && [...tips].every(([key, tip]) => {
+        const old = saved.get(key);
+        return old && Math.abs(old.x - tip.x) < 0.00001 && Math.abs(old.y - tip.y) < 0.00001;
+      })) return;
+      inkTips.current.set(id, tips);
+    }
+    setInkVersion(v => v + 1);
+  }, []);
   const [connect, setConnect] = useState<{ fromId: string; to: { x: number; y: number }; hoverId: string | null } | null>(
     null,
   );
@@ -822,7 +840,7 @@ export function BoardCanvas({
   };
 
   /* 阅读时先选中节点才移动，快速移动模式下可直接拖动。 */
-  const onNodePointerDown = useCallback((e: React.PointerEvent, id: string) => {
+  const onNodePointerDown = useCallback((e: React.PointerEvent, id: string, single = false) => {
     if (drag.current || arrangeJob.current || mutationsBlocked() || !e.isPrimary || e.button !== 0 || (e.ctrlKey && detectMacOS())) return;
     if ((e.target as Element).closest('button, input, textarea, select, a, [contenteditable]')) return;
     stopCamera();
@@ -837,7 +855,7 @@ export function BoardCanvas({
     }
     setSelectedEdge(null);
     const baseline=historyRef.current.present;
-    const group=moveRoot===id;
+    const group=!single && moveRoot===id;
     const ids=group?descendantIds(baseline.nodes,baseline.edges,id):new Set([id]);
     if(group)setMoveIds(ids);
     if(!group)setMoveRoot(null);
@@ -857,10 +875,15 @@ export function BoardCanvas({
     stopCamera();
     const node=graphRef.current.nodes.find(n=>n.id===id);if(!node)return;
     setSelected(id);suppressClick.current=true;
-    const sticker = !!e.currentTarget.closest('.node-card')?.classList.contains('is-sticker');
-    const titleCard = !sticker && !node.summary?.trim() && !contentDocs(node).length
-      ? e.currentTarget.closest<HTMLElement>('.node-card') ?? undefined : undefined;
-    drag.current={kind:'resize',titleCard,id,corner,pointerId:e.pointerId,startX:e.clientX,startY:e.clientY,zoom:engine.viewport.zoom,box:boxOf(node),baseline:historyRef.current.present,sticker,image,primary:image?.path===contentDocs(node)[0]?.path};
+    const card = e.currentTarget.closest<HTMLElement>('.node-card');
+    const sticker = !!card?.classList.contains('is-sticker');
+    const box = card ? { x: node.x, y: node.y, w: card.offsetWidth, h: card.offsetHeight } : boxOf(node);
+    drag.current = {
+      kind:'resize', listGrip:card && node.checklist && !image ? measureListGrip(card,e.currentTarget) : undefined,
+      titleMeasure: card && fitsTitle(node) ? measureTitle(card) : undefined,
+      id, corner, pointerId:e.pointerId, startX:e.clientX, startY:e.clientY, zoom:engine.viewport.zoom,
+      box, baseline:historyRef.current.present, sticker, image, primary:image?.path === contentDocs(node)[0]?.path,
+    };
     wrapRef.current?.setPointerCapture(e.pointerId);setDraggingNodes(true);
   }, [boxOf, engine, mutationsBlocked, stopCamera]);
   const previewResize=(d:Extract<NonNullable<typeof drag.current>,{kind:'resize'}>,e:{clientX:number;clientY:number})=>{
@@ -874,28 +897,23 @@ export function BoardCanvas({
     let box=(d.sticker?resizedImageBox:resizedBox)(d.box,d.corner,(e.clientX-d.startX)/d.zoom,(e.clientY-d.startY)/d.zoom);
     if (!d.sticker) {
       const min = minimumRef.current[d.id] ?? { w: 120, h: 64 };
-      const w = Math.max(box.w, min.w);
-      const north = d.corner.includes('n');
-      let h = Math.max(box.h, min.h);
-      let y = north ? d.box.y + d.box.h - h : box.y;
-      // For horizontal widening keep the grabbed edge in place while the opposite edge follows the text.
-      const content = d.titleCard?.querySelector<HTMLElement>('.node-card-content');
-      if (d.titleCard && content && w > d.box.w && w - d.box.w > Math.abs(box.h - d.box.h)) {
-        const previous = d.titleCard.style.width;
-        d.titleCard.style.width = w + 'px';
-        const style = getComputedStyle(d.titleCard);
-        h = Math.max(64, Math.ceil(content.offsetHeight + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
-          + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)));
-        d.titleCard.style.width = previous;
-        y = d.box.y + (e.clientY - d.startY) / d.zoom + (north ? 0 : d.box.h - h);
+      if (d.titleMeasure) {
+        box = resizedTitle(d.box, d.corner, (e.clientX - d.startX) / d.zoom,
+          (e.clientY - d.startY) / d.zoom, min.w, d.titleMeasure);
+      } else {
+        const w = Math.max(box.w, min.w), h = Math.max(box.h, min.h);
+        box = { x: d.corner.includes('w') ? d.box.x + d.box.w - w : box.x,
+          y: d.corner.includes('n') ? d.box.y + d.box.h - h : box.y, w, h };
       }
-      box = { x: d.corner.includes('w') ? d.box.x + d.box.w - w : box.x, y, w, h };
     }
     const original = d.baseline.nodes.find(node => node.id === d.id);
     const image = d.image;
     const current = historyRef.current.present;
     const graph = { ...current, nodes: current.nodes.map(node => {
       if (node.id !== d.id || !original) return node;
+      if(d.listGrip && original.checklist) {
+        return {...node,...resizeChecklist(original,d.listGrip,d.corner,(e.clientX-d.startX)/d.zoom,(e.clientY-d.startY)/d.zoom)};
+      }
       const position = image?.pixels && !d.primary ? { x: box.x, y: box.y } : box;
       if (!image?.pixels) return { ...node, ...position };
       const resized = Math.abs(box.w - d.box.w) > 0.5;
@@ -919,7 +937,8 @@ export function BoardCanvas({
     const n = nodes.find((x) => x.id === id);
     if (!n) return;
     const b = boxOf(n);
-    inkStart.current=key?y:undefined;
+    const mark = key ? n.marks?.find(m => m.id === key) : undefined;
+    inkStart.current = mark ? {x: 1, y, ...inkTips.current.get(id)?.get(mark.id), color: mark.color} : undefined;
     drag.current = { kind: 'connect', fromId: id };
     setConnect({ fromId: id, to: { x: b.x + b.w / 2, y: b.y + b.h / 2 }, hoverId: null });
 
@@ -1125,6 +1144,19 @@ export function BoardCanvas({
     });
   };
 
+  const openNodeTool = useCallback((id:string, tool:'ink'|'appearance')=>{
+    if (mutationsBlocked()) return;
+    stopCamera();
+    setSelected(id);
+    setSelectedEdge(null);
+    setPanelId(null);
+    setMoveRoot(null);
+    setEditingId(null);
+    clearTip();
+    if (tool === 'ink') setMarking(id);
+    else setAppearanceNodeId(id);
+  }, [clearTip, mutationsBlocked, stopCamera]);
+
   const onNodeContextMenu = useCallback((e: React.MouseEvent, id: string) => {
     e.preventDefault();
     e.stopPropagation();
@@ -1141,15 +1173,15 @@ export function BoardCanvas({
           const node = graphRef.current.nodes.find(node => node.id === id);
           if (node) onEditTags(node);
         } },
-        { type:'item',label:'划线与批注…',onClick:()=>{setEditingId(null);setMarking(id);setSelected(id)} },
-        { type: 'item', label: '节点外观…', disabled: mutationsBlocked(), onClick: () => setAppearanceNodeId(id) },
+        { type:'item',label:'划线与批注…',onClick:()=>openNodeTool(id,'ink') },
+        { type: 'item', label: '节点外观…', disabled: mutationsBlocked(), onClick: () => openNodeTool(id,'appearance') },
         { type: 'item', label: '热力名称…', disabled: mutationsBlocked(), onClick: () => setHeatEditorIds([id]) },
         {type:'item',label:'移动本节点及全部下级',onClick:()=>{setMoveRoot(id);setMoveIds(descendantIds(graphRef.current.nodes,graphRef.current.edges,id));setPanelId(null);setEditingId(null);clearTip();}},
         {type:'separator'},
         { type: 'item', label: '删除节点', danger: true, onClick: () => removeNodeRef.current(id) },
       ],
     });
-  }, [clearTip, mutationsBlocked, onEditTags, stopCamera]);
+  }, [clearTip, mutationsBlocked, onEditTags, stopCamera, openNodeTool]);
 
   const onFocusNodeContextMenu = (event: React.MouseEvent, id: string) => {
     event.preventDefault();
@@ -1169,7 +1201,7 @@ export function BoardCanvas({
     if (previous?.listStyle===appearance?.listStyle && previous?.fontFamily === appearance?.fontFamily && previous?.fontSize === appearance?.fontSize
         && previous?.backgroundColor === appearance?.backgroundColor
         && previous?.backgroundEffect === appearance?.backgroundEffect) return true;
-    const updated = { ...node, ...(node.checklist?{w:listWidth(node.checklist,appearance?.listStyle)}:{}), appearance, updated_at: new Date().toISOString() };
+    const updated = { ...node, ...(node.checklist && (previous?.listStyle===3)!==(appearance?.listStyle===3) ? {w:listWidth(node.checklist,appearance?.listStyle)} : {}), appearance, updated_at: new Date().toISOString() };
     apply({ ...graph, nodes: graph.nodes.map(item => item.id === id ? updated : item) });
     return true;
   };
@@ -1282,7 +1314,7 @@ export function BoardCanvas({
     (id: string, hovering: boolean, clientX: number, clientY: number) => {
       setHoverNode((cur) => (hovering ? id : cur === id ? null : cur));
       const node = graphRef.current.nodes.find(n => n.id === id);
-      if (!hovering || (node && imageOnly(node))) {
+      if (!hovering || node?.checklist || (node && imageOnly(node))) {
         clearTip();
         return;
       }
@@ -1389,7 +1421,7 @@ export function BoardCanvas({
   const stickerImport=useRef<(path?:string,file?:File,point?:{x:number;y:number},target?:string|null,flow?:string|null)=>Promise<void>>(async()=>{});
   const importBlank=useRef<(paths:string[],point:{x:number;y:number},flow?:string|null)=>Promise<void>>(async()=>{});
   const textPaste=useRef<(text:string,target:string|null,flow:string|null)=>Promise<void>>(async()=>{});
-  const mountResource = async (doc: DocRef, target: string | null, point: { x: number; y: number }, pixels?: ImagePixels, flowId?: string | null, title?: string, signal?: AbortSignal) => {
+  const mountResource = async (doc: DocRef, target: string | null, point: { x: number; y: number }, pixels?: ImagePixels, flowId?: string | null, note?: { title: string; width: number }, signal?: AbortSignal) => {
     if (!mounted.current || signal?.aborted) return false;
     const display = pixels ? await imageSizing.suggest(graphRef.current.nodes, pixels, !!target) : undefined;
     if (!mounted.current || signal?.aborted) return false;
@@ -1407,8 +1439,8 @@ export function BoardCanvas({
       return true;
     }
     const now = new Date().toISOString(), isImage = !!display;
-    const size = display ? { w: display.width, h: display.width * display.pixelHeight / display.pixelWidth } : { w: 420, h: undefined };
-    const n:BoardNode={id:newNodeId(),title:isImage?'':title??doc.title,x:point.x-size.w/2,y:point.y-(size.h??80)/2,...size,sticker:isImage,imageAspect:pixels?pixels.width/pixels.height:undefined,docs:[reference],flowOwnerId:flowId??undefined,created_at:now,updated_at:now};
+    const size = display ? { w: display.width, h: display.width * display.pixelHeight / display.pixelWidth } : { w: note?.width ?? 420, h: undefined };
+    const n:BoardNode={id:newNodeId(),title:isImage?'':note?.title??doc.title,x:point.x-size.w/2,y:point.y-(size.h??80)/2,...size,sticker:isImage,imageAspect:pixels?pixels.width/pixels.height:undefined,docs:[reference],flowOwnerId:flowId??undefined,created_at:now,updated_at:now};
     if(flowId){const owner=g.nodes.find(n=>n.id===flowId);apply(orderFlow([...g.nodes,n],g.edges,flowId,[...(owner?.flow?.nodeIds??[]),n.id],newEdgeId));setPanelId(n.id);setFlowOwnerId(flowId);}else apply({nodes:[...g.nodes,n],edges:g.edges});setSelected(n.id);
     return true;
   };
@@ -1439,7 +1471,13 @@ export function BoardCanvas({
   textPaste.current=async(text,target,flow)=>{
     if(!text.trim()||mutationsBlocked())return;
     const plan=clipboardText(text);imageJobs.current++;setDropBusy(true);
-    try{if(target||plan.document){const doc=await api.docWrite(board.projectId,board.id,plan.title||'粘贴的内容',text);await mountResource(doc,target,pastePoint(),undefined,flow,plan.title);}
+    try {
+      if (target || plan.document) {
+        const doc = await api.docWrite(board.projectId, board.id, plan.title || '粘贴的内容', text);
+        await mountResource(doc, target, pastePoint(), undefined, flow, {
+          title: plan.title, width: pastedTextWidth(text, appearance.previewFontSize ?? appearance.fontSize, 420),
+        });
+      }
       else{const now=new Date().toISOString(),at=pastePoint(),node:BoardNode={id:newNodeId(),title:plan.title,x:at.x-130,y:at.y-30,w:260,docs:[],flowOwnerId:flow??undefined,created_at:now,updated_at:now},g=graphRef.current;if(flow){const owner=g.nodes.find(n=>n.id===flow);apply(orderFlow([...g.nodes,node],g.edges,flow,[...(owner?.flow?.nodeIds??[]),node.id],newEdgeId));setPanelId(node.id);}else apply({nodes:[...g.nodes,node],edges:g.edges});setSelected(node.id);}
       setDocumentStatus(target?'已挂载文字文档':'已从剪贴板创建节点');
     }catch(error){if(mounted.current)setDocumentStatus(String(error));}
@@ -1529,15 +1567,33 @@ export function BoardCanvas({
   },[apply])
   const updateContent=useCallback<Update>((id,fn)=>{
     const g=graphRef.current
-    apply({...g,nodes:g.nodes.map(n=>n.id===id?{...n,...fn(n),updated_at:new Date().toISOString()}:n)})
+    const original=g.nodes.find(n=>n.id===id);
+    if(!original) return;
+    const change=fn(original);
+    const updated={...original,...change,updated_at:new Date().toISOString()};
+    // Removing a marked row/column keeps its links as regular edges in the same undo step.
+    const edges=original.marks && (updated.marks?.length??0)<original.marks.length
+      ? g.edges.map(e=>e.from===id && e.origin && !updated.marks?.some(m=>m.id===e.origin?.key) ? {...e,origin:undefined} : e)
+      : g.edges;
+    apply({...g,edges,nodes:g.nodes.map(n=>n.id===id?updated:n)})
   },[apply])
-  const commitNode = useCallback((id: string, patch: { title?: string; summary?: string }) => {
+  const commitNode = useCallback((id: string, patch: { title?: string; summary?: string }, pasted = false) => {
     const g=graphRef.current,target=g.nodes.find(n=>n.id===id);if(!target)return;
     const title=patch.title??target.title,summary=patch.summary!==undefined?patch.summary:target.summary;
     if(title===target.title&&summary===target.summary)return;
     const docs=patch.summary!==undefined&&!target.docs.some(d=>d.path===questionPath(id))?[...target.docs,{path:questionPath(id),title:'完整问题',bytes:new TextEncoder().encode(summary??'').length}]:target.docs;
-    apply({nodes:g.nodes.map(n=>n.id===id?nonemptyNode({...n,title,summary,docs,sticker:patch.title!==undefined?false:n.sticker,updated_at:new Date().toISOString()}):n),edges:g.edges});
-  }, [apply]);
+    const updated = nonemptyNode({ ...target, title, summary, docs,
+      sticker: patch.title !== undefined ? false : target.sticker, updated_at: new Date().toISOString() });
+    if (patch.title !== undefined && !updated.checklist && !updated.flowOwnerId && !contentDocs(updated).length) {
+      // Some WebKit input methods report a whole paste as a single insertText.
+      if (pasted || title.length - target.title.length >= 20) {
+        const font = readNodeAppearance(updated.appearance)?.fontSize ?? appearance.fontSize;
+        updated.w = pastedTextWidth(title, font, target.w);
+      }
+      if (fitsTitle(updated) || fitsTitle(target)) updated.h = undefined;
+    }
+    apply({ nodes: g.nodes.map(n => n.id === id ? updated : n), edges: g.edges });
+  }, [apply, appearance.fontSize]);
 
   const onCanvasDoubleClick = (e: React.MouseEvent) => {
     const [first, second] = blankClicks.current;
@@ -1660,6 +1716,10 @@ export function BoardCanvas({
     previewFrame.current = null;
   }, [board.id]);
   const heatCells = heatMode ? heatAt(level) : [];
+  // A heat cell may cover many nodes. Keep the selected node's own measured
+  // bounds and pointer capture independent of the cell, even across grid lines.
+  const heatSelection = heatMode && quickMove && selected && mainIds.has(selected) ? nodeById[selected] : undefined;
+  const selectionBox = heatSelection && screenBoxOf(heatSelection);
   const appearanceNode = appearanceNodeId ? nodeById[appearanceNodeId] : undefined;
   const heatEditorNodes = heatEditorIds.map(id => nodeById[id]).filter(Boolean);
   const heatLocatedNode = !heatMode && locatedHeatId && mainIds.has(locatedHeatId) ? nodeById[locatedHeatId] : undefined;
@@ -1691,24 +1751,32 @@ export function BoardCanvas({
   };
 
   const edgeLayout = useMemo(() => {
-    void sizesVer;
+    void sizesVer; void inkVersion;
     if (heatMode || !mainEdges.length) return [];
-    return layoutEdgeLayer(new Map(mainNodes.map(node => [node.id, boxOf(node)])), mainEdges, zoom);
-  }, [mainNodes, mainEdges, boxOf, sizesVer, heatMode, zoom]);
+    const routed = mainEdges.map(edge => {
+      const key = edge.origin?.key;
+      const mark = key ? nodeById[edge.from]?.marks?.find(m => m.id === key) : undefined;
+      const savedTip = mark?.points.at(-1)?.at(-1);
+      const measured = key ? inkTips.current.get(edge.from)?.get(key) : undefined;
+      const inkTip = measured ?? (savedTip ? { x: savedTip[0], y: savedTip[1] } : undefined);
+      const inkColor = mark && /^#[0-9a-f]{6}$/i.test(mark.color) ? mark.color : undefined;
+      return { ...edge, inkTip, inkColor };
+    });
+    return layoutEdgeLayer(new Map(mainNodes.map(node => [node.id, boxOf(node)])), routed, zoom);
+  }, [mainNodes, mainEdges, nodeById, boxOf, sizesVer, inkVersion, heatMode, zoom]);
   const inkSides=useMemo(()=>{
-    const map=new Map<string,Record<string,number[]>>()
+    const map=new Map<string,InkSides>()
     for(const {edge,geo} of edgeLayout){
       if(!edge.origin)continue
-      const sides=map.get(edge.from)??{}
-      const b=boxOf(nodeById[edge.from])
-      const side=geo.start.x<(b.x+b.w/2)*zoom?0:1
-      const k=edge.origin.key
-      if(!Object.prototype.hasOwnProperty.call(sides,k))sides[k]=[]
-      sides[k].push(side)
-      map.set(edge.from,sides)
+      const sides: InkSides = map.get(edge.from) ?? Object.create(null);
+      const b = boxOf(nodeById[edge.from]);
+      const key = edge.origin.key;
+      const width = (edge.id === selectedEdge ? 2.5 : 2) / zoom;
+      (sides[key] ??= []).push({x: (geo.start.x / zoom - b.x) / b.w, y: (geo.start.y / zoom - b.y) / b.h, width});
+      map.set(edge.from, sides);
     }
     return map
-  },[edgeLayout,nodeById,boxOf,zoom])
+  },[edgeLayout,nodeById,boxOf,zoom,selectedEdge])
   const edgeView = { x: -vp.x, y: -vp.y, w: canvasSize.width, h: canvasSize.height };
   const laidEdges = edgeLayout.filter(({ edge, bounds }) =>
     intersects(bounds, edgeView, edge.label ? Math.max(100, EDGE_LABEL_MAX_WIDTH * zoom / 2) : 100));
@@ -1767,9 +1835,10 @@ export function BoardCanvas({
     const a = nodeById[connect.fromId];
     if (!a) return null;
     const from = screenBoxOf(a);
-    const fromCenter = { x: from.x + from.w * (inkStart.current==null ? .5 : 1), y: from.y + from.h * (inkStart.current??.5) };
+    const tip = inkStart.current;
+    const fromCenter = { x: from.x + from.w * (tip?.x ?? .5), y: from.y + from.h * (tip?.y ?? .5) };
     const toScreen = engine.toScreen(connect.to);
-    return straightPath(fromCenter, toScreen);
+    return { d:straightPath(fromCenter, toScreen), color:tip?.color };
   }, [connect, nodeById, screenBoxOf, engine, vpSig]);
   const beginEdgeRoute=(event:React.PointerEvent<SVGCircleElement>,id:string)=>{
     if(event.button!==0||mutationsBlocked()||imageJobs.current||documentImport.current||arrangeJob.current)return;
@@ -1792,6 +1861,7 @@ export function BoardCanvas({
   const edgeEditor = laidEdges.find(({ edge }) => edge.id === editingEdge);
   function renderEdge({ edge, geo }: (typeof laidEdges)[number], raised = false) {
     const hidden = edge.id === selectedEdge && !raised;
+    const arrow = edge.inkColor ? 'lm-ink-' + edge.inkColor.slice(1) : raised ? 'lm-arrow-sel' : 'lm-arrow';
     return <g key={edge.id} className={`edge${raised ? ' is-selected' : hidden ? ' is-lifted' : ''}`}>
       {!raised && <path className="edge-hit" d={geo.d} fill="none" stroke="transparent" strokeWidth={18}
         onClick={event => onEdgeClick(event, edge.id)}
@@ -1799,7 +1869,8 @@ export function BoardCanvas({
         onContextMenu={event => onEdgeContextMenu(event, edge.id)}
         onPointerDown={event => event.stopPropagation()} />}
       <path className="edge-line" d={geo.d} fill="none" pathLength={1}
-        markerEnd={edge.directed ? (raised ? 'url(#lm-arrow-sel)' : 'url(#lm-arrow)') : undefined} />
+        style={edge.inkColor ? {stroke:edge.inkColor, strokeWidth:raised ? 2.5 : 2, animation:'none'} : undefined}
+        markerEnd={edge.directed ? `url(#${arrow})` : undefined} />
       {raised && <circle className="edge-route-handle" cx={geo.mid.x} cy={geo.mid.y} r={8} role="button"
         aria-label="拖动调整连线弯折" onPointerDown={event => beginEdgeRoute(event, edge.id)} />}
     </g>;
@@ -1883,11 +1954,29 @@ export function BoardCanvas({
       {heatMode && <HeatOverview key={level} cells={heatCells} relations={heatRelations} level={level} viewport={vp} size={canvasSize}
         description={`热力概览，共 ${mainNodes.length} 个节点`} onEdit={onHeatContextMenu} onLocate={locateHeatName}
         onExpand={cell => travelToBox(cell, Math.min(1, (cameraMotion.current?.target.zoom ?? zoom) * 2))} />}
+      {heatSelection && selectionBox && <div className="heat-selection" data-heat-node={heatSelection.id}
+        style={{ left: selectionBox.x, top: selectionBox.y, width: selectionBox.w, height: selectionBox.h }}
+        title="拖动已选节点，单击放大" onPointerDown={event => onNodePointerDown(event, heatSelection.id, true)}
+        onClick={event => {
+          event.stopPropagation();
+          if (!suppressClick.current && event.button === 0 && !event.ctrlKey) locateHeatName(heatSelection.id, false);
+          suppressClick.current = false;
+        }}
+        onContextMenu={event => {
+          event.preventDefault();
+          event.stopPropagation();
+          const cell = heatCells.find(item => item.nodeIds.includes(heatSelection.id));
+          if (cell) onHeatContextMenu(cell, event);
+        }}/>}
       {heatLocatedAt && heatLocatedName && <div className="heat-label-destination" style={{ left: heatLocatedAt.x, top: heatLocatedAt.y }}>
         <HeatLabelText label={heatLocatedName}/>
       </div>}
       <svg className="edge-layer">
         <defs>
+          {[...new Set(laidEdges.map(({edge}) => edge.inkColor))].map(color => color &&
+            <marker key={color} id={'lm-ink-' + color.slice(1)} viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+              <path d="M0 0L10 5L0 10z" fill={color}/>
+            </marker>)}
           <marker id="lm-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
             <path d="M0 0L10 5L0 10z" fill="var(--edge-color)" />
           </marker>
@@ -1899,10 +1988,11 @@ export function BoardCanvas({
         <g transform={edgePan}>{laidEdges.map(edge => renderEdge(edge))}</g>
 
         {/* 拖拽预览 */}
-        {connectPreview && (
-          <path className="edge-preview" d={connectPreview} fill="none" />
+        {connectPreview && !connectPreview.color && (
+          <path className="edge-preview" d={connectPreview.d} fill="none" />
         )}
       </svg>
+      {connectPreview?.color && <svg className="edge-layer is-raised"><path d={connectPreview.d} stroke={connectPreview.color} strokeWidth="2" strokeLinecap="round" fill="none"/></svg>}
       {raisedEdge && <svg className="edge-layer is-raised"><g transform={edgePan}>{renderEdge(raisedEdge, true)}</g></svg>}
 
       {heatMode ? <div className="edge-label-layer" style={{ transform: `translate3d(${vp.x}px, ${vp.y}px, 0)` }}>
@@ -1933,7 +2023,7 @@ export function BoardCanvas({
             onOpen={openPanel}
             onStartEdit={setEditingId}
             onContextMenu={onNodeContextMenu}
-            marking={marking===n.id} onEndMark={endMark} removeMark={removeMark} inkSides={inkSides.get(n.id)} updateContent={updateContent} onCommit={commitNode}
+            onChecklistTool={openNodeTool} marking={marking===n.id} onEndMark={endMark} removeMark={removeMark} inkSides={inkSides.get(n.id)} onInkTips={onInkTips} updateContent={updateContent} onCommit={commitNode}
             onEditCancel={exitNodeEdit}
             onExitEdit={exitNodeEdit}
             onMeasure={onMeasure}

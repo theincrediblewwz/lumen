@@ -1,4 +1,4 @@
-import { bentGeometry, edgeGeometry, segmentHitsBox, type Box, type EdgeGeometry, type Pt } from './geometry';
+import { bentGeometry, borderPoint, boxCenter, edgeGeometry, segmentHitsBox, type Box, type EdgeGeometry, type Pt } from './geometry';
 
 export const EDGE_LABEL_MAX_WIDTH = 360;
 
@@ -13,6 +13,7 @@ export function edgeLabelLines(label: string): string[] {
 }
 
 interface RoutingEdge {
+  inkTip?: Pt;
   origin?:{key:string;y:number};
   id: string;
   from: string;
@@ -33,6 +34,18 @@ export function routeBoardEdges(boxes: Map<string, Box>, edges: RoutingEdge[], s
   for (const edge of edges) {
     const a = boxes.get(edge.from), b = boxes.get(edge.to);
     if (!a || !b) continue;
+    if (edge.inkTip) {
+      // Continue the same ray through the card border. A bent link aims at
+      // its first bend, not at the destination hidden behind that bend.
+      const tip = { x: a.x + a.w * edge.inkTip.x, y: a.y + a.h * edge.inkTip.y };
+      const control = edge.route?.kind === 'bent' ? edge.route.control : undefined;
+      const exit = borderPoint(a, control ?? boxCenter(b), tip);
+      const port = (box: Box, target: Pt) => box === a ? exit : borderPoint(box, target);
+      const geo = control ? bentGeometry(a, b, control, scale, port)
+        : edgeGeometry(a, b, 0, box => box === a ? exit : borderPoint(b, tip));
+      routes.set(edge.id, { ...geo, labelPoint: geo.mid });
+      continue;
+    }
     if(edge.origin&&Number.isFinite(edge.origin.y)){
       const src={x:a.x+(b.x+b.w/2>=a.x+a.w/2?a.w:0),y:a.y+a.h*edge.origin.y,w:.01,h:.01}
       const geo=edge.route?.kind==='bent'&&edge.route.control?bentGeometry(src,b,edge.route.control,scale):edgeGeometry(src,b)

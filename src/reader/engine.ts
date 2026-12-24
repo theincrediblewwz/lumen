@@ -627,6 +627,31 @@ export interface RenderOptions {
   guessMath?: boolean;
   references?: LinkReferences;
   foldHeadings?: boolean;
+  /** Node previews keep the line structure of pasted notes. */
+  preserveLines?: boolean;
+}
+
+function renderNote(md: MD, tokens: Token[], source: string, env: Parameters<MD['renderer']['render']>[2]) {
+  // Keep Markdown's own handling of code, lists, tables and display math. Recover
+  // only empty source lines between complete blocks, which parsing normally drops.
+  const options = { ...md.options, breaks: true };
+  const lines = source.split(/\r\n?|\n/);
+  const html: string[] = [];
+  let start = 0, endLine = 0;
+  for (const [i, token] of tokens.entries()) {
+    if (token.level !== 0 || !token.map) continue;
+    const [from, to] = token.map;
+    let blank = 0;
+    for (let j = from - 1; j >= endLine && !lines[j].trim(); j--) blank++;
+    if (blank && i > 0) {
+      html.push(md.renderer.render(tokens.slice(start, i), options, env),
+        '<div class="md-blank-lines" aria-hidden="true">', '<br>'.repeat(blank), '</div>');
+      start = i;
+    }
+    endLine = to;
+  }
+  html.push(md.renderer.render(tokens.slice(start), options, env));
+  return html.join('');
 }
 
 function renderFoldedSections(md: MD, tokens: Token[], headings: { index: number; level: number }[], env: Parameters<MD['renderer']['render']>[2]): string {
@@ -698,6 +723,7 @@ export function renderMarkdown(src: string, engine?: MD, opts?: RenderOptions): 
     toc.push({ level, text, html: headHtml, slug });
   }
 
-  const html = rootHeadings.length ? renderFoldedSections(md, tokens, rootHeadings, env) : md.renderer.render(tokens, md.options, env);
+  const html = rootHeadings.length ? renderFoldedSections(md, tokens, rootHeadings, env)
+    : opts?.preserveLines ? renderNote(md, tokens, normalized, env) : md.renderer.render(tokens, md.options, env);
   return { html, toc };
 }

@@ -66,7 +66,7 @@ export function NodeAppearancePanel({ node, board, onSave, onClose }: {
             {FONT_CHOICES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
-        <label>字号（px）
+        <label>{node.checklist ? '整张清单字号（px）' : '字号（px）'}
           <input className="input" type="number" aria-label="节点字号" min={NODE_FONT_SIZE.min} max={NODE_FONT_SIZE.max}
             placeholder={'跟随白板（' + board.fontSize + '）'} value={size} onChange={event => setSize(event.target.value)} />
         </label>
@@ -94,6 +94,9 @@ export function NodeAppearancePanel({ node, board, onSave, onClose }: {
           fontSize: appearance?.fontSize ?? board.fontSize }}>
         {appearance?.backgroundEffect && <NodeBackground effect={appearance.backgroundEffect} />}
         <MarkdownView inline value={node.title.trim() || '节点文字预览'} />
+        {node.checklist && <div className="cl-sample-row">
+          {node.checklist.rows[0]?.cells.map(c=>c.text).filter(Boolean).join('　') || node.checklist.headers.join('　')}
+        </div>}
       </div>
       {error && <p className="error-text" role="alert">当前无法保存节点外观，请稍后重试。</p>}
       <footer className="action-confirm-buttons">

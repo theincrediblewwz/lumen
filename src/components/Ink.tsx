@@ -1,12 +1,17 @@
 import { useState, useLayoutEffect, useRef } from 'react';
 import type { BoardNode } from '../api';
+import type { CellAnchor } from '../canvas/checklistMarks';
 import type { Update } from './Checklist';
+import { InkToolbar } from './InkToolbar';
 
 type Pt = [number, number];
+export type InkTips = Map<string, { x: number; y: number }>;
+export type InkSides = Record<string, { x: number; y: number; width: number }[]>;
 export type Mark = {
   id: string;
   color: string;
   points: Pt[][];
+  cell?: CellAnchor;
   quote?: string;
   offset?: number;
   page?: string;
@@ -26,7 +31,45 @@ function rectangles(layer: HTMLElement, r: Range, wide: boolean) {
   return points;
 }
 // Locate a quote again after wrapping, font changes or edits before the selection.
+function cellRange(mirror: HTMLElement, start: number, quote: string) {
+  const text = mirror.firstChild;
+  if (
+    !text ||
+    text.nodeType !== Node.TEXT_NODE ||
+    text.textContent?.slice(start, start + quote.length) !== quote
+  )
+    return;
+  const range = document.createRange();
+  range.setStart(text, start);
+  range.setEnd(text, start + quote.length);
+  return range;
+}
+
+export function cellTextMark(
+  field: HTMLTextAreaElement,
+  cell: CellAnchor,
+  offset: number,
+  quote: string,
+  color: string,
+  wide: boolean,
+): Mark | undefined {
+  const mirror = field.parentElement?.querySelector<HTMLElement>('.cl-mirror');
+  const content = field.closest<HTMLElement>('.node-card');
+  const range = mirror && cellRange(mirror, offset, quote);
+  if (!content || !range) return;
+  const points = rectangles(content, range, wide);
+  if (!points.length) return;
+  return { id: crypto.randomUUID(), cell, offset, quote, color, wide, points };
+}
+
 function quoteRange(content: HTMLElement, mark: Mark) {
+  if (mark.cell) {
+    const { rowId, column } = mark.cell;
+    const mirror = content.querySelector<HTMLElement>(
+      '.cl-row[data-row="' + CSS.escape(rowId) + '"] .cl-cell[data-column="' + column + '"] .cl-mirror',
+    );
+    return mirror && cellRange(mirror, mark.offset ?? 0, mark.quote!);
+  }
   const text = content.textContent ?? '',
     q = mark.quote!;
   let start = text.indexOf(q);
@@ -56,11 +99,13 @@ export function Ink({
   link,
   remove,
   sides,
+  onTips,
 }: {
-  sides?: Record<string, number[]>;
+  sides?: InkSides;
+  onTips?: (nodeId: string, tips?: InkTips) => void;
   node: BoardNode;
   active: boolean;
-  update: Update;
+  update?: Update;
   close: () => void;
   link: (e: React.PointerEvent, id: string, key: string, y: number) => void;
   remove: (key: string) => void;
@@ -70,45 +115,83 @@ export function Ink({
     [color, pick] = useState('#ffc229'),
     [page, setPage] = useState('');
   const [stroke, setStroke] = useState<Pt[]>([]);
-  const [anchors, layout] = useState<Map<string, Pt[][]>>(new Map());
-  const marks = (node.marks ?? []).map((m) => ({ ...m, points: anchors.get(m.id) ?? m.points }));
+  const [anchors, layout] = useState<Map<string, { points: Pt[][]; width?: number }>>(new Map());
+  const marks = (node.marks ?? [])
+    .filter((m) => !m.cell || anchors.has(m.id))
+    .map((m) => ({
+      ...m,
+      points: anchors.get(m.id)?.points ?? m.points,
+      width: anchors.get(m.id)?.width,
+    }));
   useLayoutEffect(() => {
     const el = ref.current!,
       content = el.parentElement!.querySelector<HTMLElement>('.node-card-content')!;
     if (!content) return;
     const measure = () => {
-      const map = new Map<string, Pt[][]>();
+      // Match the same outer box used by the board router, including colored borders.
+      const card = getComputedStyle(el.parentElement!);
+      el.style.inset = [
+        card.borderTopWidth,
+        card.borderRightWidth,
+        card.borderBottomWidth,
+        card.borderLeftWidth,
+      ]
+        .map((value) => `-${value}`)
+        .join(' ');
+      const map = new Map<string, { points: Pt[][]; width?: number }>();
       for (const m of node.marks ?? []) {
         if (!m.quote || (m.page && m.page !== page)) continue;
         const range = quoteRange(content, m);
         if (range) {
           const pts = rectangles(el, range, m.wide);
-          if (pts.length) map.set(m.id, pts);
+          if (pts.length) {
+            // Checklist strokes live in the SVG's unit square. Their thickness
+            // scales with the text even when only the board transform changes.
+            const height = m.cell ? range.getClientRects()[0]?.height / el.getBoundingClientRect().height : 0;
+            map.set(m.id, { points: pts, width: height ? height * (m.wide ? 0.94 : 0.13) : undefined });
+          }
         }
       }
       layout(map);
+      if (onTips) {
+        const tips: InkTips = new Map();
+        for (const mark of node.marks ?? []) {
+          if (mark.page && mark.page !== page) continue;
+          const points = map.get(mark.id)?.points ?? (mark.cell ? undefined : mark.points);
+          const tip = points?.at(-1)?.at(-1);
+          if (tip) tips.set(mark.id, { x: tip[0], y: tip[1] });
+        }
+        onTips(node.id, tips);
+      }
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
+    for (const row of content.querySelectorAll('.cl-row')) ro.observe(row);
     const observer = new MutationObserver(measure);
     observer.observe(content, { childList: true, characterData: true, subtree: true });
+    // A family change can move glyphs without changing any box dimensions.
+    const settings = el.closest('.board-canvas-live');
+    if (node.checklist && settings)
+      observer.observe(settings, { attributes: true, attributeFilter: ['style'] });
     return () => {
       ro.disconnect();
       observer.disconnect();
     };
-  }, [node.marks, page, node.title, node.summary, node.appearance, node.checklist]);
-  const add = (points: Pt[][], quote?: string, onPage = true, offset?: number) => {
+  }, [node.id, node.marks, page, active, node.title, node.summary, node.appearance, node.checklist, onTips]);
+  useLayoutEffect(() => () => onTips?.(node.id), [node.id, onTips]);
+  const add = (points: Pt[][], quote?: string, onPage = true, offset?: number, cell?: CellAnchor) => {
     const m: Mark = {
       id: crypto.randomUUID(),
       color,
+      cell,
       points,
       quote,
       offset,
       wide: mode === 1,
       page: onPage ? page : undefined,
     };
-    update(node.id, (n) => ({ marks: [...(n.marks ?? []), m] }));
+    update?.(node.id, (n) => ({ marks: [...(n.marks ?? []), m] }));
   };
   useLayoutEffect(() => {
     const card = ref.current!.parentElement!;
@@ -131,12 +214,21 @@ export function Ink({
       if (!s?.rangeCount || s.isCollapsed) return;
       const r = s.getRangeAt(0);
       if (!card.contains(r.commonAncestorContainer)) return;
+      const start = r.startContainer.parentElement?.closest<HTMLElement>('.cl-mirror');
+      const end = r.endContainer.parentElement?.closest<HTMLElement>('.cl-mirror');
+      if (start !== end) return;
+      const cell = start
+        ? {
+            rowId: start.closest<HTMLElement>('.cl-row')!.dataset.row!,
+            column: Number(start.closest<HTMLElement>('.cl-cell')!.dataset.column),
+          }
+        : undefined;
       const points = rectangles(ref.current!, r, mode === 1);
       const prefix = document.createRange();
-      prefix.selectNodeContents(card.querySelector('.node-card-content')!);
+      prefix.selectNodeContents(start ?? card.querySelector('.node-card-content')!);
       prefix.setEnd(r.startContainer, r.startOffset);
       if (points.length) {
-        add(points, r.toString(), !!e.target.closest('.node-preview'), prefix.toString().length);
+        add(points, r.toString(), !!e.target.closest('.node-preview'), prefix.toString().length, cell);
         s.removeAllRanges();
       }
     }
@@ -163,15 +255,7 @@ export function Ink({
       onDoubleClick={(e) => e.stopPropagation()}
     >
       {active && (
-        <div className="ink-tools">
-          {['下划线', '荧光底', '手绘'].map((s, i) => (
-            <button key={s} aria-pressed={i === mode} onClick={() => choose(i)}>
-              {s}
-            </button>
-          ))}
-          <input type="color" aria-label="笔色" value={color} onChange={(e) => pick(e.target.value)} />
-          <button onClick={close}>完成</button>
-        </div>
+        <InkToolbar anchor={ref} mode={mode} choose={choose} color={color} pick={pick} close={close} />
       )}
       <svg
         width="100%"
@@ -201,14 +285,20 @@ export function Ink({
         {marks
           .filter((m) => !m.page || m.page === page)
           .map((m) => (
-            <g key={m.id} opacity={m.wide ? 0.38 : 0.78} stroke={m.color} fill="none">
+            <g
+              key={m.id}
+              data-cell-ink={m.cell ? m.id : undefined}
+              opacity={m.wide ? 0.38 : 0.78}
+              stroke={m.color}
+              fill="none"
+            >
               {m.points.map((p, i) => (
                 <polyline
                   key={i}
                   points={p.join(' ')}
-                  strokeLinecap="round"
-                  vectorEffect="non-scaling-stroke"
-                  strokeWidth={m.wide ? 16 : 4}
+                  strokeLinecap={m.cell ? 'butt' : 'round'}
+                  vectorEffect={m.cell ? undefined : 'non-scaling-stroke'}
+                  strokeWidth={m.width ?? (m.wide ? 16 : 4)}
                 />
               ))}
             </g>
@@ -220,17 +310,14 @@ export function Ink({
             return sides?.[m.id]?.map((side, i) => (
               <line
                 key={m.id + i}
+                className="ink-lead"
                 x1={x}
-                x2={side}
+                x2={side.x}
                 y1={y}
-                y2={
-                  node.marks
-                    ?.find((x) => x.id === m.id)
-                    ?.points.at(-1)
-                    ?.at(-1)?.[1] ?? y
-                }
+                y2={side.y}
                 vectorEffect="non-scaling-stroke"
-                strokeWidth="1.5"
+                strokeWidth={side.width}
+                strokeLinecap="round"
                 stroke={m.color}
               />
             ));
@@ -243,41 +330,42 @@ export function Ink({
           fill="none"
         />
       </svg>
-      {marks
-        .filter((m) => !m.page || m.page === page)
-        .map((m) => {
-          const [x, y] = m.points.at(-1)!.at(-1)!;
-          return (
-            <div
-              key={m.id}
-              style={{
-                position: 'absolute',
-                top: y * 100 + '%',
-                left: x * 100 + '%',
-                transform: 'translateY(-50%)',
-                display: 'flex',
-              }}
-            >
-              <button
-                className="ink-pin"
-                style={{ background: m.color }}
-                title={'拖到节点或空白处连线 ' + (m.quote ?? '')}
-                onPointerDown={(e) => link(e, node.id, m.id, y)}
+      {update &&
+        marks
+          .filter((m) => !m.page || m.page === page)
+          .map((m) => {
+            const [x, y] = m.points.at(-1)!.at(-1)!;
+            return (
+              <div
+                key={m.id}
+                style={{
+                  position: 'absolute',
+                  top: y * 100 + '%',
+                  left: x * 100 + '%',
+                  transform: 'translateY(-50%)',
+                  display: 'flex',
+                }}
               >
-                ＋
-              </button>
-              {active && (
                 <button
-                  className="ink-pin"
-                  title="删除此批注，连线保留为普通连线"
-                  onClick={() => remove(m.id)}
+                  className={m.cell && !active ? 'ink-pin ink-cell-pin' : 'ink-pin'}
+                  style={{ background: m.color }}
+                  title={'拖到节点或空白处连线 ' + (m.quote ?? '')}
+                  onPointerDown={(e) => link(e, node.id, m.id, y)}
                 >
-                  ×
+                  ＋
                 </button>
-              )}
-            </div>
-          );
-        })}
+                {active && (
+                  <button
+                    className="ink-pin"
+                    title="删除此批注，连线保留为普通连线"
+                    onClick={() => remove(m.id)}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            );
+          })}
     </div>
   );
 }

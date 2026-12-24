@@ -274,3 +274,29 @@ describe('renderMarkdown - guessMath 选项', () => {
     expect(html).not.toContain('math-inline');
   });
 });
+
+describe('board note line spacing', () => {
+  it('preserves soft line breaks and consecutive empty lines without changing reader defaults', () => {
+    const source = '甲\r\n乙\r\n\r\n**丙**\r\n\r\n\r\n丁';
+    const md = createEngine();
+    const original = renderMarkdown(source, md).html;
+    const note = renderMarkdown(source, md, { preserveLines: true }).html;
+    expect(note).toContain('甲<br>\n乙');
+    expect(note).toContain('<strong>丙</strong>');
+    expect(note.match(/<div class="md-blank-lines".*?<\/div>/g)).toEqual([
+      '<div class="md-blank-lines" aria-hidden="true"><br></div>',
+      '<div class="md-blank-lines" aria-hidden="true"><br><br></div>',
+    ]);
+    expect(renderMarkdown(source, md).html).toBe(original);
+    expect(original).not.toContain('<br>');
+  });
+
+  it('does not inject markup into code or equations, or count reference definitions as empty lines', () => {
+    const source = ['[链接][x]', '', '[x]: /file', '', '```txt', '甲', '', '乙', '```', '', '$$','x=1','$$'].join('\n');
+    const note = renderMarkdown(source, undefined, { preserveLines: true, guessMath: true }).html;
+    expect(note).toContain('href="/file"');
+    expect(note).toContain('甲\n\n乙');
+    expect(note).toContain('math-block');
+    expect(note.match(/<br>/g)).toHaveLength(2);
+  });
+});

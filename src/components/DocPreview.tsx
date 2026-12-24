@@ -53,7 +53,7 @@ export function DocPreview({
         setAttachment(payload.attachment);setMarkdown(payload.markdown);setScope(payload.scope);
         // 取开头一段做预览：字号正常、少显示几行也要看清内容
         const snippet = payload.markdown;
-        const { html: rendered } = renderMarkdown(snippet, undefined, { guessMath:guessMath&&!generatedDocument(doc.path) });
+        const { html: rendered } = renderMarkdown(snippet, undefined, { guessMath:guessMath&&!generatedDocument(doc.path), preserveLines:true });
 
         setHtml(rendered);
       })
@@ -91,7 +91,7 @@ export function DocPreview({
           ) : (
             <div
               ref={scaleRef}
-              className="doc-card-scaled markdown-body"
+              className="doc-card-scaled markdown-body keep-lines"
               dangerouslySetInnerHTML={{ __html: html }}
             />
           )}

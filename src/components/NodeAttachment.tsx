@@ -169,7 +169,7 @@ export function DocumentPages({ markdown, html, page, onPages, waiting = false, 
   return <div ref={viewport} className={`node-document-opening node-page-viewport${question ? ' node-question' : ''}`} data-content-status={error ? 'error' : waiting || !layout.width ? 'loading' : 'ready'} style={{ height: layout.height }}>
     <div ref={content} className="node-page-columns" style={{ width: layout.width || undefined, columnWidth: layout.width || undefined, height: layout.height, transform: `translateX(${-current * (layout.width + GAP)}px)` }}>
       {html !== undefined ? <div className="markdown-body markdown-live" dangerouslySetInnerHTML={{ __html: html }} onClick={e => { if ((e.target as HTMLElement).closest('a')) e.preventDefault(); }}/>
-        : <MarkdownView value={markdown} boardPreview/>}
+        : <MarkdownView value={markdown} boardPreview preserveLines/>}
     </div>
     {error && <span className="node-resource-error">部分图片暂时无法读取</span>}
   </div>;

@@ -5,7 +5,28 @@
 
 ## 当前版本
 
-[0.4.43 源码](https://github.com/theincrediblewwz/lumen/tree/main) · [下载 Mac 0.4.0 安装包](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.0) · [白板编辑与保存](./docs/CANVAS_AUTHORING.md)
+[本次发行说明与源码下载](https://github.com/theincrediblewwz/lumen/releases/tag/mac-v0.4.48) · [白板编辑与保存](./docs/CANVAS_AUTHORING.md)
+
+| 应用 | 版本 | 源码入口 | 单独下载 |
+| --- | --- | --- | --- |
+| Lumen · Mac | 0.4.48 | 仓库根目录下的 [界面](./src/) 和 [桌面后端](./src-tauri/) | [Mac 源码 ZIP](https://github.com/theincrediblewwz/lumen/releases/download/mac-v0.4.48/Lumen-macOS-0.4.48-source.zip) |
+| 随手记 · Android | 0.3.0（版本号 3） | [pocket-android/](https://github.com/theincrediblewwz/lumen/tree/mac-v0.4.48/pocket-android) · 独立 Kotlin / Gradle 工程 | [Android 源码 ZIP](https://github.com/theincrediblewwz/lumen/releases/download/mac-v0.4.48/Lumen-Pocket-Android-0.3.0-source.zip) |
+
+开发 Mac 端请在根目录运行下方的桌面命令。开发随手记请用 Android Studio 打开 `pocket-android/`，或直接打开解压后的手机端工程。旧版 LearnStuff 预览工程单独保留在 `android-app/`。本次只发布源码，GitHub 自动生成的 Source code 包含整个仓库。
+
+### 随手记发到 Mac
+
+1. 让手机和 Mac 在同一局域网。Mac 打开「菜单 → 随手记收件箱」。
+2. 手机点「扫码同步」，核对地址和待发送内容，再确认发送。二维码一次有效，120 秒后过期。
+3. 在 Mac「项目首页 → 临时白板」按白板名查看文字、待办、配图或纯图。若还有下一批，刷新二维码继续发送。
+
+两端都改过的内容会分别保留，手机删除操作不会删除 Mac 上的原件。详见[图文同步与联调说明](https://github.com/theincrediblewwz/lumen/blob/mac-v0.4.48/pocket-android/MAC-SYNC.md)。
+
+## 版本记录
+
+**0.4.48 图文同步与批注。** Mac 收件箱支持图片，整批保存成功才确认收件。划线、高亮工具条跟随节点居中，批注引出的连线从标记到箭头保持同一笔色。
+
+**0.4.44 至 0.4.47 清单与长文本。** 清单支持删列、拖边调整大小、修改整张清单字号和标记局部文字。长文本粘贴时自动调宽并保留换行，编辑标题时可按需预览。在快速移动模式下，缩到热力图也能单独拖动已选节点。
 
 **0.4.43 清单与随手记。** 普通白板右键新建清单，四款外观共享同一份内容。插入图片时自动调整行列。文字划线和手绘批注都能拖出连线。桌面菜单中的随手记收件箱可通过一次性二维码接收 Android 端的离线增量。安卓原生扫码仍待真机验证。
 
@@ -62,9 +83,9 @@
 
 两种方式都先预览、再确认写入。失败或取消不写入部分结果，完整原文与轮次选择依据随资料保留。详细说明见 [导入、升级与恢复](./docs/LONG_MARKDOWN_AND_FAITHFUL_IMPORT.md)。已有知识库、PDF/图文资料、白板工具、会话历史与资料包恢复功能继续保留。
 
-## Android 预览版
+## LearnStuff · 独立 Android 预览版
 
-Android 源码同步至 **2.1.0-preview.9 / versionCode 24**，包名仍为 `com.learnstuffquickly.app`，图标名称仍为 LearnStuff。包含节点 PDF/图文原件、阅读、讨论与划词提问、知识交换、备份和 WebDAV 同步能力：[源码与开发说明](./android-app/README.md)。桌面 0.1.14 的两种对话导入界面属于桌面功能，本次没有宣称 Android 已提供同样的导入入口。
+此工程保留在 **2.1.0-preview.9 / versionCode 24**，包名仍为 `com.learnstuffquickly.app`，图标名称仍为 LearnStuff。包含节点 PDF/图文原件、阅读、讨论与划词提问、知识交换、备份和 WebDAV 同步能力：[源码与开发说明](./android-app/README.md)。桌面 0.1.14 的两种对话导入界面属于桌面功能，本次没有宣称 Android 已提供同样的导入入口。
 
 [旧公开 Android 预览 APK](https://github.com/theincrediblewwz/lumen/releases/tag/android-v2.1.0-preview.3) · [安装、签名和数据说明](./docs/ANDROID-PREVIEW.md)。旧公开附件保持不变，不能当作当前源码版本的安装包；新二进制以 [Releases](https://github.com/theincrediblewwz/lumen/releases) 的明确版本和校验和为准。真实 WebDAV 与物理设备行为须以对应版本的验收记录为准。
 
@@ -111,7 +132,7 @@ Android 源码同步至 **2.1.0-preview.9 / versionCode 24**，包名仍为 `com
 
 > 完整使用说明见 **[docs/USER_GUIDE.md](./docs/USER_GUIDE.md)**（含首次启动引导与快捷键表）。
 
-## 快速开始（开发）
+## Mac 桌面端开发
 
 ```bash
 # 依赖：Node 24.15+、Rust 1.95+、Tauri 2.x 系统依赖

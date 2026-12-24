@@ -27,16 +27,17 @@ function rememberPreview(source: string, html: string) {
 }
 
 /** Shared, offline Markdown for titles, question documents and live previews. */
-export const MarkdownView = memo(function MarkdownView({value, className='', inline=false, references, foldHeadings=false, boardPreview=false}: {
-  value:string; className?:string; inline?:boolean; references?:LinkReferences; foldHeadings?:boolean; boardPreview?:boolean;
+export const MarkdownView = memo(function MarkdownView({value, className='', inline=false, references, foldHeadings=false, boardPreview=false, preserveLines=false}: {
+  value:string; className?:string; inline?:boolean; references?:LinkReferences; foldHeadings?:boolean; boardPreview?:boolean; preserveLines?:boolean;
 }) {
   const ref=useRef<HTMLDivElement>(null);
   const closed = useRef(new Set<string>());
   const canReusePreview = boardPreview && !references && !foldHeadings;
-  const html = useMemo(() => (canReusePreview ? preparedPreviews.get(value) : undefined) ??
-    DOMPurify.sanitize(renderMarkdown(value, undefined, { guessMath: true, references, foldHeadings }).html,
+  const cacheKey = canReusePreview ? (preserveLines ? 'lines:' : 'md:') + value : '';
+  const html = useMemo(() => (canReusePreview ? preparedPreviews.get(cacheKey) : undefined) ??
+    DOMPurify.sanitize(renderMarkdown(value, undefined, { guessMath: true, references, foldHeadings, preserveLines }).html,
       { FORBID_TAGS: ['img', 'iframe', 'style', 'script', 'input', 'form'], FORBID_ATTR: ['style'] }),
-  [value, references, foldHeadings, canReusePreview]);
+  [value, references, foldHeadings, canReusePreview, cacheKey, preserveLines]);
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element || !foldHeadings) return;
@@ -61,11 +62,11 @@ export const MarkdownView = memo(function MarkdownView({value, className='', inl
     if (html.includes('data-lumen-highlight')) element.querySelectorAll('mark[data-lumen-highlight]').forEach(restoreHighlightColor);
     const formulas = element.querySelectorAll<HTMLElement>('.math[data-tex]:not([data-done])');
     if (canReusePreview) {
-      if (!formulas.length) { rememberPreview(value, html); return; }
+      if (!formulas.length) { rememberPreview(cacheKey, html); return; }
       const job = typesetMath(element, 16, formulas.length > 24 ? 'html' : 'htmlAndMathml');
       let active = true;
       // A preview is reusable once its sanitized Markdown and trusted math have both been laid out.
-      void job.done.then(() => { if (active) rememberPreview(value, element.innerHTML); });
+      void job.done.then(() => { if (active) rememberPreview(cacheKey, element.innerHTML); });
       return () => { active = false; job.cancel(); };
     }
     if (formulas.length > 24) { const job = typesetMath(element, 16); return () => job.cancel(); }
@@ -73,8 +74,8 @@ export const MarkdownView = memo(function MarkdownView({value, className='', inl
       try { katex.render(el.dataset.tex??'',el,{displayMode:el.classList.contains('math-block'),throwOnError:false,trust:false,strict:false}); el.setAttribute('data-done','1'); }
       catch { el.textContent=el.dataset.tex??''; el.setAttribute('data-done','1'); }
     });
-  },[html, canReusePreview, value]);
-  return <div ref={ref} className={`markdown-body markdown-live${inline?' is-inline':''} ${className}`} dangerouslySetInnerHTML={{__html:html}} onClick={e=>{
+  },[html, canReusePreview, cacheKey]);
+  return <div ref={ref} className={`markdown-body markdown-live${preserveLines?' keep-lines':''}${inline?' is-inline':''} ${className}`} dangerouslySetInnerHTML={{__html:html}} onClick={e=>{
     const link = (e.target as HTMLElement).closest('a');
     if (!link) return;
     e.preventDefault();

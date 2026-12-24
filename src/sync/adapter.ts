@@ -19,7 +19,11 @@ function text(v:unknown,fallback=''):string { return typeof v==='string'?v:fallb
 function num(v:unknown,fallback=0):number { return typeof v==='number' && Number.isFinite(v)?v:fallback; }
 function pocket(value:unknown,field:'pocketText'|'pocketName') {
   const item = value as Record<string,unknown> | null;
-  return item && typeof item.pocketId==='string' ? {pocketId:item.pocketId,pocketRev:num(item.pocketRev),[field]:text(item[field])} : {};
+  if (!item || typeof item.pocketId!=='string') return {};
+  const photo = field === 'pocketText' ? text(item.pocketPhoto) : '';
+  return {pocketId:item.pocketId,pocketRev:num(item.pocketRev),[field]:text(item[field]),
+    ...(/^docs\/sticker_[0-9a-f]{64}\.md$/.test(photo) ? {pocketPhoto:photo} : {}),
+    ...(field==='pocketText' && item.pocketSticker===true ? {pocketSticker:true} : {})};
 }
 function safeName(name:string):boolean { return !!name && !/[. ]$|[<>:"|?*\\/\x00-\x1f]/.test(name) && name!=='.' && name!=='..' && !/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name); }
 function safeId(id:string):string { if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)||!safeName(id)) throw new Error('远端标识不能安全映射到桌面文件夹'); return id; }
@@ -115,7 +119,7 @@ export async function captureDesktop(snapshot:DesktopSnapshot):Promise<{entities
           document_id: docId, _lumen_w: node.w, _lumen_color: node.color ?? null,
           _lumen_created_at: node.created_at, _lumen_updated_at: node.updated_at,
           ...(Object.keys(presentation).length ? { _lumen_presentation: presentation } : {}),
-          ...(node.pocketId?{_pocket:{pocketId:node.pocketId,pocketText:node.pocketText,pocketRev:node.pocketRev}}:{}),...(node.checklist?{_lumen_list:node.checklist}:{}),...(node.marks?{_lumen_marks:node.marks}:{}),
+          ...(node.pocketId?{_pocket:pocket(node,'pocketText')}:{}),...(node.checklist?{_lumen_list:node.checklist}:{}),...(node.marks?{_lumen_marks:node.marks}:{}),
           ...(heatLabel || old?._lumen_heat_label !== undefined ? { _lumen_heat_label: heatLabel ?? null } : {}),
           ...(appearance || old?._lumen_node_appearance !== undefined ? { _lumen_node_appearance: appearance ?? null } : {}),
         });

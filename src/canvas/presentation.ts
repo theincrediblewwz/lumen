@@ -113,8 +113,8 @@ export function snapConnection(point: {x:number;y:number}, nodes: BoardNode[], f
   return best;
 }
 export function resizedBox(box: Box, corner:string, dx:number,dy:number): Box {
-  const w=Math.min(2400,Math.max(120,box.w+(corner.includes('w')?-dx:dx)));
-  const h=Math.min(4000,Math.max(64,box.h+(corner.includes('n')?-dy:dy)));
+  const w=Math.min(Math.max(2400,box.w),Math.max(120,box.w+(corner.includes('w')?-dx:dx)));
+  const h=Math.min(Math.max(4000,box.h),Math.max(64,box.h+(corner.includes('n')?-dy:dy)));
   return {x:corner.includes('w')?box.x+box.w-w:box.x,y:corner.includes('n')?box.y+box.h-h:box.y,w,h};
 }
 export function imageDisplaySize(width:number,height:number):{w:number;h:number}{

@@ -45,6 +45,40 @@ fn err(e: impl ToString) -> String {
 fn bytes(v: &impl serde::Serialize) -> Result<Vec<u8>, String> {
     serde_json::to_vec_pretty(v).map_err(err)
 }
+
+// The phone sends a resized still image. Verify the pixels before preparing
+// any assets, so a damaged image cannot earn a successful batch receipt.
+fn photo_size(data: &[u8]) -> Result<(u32, u32), String> {
+    use image::{ImageDecoder, ImageFormat, ImageReader};
+    let invalid = "随手记贴图损坏或不符合规格（静态 PNG/JPEG，最长边 2048 像素）";
+    let format = image::guess_format(data).map_err(|_| invalid)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(48 * 1024 * 1024);
+    let cursor = std::io::Cursor::new(data);
+    match format {
+        ImageFormat::Png if data.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82") => {
+            let decoder =
+                image::codecs::png::PngDecoder::with_limits(cursor, limits).map_err(|_| invalid)?;
+            if decoder.is_apng().map_err(|_| invalid)? {
+                return Err(invalid.into());
+            }
+            let size = decoder.dimensions();
+            let mut pixels = vec![0; decoder.total_bytes() as usize];
+            decoder.read_image(&mut pixels).map_err(|_| invalid)?;
+            Ok(size)
+        }
+        ImageFormat::Jpeg if data.ends_with(&[0xff, 0xd9]) => {
+            let mut reader = ImageReader::with_format(cursor, format);
+            reader.limits(limits);
+            let image = reader.decode().map_err(|_| invalid)?;
+            Ok((image.width(), image.height()))
+        }
+        _ => Err(invalid.into()),
+    }
+}
+
 fn photo(
     root: &Path,
     pid: &str,
@@ -58,7 +92,14 @@ fn photo(
     if data.len() > 2 * 1024 * 1024 {
         return Err("随手记单张贴图最多 2 MiB".into());
     }
-    let prepared = crate::documents::prepare_image(data, "随手记贴图".into())?;
+    let (pixel_width, pixel_height) = photo_size(&data)?;
+    let mut prepared = crate::documents::prepare_image(data, "随手记贴图".into())?;
+    prepared.reference.image_display = Some(st::ImageDisplay {
+        pixel_width,
+        pixel_height,
+        width: 260.,
+        resized: false,
+    });
     for (path, bytes) in prepared.files {
         let dest = crate::documents::doc_path(root, pid, bid, &path)?;
         if dest.exists() {
@@ -70,6 +111,33 @@ fn photo(
         }
     }
     Ok(prepared.reference)
+}
+
+// Reserve the actual photo height, plus space for the caption. Never pack
+// existing cards again on retry or when a user has arranged them on the Mac.
+fn occupied_height(node: &st::BoardNode) -> f64 {
+    let photo = node
+        .docs
+        .first()
+        .and_then(|d| d.image_display.as_ref())
+        .filter(|d| d.pixel_width > 0)
+        .map_or(0., |d| {
+            d.width * d.pixel_height as f64 / d.pixel_width as f64
+        });
+    let lines: usize = node
+        .title
+        .lines()
+        .map(|line| line.chars().count().max(1).div_ceil(14))
+        .sum();
+    let height = photo
+        + if lines == 0 {
+            0.
+        } else {
+            36. + lines as f64 * 28.
+        };
+    height
+        .max(80.)
+        .max(node.extra.get("h").and_then(Value::as_f64).unwrap_or(0.))
 }
 
 fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
@@ -110,6 +178,7 @@ fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
     let mut added = 0;
     let mut updated = 0;
     let mut conflicts = 0;
+    let mut photos = 0;
     let mut seen = HashSet::new();
     for sheet in boards {
         if sheet.rev == 0
@@ -147,6 +216,21 @@ fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
             board.extra.insert("pocketRev".into(), json!(sheet.rev));
             changed = true;
         }
+        // A conflict copy may no longer be last after the user reorders cards.
+        let mut latest = BTreeMap::new();
+        let mut heights = Vec::with_capacity(board.nodes.len() + sheet.items.len());
+        for (i, node) in board.nodes.iter().enumerate() {
+            heights.push(occupied_height(node));
+            if let Some(id) = node.extra.get("pocketId").and_then(Value::as_str) {
+                let rev = node
+                    .extra
+                    .get("pocketRev")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let entry = latest.entry(id.to_owned()).or_insert((rev, i));
+                *entry = (*entry).max((rev, i));
+            }
+        }
         for n in sheet.items {
             let has_photo = n.image.as_ref().is_some_and(|data| !data.is_empty());
             if (n.text.trim().is_empty() && !has_photo)
@@ -157,24 +241,15 @@ fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
             {
                 return Err("节点内容无效或过长".into());
             }
-            let prev = board
-                .nodes
-                .iter()
-                .rposition(|x| x.extra.get("pocketId") == Some(&json!(n.id)));
             let mut pos = (
                 n.x.clamp(0., 1.) * 460. + 80.,
-                n.y.clamp(0., 1000000.) + 60.,
+                // Leave the floating canvas controls clear on first open.
+                n.y.clamp(0., 1000000.) + 116.,
             );
             let mut replace = None;
-            if let Some(i) = prev {
+            if let Some(&(rev, i)) = latest.get(&n.id) {
                 let old = &board.nodes[i];
-                if old
-                    .extra
-                    .get("pocketRev")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-                    >= n.rev
-                {
+                if rev >= n.rev {
                     continue;
                 }
                 let photo_intact = old
@@ -204,14 +279,6 @@ fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
             let node = if let Some(i) = replace {
                 &mut board.nodes[i]
             } else {
-                while let Some(other) = board.nodes.iter().find(|o| {
-                    o.x < pos.0 + 270.
-                        && o.x + o.w + 16. > pos.0
-                        && o.y < pos.1 + 96.
-                        && o.y + 96. > pos.1
-                }) {
-                    pos.1 = other.y + 108.
-                }
                 board.nodes.push(st::BoardNode {
                     id: st::new_id("n"),
                     title: String::new(),
@@ -236,24 +303,52 @@ fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
                         node.docs.retain(|d| d.path != previous);
                     }
                 }
-                if let Some(doc) = attachment {
+                if let Some(mut doc) = attachment {
+                    photos += 1;
+                    if let Some(display) = &mut doc.image_display {
+                        display.width = node.w;
+                    }
                     if !node.docs.iter().any(|d| d.path == doc.path) {
                         node.extra.insert("pocketPhoto".into(), json!(doc.path));
                         node.docs.insert(0, doc);
                     }
                 }
-                if standalone {
-                    node.extra.insert("sticker".into(), json!(true));
-                    node.extra.insert("pocketSticker".into(), json!(true));
-                } else if node.extra.remove("pocketSticker").is_some() {
-                    node.extra.remove("sticker");
-                }
+            }
+            if standalone {
+                node.extra.insert("sticker".into(), json!(true));
+                node.extra.insert("pocketSticker".into(), json!(true));
+            } else if node.extra.remove("pocketSticker").is_some() {
+                node.extra.remove("sticker");
             }
             node.title = title;
             node.updated_at = now.clone();
             node.extra.insert("pocketText".into(), json!(node.title));
             node.extra.insert("pocketId".into(), json!(n.id));
             node.extra.insert("pocketRev".into(), json!(n.rev));
+            let height = occupied_height(node);
+            if let Some(i) = replace {
+                heights[i] = height;
+            } else {
+                let (new, others) = board.nodes.split_last_mut().unwrap();
+                let mut occupied: Vec<_> = others
+                    .iter()
+                    .zip(&heights)
+                    .filter(|(o, h)| {
+                        o.x < new.x + new.w + 16.
+                            && o.x + o.w + 16. > new.x
+                            && o.y + **h + 24. > new.y
+                    })
+                    .map(|(o, h)| (o.y, o.y + h + 24.))
+                    .collect();
+                occupied.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for (top, bottom) in occupied {
+                    if top >= new.y + height + 24. {
+                        break;
+                    }
+                    new.y = new.y.max(bottom);
+                }
+                heights.push(height);
+            }
             changed = true;
             updated += 1;
         }
@@ -275,7 +370,7 @@ fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
         sync::transaction(root, files)?
     }
     Ok(format!(
-        "已接收 · 新建 {added} 块白板，更新 {updated} 个节点，另存 {conflicts} 条冲突"
+        "已接收 · 新建 {added} 块白板，更新 {updated} 个节点，收到 {photos} 张图片，另存 {conflicts} 条冲突"
     ))
 }
 static SESSION: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
@@ -289,7 +384,13 @@ pub fn pocket_stop(id: String) {
 }
 #[tauri::command]
 pub fn pocket_status(id: String) -> Result<String, String> {
-    let s = SESSION.lock().map_err(err)?;
+    // This command runs on the UI thread. The receiver owns the lock until
+    // the journal is durable, which can take time on a large photo batch.
+    let s = match SESSION.try_lock() {
+        Ok(s) => s,
+        Err(std::sync::TryLockError::WouldBlock) => return Ok(String::new()),
+        Err(e) => return Err(err(e)),
+    };
     if s.0 != id {
         return Err("接收已关闭".into());
     }
@@ -352,6 +453,13 @@ fn exchange(
 }
 #[tauri::command]
 pub fn pocket_start(scope: String, address: Option<Ipv4Addr>) -> Result<Value, String> {
+    if scope.len() != 16
+        || !scope
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("请先打开有效的资料目录，再刷新二维码".into());
+    }
     let ip = if let Some(ip) = address {
         ip
     } else {
@@ -541,4 +649,122 @@ fn pocket_photos_are_transactional_and_idempotent() {
     assert_eq!(after.nodes[0].docs[0].path, "docs/local.md");
     assert_eq!(after.nodes[1].docs.len(), 1);
     std::fs::remove_dir_all(root).unwrap()
+}
+
+#[test]
+fn pocket_changes_preserve_mac_attachments_layout_and_conflicts() {
+    let root = std::env::temp_dir().join(st::new_id("pocket_changes"));
+    std::fs::create_dir_all(&root).unwrap();
+    let codec = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let first = include_bytes!("../icons/32x32.png");
+    let second = include_bytes!("../icons/128x128.png");
+    let send = |rev: u32, image: Option<&[u8]>| {
+        let mut item = json!({"id":"photo","text":format!("手机 {rev}"),"check":true,"done":true,"x":0.2,"y":0,"rev":rev});
+        if let Some(data) = image {
+            item["image"] = json!(codec.encode(data));
+        }
+        let packet = json!({"boards":[{"id":"book","title":"相册","rev":1,"items":[item]}]});
+        ingest(&root, &bytes(&packet).unwrap()).unwrap()
+    };
+    send(1, Some(first));
+    let pid = &st::read_index(&root).unwrap().projects[0].id;
+    let bid = &st::read_project(&root, pid).unwrap().boards[0].id;
+    let read = || st::load_board(&root, pid, bid).unwrap();
+    let mut board = read();
+    let dir = root.join(pid).join(bid);
+    let local = "docs/local.md";
+    std::fs::write(dir.join(local), "原稿").unwrap();
+    let original = board.nodes[0].docs[0].path.clone();
+    board.viewport.zoom = 0.48;
+    let old = &mut board.nodes[0];
+    old.x = 425.;
+    old.y = 319.;
+    old.w = 380.;
+    old.docs.push(st::DocRef {
+        path: local.into(),
+        title: "原稿".into(),
+        bytes: None,
+        image_display: None,
+    });
+    st::save_board(&root, &board).unwrap();
+    send(2, None);
+    assert_eq!(read().nodes[0].docs[0].path, original);
+    send(3, Some(second));
+    let updated = read();
+    let node = &updated.nodes[0];
+    assert_eq!(node.title, "☑ 手机 3");
+    assert_eq!(
+        (node.x, node.y, node.w, updated.viewport.zoom),
+        (425., 319., 380., 0.48)
+    );
+    assert_ne!(node.docs[0].path, original);
+    assert_eq!(node.docs[0].image_display.as_ref().unwrap().width, 380.);
+    assert_eq!(node.docs[1].path, local);
+    send(4, Some(b""));
+    let removed = read();
+    assert_eq!(removed.nodes[0].docs.len(), 1);
+    assert_eq!(removed.nodes[0].docs[0].path, local);
+    for path in [&original, &node.docs[0].path] {
+        let doc = crate::documents::read_payload(&root, pid, bid, path).unwrap();
+        let attachment = doc.attachment.unwrap();
+        let bytes = crate::documents::verified_asset(
+            &root,
+            pid,
+            bid,
+            attachment.images.values().next().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            bytes,
+            if path == &original {
+                first.as_slice()
+            } else {
+                second.as_slice()
+            }
+        );
+    }
+    send(5, Some(first));
+    let mut edited = read();
+    edited.nodes[0].docs.remove(0);
+    st::save_board(&root, &edited).unwrap();
+    assert!(send(6, Some(second)).contains("另存 1 条冲突"));
+    let mut both = read();
+    assert_eq!(both.nodes.len(), 2);
+    assert_eq!(both.nodes[0].docs[0].path, local);
+    both.nodes.reverse();
+    st::save_board(&root, &both).unwrap();
+    send(6, Some(second));
+    send(7, Some(second));
+    assert_eq!(read().nodes.len(), 2);
+    assert_eq!(read().nodes[0].title, "☑ 手机 7");
+    assert_eq!(read().nodes[1].title, "☑ 手机 5");
+    assert_eq!(std::fs::read_to_string(dir.join(local)).unwrap(), "原稿");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pocket_rejects_bad_images_before_publishing_any_board() {
+    let root = std::env::temp_dir().join(st::new_id("pocket_invalid"));
+    std::fs::create_dir_all(&root).unwrap();
+    let codec = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let png = include_bytes!("../icons/32x32.png");
+    let mut wide = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(2049, 1)
+        .write_to(&mut wide, image::ImageFormat::Png)
+        .unwrap();
+    for data in [
+        &png[..png.len() - 8],
+        wide.get_ref().as_slice(),
+        b"GIF89a",
+        b"\xff\xd8\xff\xd9",
+    ] {
+        let packet = json!({"boards":[{"id":"valid","title":"第一块","rev":1,"items":[
+            {"id":"pic","text":"","check":false,"done":false,"rev":1,"x":0,"y":0,"image":codec.encode(png)}
+        ]},{"id":"invalid","title":"第二块","rev":1,"items":[
+            {"id":"broken","text":"","check":false,"done":false,"rev":1,"x":0,"y":0,"image":codec.encode(data)}
+        ]}]});
+        assert!(ingest(&root, &bytes(&packet).unwrap()).is_err());
+        assert!(st::read_index(&root).unwrap().projects.is_empty());
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }

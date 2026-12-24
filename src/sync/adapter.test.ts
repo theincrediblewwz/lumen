@@ -16,6 +16,16 @@ function fixture():DesktopSnapshot {
   }};
 }
 describe('desktop portable adapter',()=>{
+  it('retains the Pocket image baseline even after a desktop attachment was removed',async()=>{
+    const snapshot=fixture(),path='p1/b1/board.json';
+    const read=(file:number[])=>JSON.parse(new TextDecoder().decode(new Uint8Array(file)));
+    const board=read(snapshot.files[path]);
+    const link={pocketId:'mobile',pocketRev:3,pocketText:'',pocketPhoto:'docs/sticker_'+'a'.repeat(64)+'.md',pocketSticker:true};
+    Object.assign(board.nodes[0],link);
+    snapshot.files[path]=fileBytes(board);
+    const {entities,blobs}=await captureDesktop(snapshot);
+    expect(read(projectDesktop(entities,blobs)[path]).nodes[0]).toMatchObject(link);
+  });
   it('projects newly attached Android originals without desktop path hints into every header alias',async()=>{
     const snapshot=fixture(),image=[137,80,78,71,13,10,26,10,1],zip=[80,75,3,4,2];
     const imageHash=await sha256(new Uint8Array(image)),zipHash=await sha256(new Uint8Array(zip));
