@@ -12,14 +12,28 @@ private fun Event.mobileRule():JSONObject {
     return JSONObject().put("at",time.toOffsetDateTime().toString()).put("zone",zone.id)
         .put("repeat",repeat.name.lowercase()).put("title",title).put("row",row)
 }
+private fun List<Event>.metadata():JSONObject? {
+    val rules=sortedBy { it.id }.map { it.mobileRule() }
+    val value=rules.firstOrNull()?.copyJson()
+    if(rules.size>1)value?.put("rules",JSONArray(rules))
+    return value
+}
+internal fun JSONObject.withBoardAlarms(alarms:Alarms):JSONObject {
+    val grouped=alarms.events().groupBy { it.record }
+    return copyJson().also { board->
+        for(n in board.entries) {
+            val value=grouped[n.uid]?.metadata()
+            if(value!=null && value.toString().toByteArray().size>8192)throw DeviceError("单条记录的提醒过多，请先精简")
+            if(value!=null)n.put("reminder",value)
+        }
+    }
+}
 internal fun Book.recordRules(record:String,alarms:Alarms):Boolean {
     if(record.isEmpty())return false
     val b=boards.rows().find { board->board.entries.any { it.uid==record } } ?: return false
     if(activeLink(b.uid)==null || b.docBoard)return false
     val n=b.entries.first { it.uid==record }
-    val rules=alarms.events().filter { it.record==record }.sortedBy { it.id }.map { it.mobileRule() }
-    val value=rules.firstOrNull()?.copyJson()
-    if(rules.size>1)value?.put("rules",JSONArray(rules))
+    val value=alarms.events().filter { it.record==record }.metadata()
     if(value!=null && value.toString().toByteArray().size>8192)return false
     if(value==null)n.remove("reminder") else n.put("reminder",value)
     n.bump()

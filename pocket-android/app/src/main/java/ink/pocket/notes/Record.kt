@@ -43,13 +43,18 @@ fun JSONObject.addEntries(text:String, task:Boolean, parent:String="", at:Spot?=
     val base = at ?: owner?.spot?.let { Spot(it.x+258f,it.y) } ?: Spot(36f,24f)
     // A user-selected spot wins over automatic packing. Align other new siblings in a free slot.
     val column = if(at!=null) emptyList() else
-        old.filter { abs(it.spot.x-base.x)<224 }.map { it.spot.y to if(it.photo!=null) 218f else 128f }.sortedBy { it.first }
+        old.filter { abs(it.spot.x-base.x)<224 }.map {
+            val photos=it.photoKeys.size
+            // The board caps each photo at 344 dp, with a 9 dp inter-image gap.
+            val step=if(photos==0)128f else 353f*photos+if(it.caption.isBlank())36f else 86f
+            it.spot.y to step
+        }.sortedBy { it.first }
     var y=base.y
     var cursor=0
     if(at==null && owner==null) y=maxOf(y,column.maxOfOrNull { it.first+it.second } ?: y)
     val start = items.length()
     for (line in lines) {
-        while(cursor<column.size && column[cursor].first<y+(if(photo!=null)218 else 116)) {
+        while(cursor<column.size && column[cursor].first<y+(if(photo!=null)439 else 116)) {
             val (top,step)=column[cursor]
             if(top+step>y) y=top+step
             cursor++

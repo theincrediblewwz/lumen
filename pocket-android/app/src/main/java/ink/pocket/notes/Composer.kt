@@ -154,7 +154,7 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
             setPadding(0,c.dp(6),0,c.dp(6))
             inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             imeOptions=imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
-            minLines=1
+            minHeight=c.dp(48)
             maxLines=5
             filters=arrayOf(InputFilter.LengthFilter(1024*1024))
             isVerticalScrollBarEnabled=true
@@ -256,6 +256,8 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
             send.animate().alpha(if(on)1f else .34f).setDuration(motion(145)).start()
         }
     }
+    var syncPaused=false
+        set(value) { if(field!=value) { field=value;update() } }
     private fun update() {
         val editing=draft.id.isNotEmpty()
         val key=draft.photo
@@ -283,7 +285,7 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
             draft.at!=null -> if(draft.task)"在此添加待办" else "在此记一笔"
             draft.task -> if(key!=null)"图片待办" else "新待办 · 每行一项"
             else -> "新记录"
-        }
+        }+if(syncPaused)" · 仅存本机" else ""
         type.mark=if(!active) Mark.Checklist else if(compact) expand.mark else if(draft.task)Mark.Task else Mark.Logo
         type.tint=if(draft.task)amber else green
         type.background=context.round(if(!active)paper else if(draft.task)honey else mint,24)

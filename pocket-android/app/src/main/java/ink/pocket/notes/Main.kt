@@ -50,6 +50,8 @@ class Main:ComponentActivity() {
     private var trail=Trail()
     private var activeId=""
     private lateinit var gestureMode:TextView
+    private lateinit var syncIcon:Icon
+    private lateinit var pausedChip:TextView
     private lateinit var reminders:ReminderUi
     private var visibleEvents=emptyMap<String,List<Event>>()
     private val refreshAlarm=Runnable {
@@ -195,7 +197,7 @@ class Main:ComponentActivity() {
             if(key==null) message("图片无法读取，请选择有效图片，原记录未改动")
         }
         store.deliver()
-        store.sync.onState={ if(live)hub.refresh() }
+        store.sync.onState={ if(live) { showSyncState();hub.refresh() } }
         store.sync.blocked={ id->id==board.uid && (composer.hasDraft || listEditor!=null || immersive ||
             (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) && !hasWindowFocus() && !hub.shown)) }
         store.sync.onBoard={ id->
@@ -291,7 +293,14 @@ class Main:ComponentActivity() {
             if(titleView.maxWidth!=max) titleView.maxWidth=max
         }
         head.addView(name,stretch(dp(56)))
-        head.cell(action(Mark.Scan,"设备同步",ink,23) { composer.allow { hub.show() } },48)
+        syncIcon=action(Mark.Scan,"设备同步",ink,23) { composer.allow { hub.show() } }
+        head.cell(syncIcon,48)
+        pausedChip=txt("已暂停",13,0xff754713.toInt(),true).apply {
+            gravity=Gravity.CENTER
+            contentDescription="查看本板同步设置"
+            touch(honey,22) { composer.allow { hub.board(board.uid) } }
+        }
+        head.cell(pausedChip,66,48)
         head.cell(action(Mark.More,"更多",ink,23) { composer.allow { more() } },48)
         root.addView(head)
         modeBar=panel(true)
@@ -404,10 +413,17 @@ class Main:ComponentActivity() {
             }
         }
     }
+    private fun showSyncState() {
+        if(!::syncIcon.isInitialized || !::pausedChip.isInitialized || !::composer.isInitialized)return
+        val paused=book.syncPaused(board.uid)
+        syncIcon.visibility=if(paused)View.GONE else View.VISIBLE
+        pausedChip.visibility=if(paused)View.VISIBLE else View.GONE
+        composer.syncPaused=paused
+    }
     private fun showGestureMode() {
         gestureMode.visibility=if(canvasMode)View.VISIBLE else View.GONE
         gestureMode.text=if(moving)"移动" else "阅读"
-        gestureMode.contentDescription=if(moving)"移动模式，点按切换到阅读" else "阅读模式，点按切换到移动"
+        gestureMode.contentDescription=if(moving)"点按切换到阅读，长按打开白板工具" else "点按切换到移动，长按打开白板工具"
         gestureMode.background=round(if(moving)honey else mint,24)
         gestureMode.setTextColor(if(moving)0xff875211.toInt() else green)
         gestureMode.setCompoundDrawablesRelativeWithIntrinsicBounds(if(moving)R.drawable.ic_move else R.drawable.ic_read,0,0,0)
@@ -433,6 +449,7 @@ class Main:ComponentActivity() {
     private fun render(animate:Boolean=true,focusId:String="",keepScroll:Boolean=false,created:Boolean=false,switching:Boolean=false) {
         undoBar?.let { it.animate().cancel();stage.removeView(it) };undoBar=null
         titleView.text=board.title
+        showSyncState()
         val scroll=if(keepScroll) outline?.remember() else null
         val geometry=if(canvasMode)canvas?.geometry() else null
         reminders.alarms.sync(book)
@@ -875,8 +892,9 @@ class Main:ComponentActivity() {
                 row.cell(action(Mark.More,"管理白板 · "+b.title,if(i==index)green else muted,20) {
                     dismiss()
                     Sheet(host,b.title).apply {
-                        if(book.activeLink(b.uid)!=null)item(Mark.Layers,"设备同步","同步白板请在 Mac 重命名") { hub.show() }
-                        else item(Mark.Logo,"重命名白板") { nameBoard(true,i) }
+                        val paired=book.activeLink(b.uid)!=null
+                        item(Mark.Layers,"同步设置",if(paired)"已绑定 · 管理本板同步" else "仅在手机 · 绑定 Mac 白板") { hub.board(b.uid) }
+                        if(!paired)item(Mark.Logo,"重命名白板") { nameBoard(true,i) }
                         item(Mark.Trash,"删除白板",destructive=true) { removeBoard(i) }
                     }.show()
                 })
@@ -921,7 +939,18 @@ class Main:ComponentActivity() {
     }
     private fun more() {
         Sheet(this,"更多").apply {
-            item(Mark.Layers,"设备同步","配对 Mac、选择白板或立即同步") { hub.show() }
+            val binding=book.targetFor(board.uid)
+            val info=when {
+                book.creation(board.uid)!=null->"等待确认 Mac 新板"
+                book.syncPaused(board.uid)->"同步已暂停"
+                binding==null->"仅存本机"
+                else->{
+                    val peer=book.devices.getJSONObject(binding.tag)
+                    binding.offer(peer)?.let { "Mac · "+peer.boardLabel(it) } ?: "已绑定 Mac"
+                }
+            }
+            item(Mark.Board,"本板同步设置",board.title+" · "+info) { hub.board(board.uid) }
+            item(Mark.Scan,"配对与授权","管理 Mac 设备和同步范围") { hub.show() }
             item(Mark.Bell,"我的提醒",reminders.summary()) { reminders.hub() }
             item(Mark.Restore,"回收站",if(book.bin.length()>0)"${book.bin.length()} 项可恢复" else "暂时为空") { recycleBin() }
             val last=prefs.getLong("exportedAt",0L)
@@ -1178,8 +1207,10 @@ private class ModeSwitch(c:android.content.Context,choose:(Boolean)->Unit):Frame
     private val labels=listOf(c.txt("列表",14,bold=true),c.txt("白板",14,bold=true))
     init {
         background=c.round(fog,24)
-        pad(3)
-        addView(slider,LayoutParams(c.dp(track),-1))
+        pad(3,0)
+        addView(slider,LayoutParams(c.dp(track),-1).apply {
+            topMargin=c.dp(3);bottomMargin=c.dp(3)
+        })
         val row=c.panel(true)
         for(i in 0..1) {
             row.addView(c.panel(true).apply {
@@ -1202,6 +1233,7 @@ private class ModeSwitch(c:android.content.Context,choose:(Boolean)->Unit):Frame
             icons[i].tint=tint; icons[i].invalidate()
             labels[i].setTextColor(tint)
             labels[i].isSelected=i==index
+            (labels[i].parent as View).isSelected=i==index
         }
     }
 }

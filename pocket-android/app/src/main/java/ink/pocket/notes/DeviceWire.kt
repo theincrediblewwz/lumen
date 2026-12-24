@@ -102,11 +102,12 @@ internal class DeviceWire(private val id:String,private val secret:ByteArray,
         result.getJSONObject("result")
     }
 }
-internal fun DeviceApi.hello():List<JSONObject> {
+internal fun DeviceApi.hello()=greeting().getJSONArray("boards").rows()
+internal fun DeviceApi.greeting():JSONObject {
     val result=call(deviceRequest("hello"))
     require(result.getInt("v")==2)
     checkCaps(result)
-    return result.getJSONArray("boards").rows().also { list->
+    result.getJSONArray("boards").rows().also { list->
         val ids=hashSetOf<String>()
         for(b in list) {
             require(ids.add(deviceId(b.uid)))
@@ -115,6 +116,7 @@ internal fun DeviceApi.hello():List<JSONObject> {
             if(b.getBoolean("available")) b.getString("name")
         }
     }
+    return result
 }
 internal fun DeviceApi.pair(secret:ByteArray,name:String):Long {
     val r=call(deviceRequest("pair").put("name",name).put("secret",secret.b64()))

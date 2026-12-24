@@ -142,7 +142,7 @@ class Sheet(val host:Activity, title:String,footer:View?=null):Dialog(host) {
         }
         body.pad(18,15)
         val heading=host.panel(true)
-        heading.addView(host.txt(title,20,ink,true).apply { pad(7,4) },stretch())
+        heading.addView(host.txt(title,20,ink,true).apply { pad(7,4);androidx.core.view.ViewCompat.setAccessibilityHeading(this,true) },stretch())
         heading.cell(host.action(Mark.Close,"关闭",muted,19) { dismiss() })
         body.addView(heading)
         body.gap(8)

@@ -65,6 +65,31 @@ internal class DeviceRound(private val link:JSONObject,private val files:DeviceF
             .put("conflicts",JSONArray())
     }
 
+    internal fun prepareAdditions(joint:JSONObject) {
+        val flight=freeze(joint) ?: return
+        val batches=flight.getJSONArray("batches")
+        for(i in 0 until batches.length())for(c in batches.getJSONArray(i).rows()) {
+            if(c.getString("kind") !in setOf("node","edge") || c.getLong("base")!=0L ||
+                c.has("delete") || !c.has("set"))throw DeviceError("首次合并包含非新增操作，已停止，请重新核对")
+        }
+        link.put("flight",flight)
+    }
+
+    /** The user has chosen to read this target. No push, ACK or local commit here.
+     * A previously accepted grant may already have nonzero seq and ack. */
+    internal fun preview(offer:JSONObject):JSONObject {
+        require(offer.uid==board && offer.getString("grant")==grant && offer.getBoolean("available"))
+        if(!offer.getBoolean("accepted"))api.call(deviceRequest("accept")).getLong("head")
+        val rows=JSONObject()
+        val end=pull(rows,0)
+        require(end>=offer.getLong("ack"))
+        link.put("rows",rows).put("cursor",end).put("seq",offer.getLong("seq"))
+        val snapshot=projection.readBoard()
+        Backup.checkBoards(JSONArray().put(snapshot))
+        link.put("base",snapshot.copyJson())
+        return snapshot
+    }
+
     fun exchange(offer:JSONObject,local:JSONObject?,checkpoint:(JSONObject)->Unit):SyncResult? {
         require(offer.uid==board && offer.getString("grant")==grant && offer.getBoolean("available"))
         if(!offer.getBoolean("accepted")) {
@@ -75,7 +100,8 @@ internal class DeviceRound(private val link:JSONObject,private val files:DeviceF
         val retry=link.optJSONObject("flight")
         val seq=link.getLong("seq")
         require(offer.getLong("seq")==seq || (retry!=null && offer.getLong("seq")==seq+1))
-        require(offer.getLong("ack")<=link.getLong("cursor"))
+        val acknowledged=offer.getLong("ack")
+        require(acknowledged<=maxOf(link.getLong("cursor"),link.optLong("resumeAck")))
         val flight=retry ?: local?.let { freeze(it) }
         if(flight!=null && retry==null) {
             link.put("flight",flight)
@@ -111,7 +137,11 @@ internal class DeviceRound(private val link:JSONObject,private val files:DeviceF
         if(local!=null && cursor==initial && flight==null)return null
         val oldRows=link.getJSONObject("rows")
         link.put("rows",rows).put("cursor",cursor)
+        if(local!=null && link.has("localTitle"))link.put("localTitle",local.title)
         val merged=projection.readBoard()
+        // Preserve automatic collision avoidance for unchanged phone positions.
+        // A different coordinate from the Mac is a deliberate manual anchor.
+        merged.restoreFlow(flight?.optJSONObject("snapshot") ?: link.optJSONObject("base"))
         link.put("base",merged.copyJson())
         val conflicts=flight?.getJSONArray("conflicts")?.strings().orEmpty()
         val sent=flight?.getJSONObject("snapshot")
@@ -139,6 +169,7 @@ internal class DeviceRound(private val link:JSONObject,private val files:DeviceF
             if(aligned.toString()==match.toString())n.put("rev",match.getLong("rev"))
         }
         link.remove("flight")
+        link.remove("resumeAck")
         Backup.checkBoards(JSONArray().put(merged))
         return SyncResult(merged,conflicts,if(conflicts.isEmpty())null else sent)
     }
@@ -171,5 +202,13 @@ internal class DeviceRound(private val link:JSONObject,private val files:DeviceF
         else next.put("items",JSONArray(applied.values.toList()))
         for(n in next.entries)if(n.parentId !in applied)n.remove("parent")
         if(!sent.duplicateValue("connections",current))next.put("connections",current.optJSONArray("connections") ?: JSONArray())
+    }
+}
+
+internal fun JSONObject.restoreFlow(prior:JSONObject?) {
+    val before=prior?.entries?.associateBy { it.uid } ?: return
+    for(n in entries) {
+        val old=before[n.uid] ?: continue
+        if(!old.optBoolean("pinned") && old.spot==n.spot)n.remove("pinned")
     }
 }

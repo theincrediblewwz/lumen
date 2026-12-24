@@ -104,7 +104,8 @@ internal class DeviceProjection(private val link:JSONObject,private val files:De
     fun readBoard():JSONObject {
         val doc=data("document",boardId)
         val root=doc ?: requireNotNull(data("board",boardId))
-        val board=sheet(root.getString("name").ifBlank { "未命名白板" }.withLimit(512)).put("id",link.getString("local"))
+        val label=link.optString("localTitle").ifBlank { root.getString("name").ifBlank { "未命名白板" } }
+        val board=sheet(label.withLimit(512)).put("id",link.getString("local"))
         val out=board.getJSONArray("items")
         if(doc!=null) {
             val text=if(doc.has("body")) files.download(doc.getJSONObject("body"),api).readText() else doc.getString("text")
@@ -182,7 +183,7 @@ internal class DeviceProjection(private val link:JSONObject,private val files:De
                 data("node",id)?.optJSONObject("checklist")?.optJSONArray("widths")?.let { list?.put("widths",it) }
                 set.put("checklist",list ?: JSONObject.NULL)
             }
-            if(changed("photo")) {
+            if(changed("photo") || prev==null && (n.extraPhotos.isNotEmpty() || n.documents.isNotEmpty())) {
                 val refs=JSONArray()
                 val managed=prev?.optString("managedImage","").orEmpty()
                 val photo=n.photo
@@ -190,6 +191,14 @@ internal class DeviceProjection(private val link:JSONObject,private val files:De
                     if(d.uid!=managed)refs.put(JSONObject().put("id",d.uid))
                 if(photo!=null)refs.put(JSONObject().put("id",managed.ifBlank { randomId() }).put("title","配图")
                     .put("kind","image").put("sha256",files.keepPhoto(photo)))
+                if(prev==null) {
+                    for(key in n.extraPhotos.distinct())if(key!=photo)refs.put(JSONObject()
+                        .put("id",randomId()).put("title","配图").put("kind","image").put("sha256",files.keepPhoto(key)))
+                    for(doc in n.documents.distinctBy { it.caption })if(doc.caption.isNotEmpty())refs.put(JSONObject()
+                        .put("id",randomId()).put("title",doc.title.withLimit(1024)).put("kind","markdown")
+                        .put("sha256",files.keep(doc.caption.toByteArray())))
+                }
+                require(refs.length()<=64)
                 set.put("docs",refs)
             }
             if(set.length()>0)result.add(change("node",id,set))

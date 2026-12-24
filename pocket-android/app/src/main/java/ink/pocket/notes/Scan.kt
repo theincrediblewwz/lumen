@@ -15,9 +15,18 @@ import com.google.zxing.*
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 
+private fun readQr(bitmap:BinaryBitmap):String {
+    val reader=QRCodeReader()
+    return try { reader.decode(bitmap).text }
+    catch(_:com.google.zxing.ReaderException) {
+        // A clean screenshot with no perspective may confuse finder detection.
+        reader.decode(bitmap,mapOf(com.google.zxing.DecodeHintType.PURE_BARCODE to true)).text
+    }
+}
+
 fun decode(bytes:ByteArray, width:Int, height:Int, stride:Int):String {
     val frame = PlanarYUVLuminanceSource(bytes,stride,height,0,0,width,height,false)
-    return QRCodeReader().decode(BinaryBitmap(HybridBinarizer(frame))).text
+    return readQr(BinaryBitmap(HybridBinarizer(frame)))
 }
 
 class Scan: ComponentActivity() {
@@ -141,6 +150,6 @@ internal fun readDeviceQr(c:android.content.Context,uri:android.net.Uri):String 
         val pixels=IntArray(b.width*b.height)
         b.getPixels(pixels,0,b.width,0,0,b.width,b.height)
         val source=RGBLuminanceSource(b.width,b.height,pixels)
-        return QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source))).text
+        return readQr(BinaryBitmap(HybridBinarizer(source)))
     } finally { b.recycle() }
 }

@@ -171,20 +171,125 @@ internal class DeviceSync(private val app:Application,private val store:LocalSto
             }
         }
     }
+    private var preparing=false
+    private val requests=linkedSetOf<String>()
+    fun syncNow(id:String) {
+        requests.add(id)
+        wake()
+    }
+    fun detach(target:BoardTarget,id:String) {
+        val peer=peers.optJSONObject(target.tag) ?: return
+        if(target.link(peer)?.optString("local")!=id)return
+        setting {
+            target.park(peer,id)
+            book.rememberReplica(id)
+            requests.remove(id)
+        }
+    }
+    fun forgetCreation(local:String) {
+        val intent=book.creation(local) ?: return
+        setting { peers.optJSONObject(intent.intentSite().tag)?.optJSONObject("intents")?.remove(local) }
+    }
+
+    /** Persist before the first write to the Mac and again before showing its
+     * receipt. A cold start or dropped response resumes with the same local ID. */
+    fun create(local:String,site:CreationSite,done:(BoardTarget?,String)->Unit) {
+        interactive(site.tag,done) { api,version->
+            val hello=api.greeting()
+            updateOffers(site.tag,hello,version)
+            var intent=JSONObject()
+            persist(version) {
+                if(blocked?.invoke(local)==true)throw DeviceError("请先完成当前编辑")
+                intent=book.requireCreation(site,local).copyJson()
+                peers.getJSONObject(site.tag).obj("intents").put(local,intent.copyJson())
+            }
+            val target=api.resolveCreation(intent,hello)
+            persist(version) {
+                val saved=requireNotNull(book.creation(local))
+                check(saved.intentSite()==site)
+                saved.put("board",target.remote).put("grant",target.grant).put("phase","created")
+            }
+            val refreshed=api.greeting()
+            updateOffers(site.tag,refreshed,version)
+            val offer=refreshed.getJSONArray("boards").rows().singleOrNull { it.uid==target.remote }
+                ?: throw DeviceError("请在 Mac 核对新白板授权，手机原稿已保留")
+            if(intent.createdTarget(offer)!=target)throw DeviceError("新白板授权已变更，请刷新")
+            target
+        }
+    }
+    fun preview(local:String,target:BoardTarget,done:(BoardPlan?,String)->Unit) {
+        val b=book.localBoard(local) ?: return done(null,"本机已移除这块白板")
+        val source=b.toString()
+        val saved:JSONObject?
+        val phone:JSONObject
+        try {
+            if(blocked?.invoke(local)==true)throw DeviceError("请先完成当前编辑")
+            val peer=book.requireFree(local,target)
+            saved=target.parked(peer,local)?.copyJson()
+            phone=b.withBoardAlarms(Alarms(app))
+        } catch(e:Exception) { done(null,problem(e));return }
+        interactive(target.tag,done) { api,_ -> target.preview(phone,source,saved,files,api) }
+    }
+    fun bind(plan:BoardPlan,done:(Boolean,String)->Unit) {
+        interactive(plan.target.tag,{ ok:Boolean?,message->done(ok==true,message) }) { api,version->
+            plan.verify(api)
+            persist(version) {
+                if(blocked?.invoke(plan.local)==true)throw DeviceError("请先完成当前编辑")
+                plan.install(book)
+                runCatching { reconcileDeviceEvents(app,plan.phone,plan.result,book) }
+                onBoard?.invoke(plan.local)
+            }
+            true
+        }
+    }
+
+    /** Interactive requests and the normal worker cannot consume the same sequence. */
+    private fun <T> interactive(tag:String,done:(T?,String)->Unit,action:(DeviceApi,Int)->T) {
+        val peer=peers.optJSONObject(tag)
+        if(preparing || !foreground || store.failed || peer==null || peer.optBoolean("paused")) {
+            done(null,"请检查本地保存状态和设备连接后重试");return
+        }
+        interrupt()
+        preparing=true
+        val version=epoch
+        val ticket=DeviceTicket.read(peer)
+        worker.execute {
+            var result:T?=null
+            var message=""
+            try {
+                check(version==epoch)
+                val secret=access.read(ticket)
+                try { result=action(client(ticket,secret,version),version) } finally { secret.fill(0) }
+            } catch(e:Exception) {
+                message=problem((e.cause as? DeviceError) ?: e)
+            }
+            main.post {
+                preparing=false
+                if(version==epoch || result==true)done(result,message)
+                else done(null,"连接已中断，请重新查看本板同步状态")
+                wake()
+            }
+        }
+    }
+
     fun accept(tag:String,offer:JSONObject) {
         val peer=peers.getJSONObject(tag)
         val current=peer.getJSONArray("offers").rows().find { it.uid==offer.uid } ?: return
         if(!current.getBoolean("available") || current.getString("grant")!=offer.getString("grant"))return
+        if(peer.optJSONObject("intents")?.has(current.optString("localId"))==true)return
         setting {
             val links=peer.obj("links")
-            if(!links.has(offer.uid))links.put(offer.uid,newReplica(offer))
+            if(!links.has(offer.uid))links.put(offer.uid,newReplica(current)
+                .put("seq",current.getLong("seq")).put("resumeAck",current.getLong("ack")))
         }
     }
-    private fun updateOffers(tag:String,offers:List<JSONObject>,version:Int) {
-        val available=JSONArray(offers)
+    private fun updateOffers(tag:String,hello:JSONObject,version:Int) {
+        val available=hello.getJSONArray("boards")
+        val offers=available.rows()
+        val site=hello.authorizedSite()
         val changed=ui {
             val p=peers.getJSONObject(tag)
-            p.has("pending") || p.optJSONArray("offers")?.toString()!=available.toString()
+            p.has("pending") || p.optJSONObject("creation")?.toString()!=site?.toString() || p.optJSONArray("offers")?.toString()!=available.toString()
         }
         if(!changed)return
         persist(version) {
@@ -202,7 +307,7 @@ internal class DeviceSync(private val app:Application,private val store:LocalSto
                 }
             }
             val paired=peer.has("pending")
-            peer.put("offers",available)
+            peer.put("offers",available).put("creation",site)
             peer.remove("pending");codes.remove(tag)
             if(paired)scheduleJob()
             onState?.invoke()
@@ -255,17 +360,25 @@ internal class DeviceSync(private val app:Application,private val store:LocalSto
         }
         // A previous ack might have been lost after committing the local transaction.
         if(result!=null || offer.getLong("ack")<link.getLong("cursor"))round.acknowledge()
+        ui { if(version==epoch) {
+            val l=live()
+            l.put("last",System.currentTimeMillis())
+            l.remove("error")
+        } }
     }
 
     private fun runCycle() {
-        if(busy || !foreground && background==null || store.data==null)return
-        val active=peers.valuesList().filter { !it.optBoolean("paused") }
-        if(active.isEmpty()) { finishJob();return }
+        if(preparing || busy || !foreground && background==null || store.data==null)return
+        val focus=requests.firstOrNull()
+        if(focus!=null)requests.remove(focus)
+        val active=peers.valuesList().filter { p-> !p.optBoolean("paused") &&
+            (focus==null || p.obj("links").valuesList().any { it.optString("local")==focus }) }
+        if(active.isEmpty()) { finishJob();if(focus!=null)wake();return }
         if(store.failed) { signal("本机记录尚未保存，请先重试写入");finishJob();return }
         val tickets=active.map { DeviceTicket.read(it) }
         val version=epoch
         busy=true;rerun=false
-        if(status!="已连接")signal("正在同步…")
+        if(focus!=null || status!="已连接")signal("正在同步…")
         worker.execute {
             var error=""
             var pending=false
@@ -283,13 +396,20 @@ internal class DeviceSync(private val app:Application,private val store:LocalSto
                         val secret=access.read(t)
                         if(until>0)ui { codes[tag]=confirmationCode(secret);onState?.invoke() }
                         val client=client(t,secret,version)
-                        val offers=client.hello()
-                        updateOffers(tag,offers,version)
+                        val hello=client.greeting()
+                        updateOffers(tag,hello,version)
+                        val offers=hello.getJSONArray("boards").rows()
                         var issue=""
-                        for(o in offers)try { syncBoard(tag,o,client,version) }
-                        catch(e:Exception) {
-                            if(epoch!=version)throw e
-                            issue=problem(e)
+                        for(o in offers) {
+                            if(focus!=null && !ui {
+                                peers.optJSONObject(tag)?.optJSONObject("links")?.optJSONObject(o.uid)?.optString("local")==focus
+                            })continue
+                            try { syncBoard(tag,o,client,version) }
+                            catch(e:Exception) {
+                                if(epoch!=version)throw e
+                                issue=problem(e)
+                                ui { if(epoch==version)peers.optJSONObject(tag)?.obj("links")?.optJSONObject(o.uid)?.put("error",issue) }
+                            }
                         }
                         if(issue.isNotEmpty())error=issue
                         ui {
@@ -319,7 +439,7 @@ internal class DeviceSync(private val app:Application,private val store:LocalSto
                         lastError=error
                         signal(when { pending->"请在 Mac 确认配对";error.isNotEmpty()->error;else->"已连接" })
                     }
-                    if(foreground && !rerun && !pending && error.isEmpty() && waitFor!=null && epoch==version) {
+                    if(focus==null && foreground && !rerun && !pending && error.isEmpty() && waitFor!=null && epoch==version) {
                         waiting=true;true
                     } else false
                 }
@@ -338,7 +458,7 @@ internal class DeviceSync(private val app:Application,private val store:LocalSto
                     busy=false;waiting=false
                     finishJob()
                     val next=when {
-                        rerun || version!=epoch->120L
+                        rerun || version!=epoch || requests.isNotEmpty()->120L
                         pending->1200L
                         error.isNotEmpty()->(delay+Random.nextLong(520)).also { delay=minOf(60000,delay*2) }
                         else->{delay=1000;650L}
@@ -350,7 +470,13 @@ internal class DeviceSync(private val app:Application,private val store:LocalSto
     }
     private fun problem(e:Exception):String {
         val detail=when(e) {
-            is DeviceError->e.reason
+            is DeviceError->when(e.reason.substringBefore(' ')) {
+                "TARGET_CHANGED","CREATE_DISABLED"->"新建权限或位置已变化，请回 Mac 确认项目"
+                "BOARD_UNAVAILABLE","BOARD_REVOKED"->"原板或授权不可用，请在 Mac 检查"
+                "BOARD_LIMIT"->"请先在 Mac 缩小同步范围"
+                "INVALID_CREATE"->"请核对白板名称后重试"
+                else->e.reason
+            }
             is java.io.FileNotFoundException,is java.io.SyncFailedException->"请核对手机存储空间和附件"
             is IOException->"检查电脑地址、网络与授权"
             is java.util.concurrent.ExecutionException->"本机正在编辑，将自动重试"

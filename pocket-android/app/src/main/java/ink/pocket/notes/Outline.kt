@@ -311,7 +311,7 @@ private class EntryRow(c:Context):LinearLayout(c) {
         })
         if(n.caption.length>36 || n.caption.contains('\n')) heading.gravity=Gravity.TOP
         val step=context.panel(true)
-        step.minimumWidth=context.dp(44)
+        step.minimumWidth=context.dp(48)
         step.gravity=Gravity.CENTER
         if(children>0) step.addView(context.txt(children.toString(),13,look.accent,true))
         step.cell(context.icon(Mark.Next,if(look.bg.isEmpty())muted else look.accent,16),20)
