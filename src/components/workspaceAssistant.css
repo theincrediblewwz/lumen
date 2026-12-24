@@ -109,3 +109,24 @@
   .workspace-ai-body.is-reviewing { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(150px, 1fr) minmax(145px, 1fr); }
   .workspace-ai-plan { border-left: 0; border-top: 1px solid var(--border-color); }
 }
+
+/* Share the plan list with the board dialog, keeping confirmation within reach. */
+.settings-card.action-confirm.current-plan {
+  width: min(620px, calc(100vw - 32px));
+  max-height: min(84vh, 820px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.current-plan .workspace-ai-changes {
+  flex: 1 1 auto;
+  min-height: 56px;
+  overflow: auto;
+  padding: 0 4px;
+  margin: 0;
+  overscroll-behavior: contain;
+}
+.current-plan .workspace-ai-changes details[open] summary { color: var(--accent); }
+.current-plan .workspace-ai-diff { font-weight: 400; }
+.current-plan .workspace-ai-diff pre { max-height: 26vh; overflow-wrap: anywhere; }
+.current-plan .action-confirm-buttons { margin-top: 2px; }

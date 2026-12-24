@@ -1469,8 +1469,8 @@ export default function App() {
         projectId={activeProject?.id ?? null}
         boardId={activeBoard?.id ?? null}
         boardName={activeBoard?.name ?? null}
-        suspended={knowledgeOpen || !activeBoard || !!activeMarkdown || branchFocusActive}
-        onBoardSettings={()=>window.dispatchEvent(new CustomEvent('lumen:board-settings',{detail:activeBoard?.id}))}
+        suspended={knowledgeOpen || !activeBoard || branchFocusActive}
+        onBoardSettings={activeMarkdown?undefined:()=>window.dispatchEvent(new CustomEvent('lumen:board-settings',{detail:activeBoard?.id}))}
       />
       <WorkspaceAssistant key={canvasScope} open={workspaceAiOpen} scope={canvasScope} onClose={() => setWorkspaceAiOpen(false)}
         context={{

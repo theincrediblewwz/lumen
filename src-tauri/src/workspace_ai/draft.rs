@@ -1,6 +1,6 @@
 use super::layout::{LayoutJob, PreviewDocument, SourceBoard};
-use crate::board_layout::Bounds;
 use super::{operations::*, read_bytes, Change, Destination, Files, Prepared, Revisions};
+use crate::board_layout::Bounds;
 use crate::{
     documents,
     project_canvas::{self, covers, tags::TagDefinition, Layout},
@@ -13,6 +13,7 @@ use std::{
     path::Path,
 };
 
+mod branch;
 mod canvas;
 pub(crate) use canvas::edit_card;
 pub(super) mod resources;
@@ -249,7 +250,7 @@ impl<'a> Draft<'a> {
                 position,
                 appearance,
             } => {
-                let key = self.board_key(&board)?;
+                let key = self.any_board(&board)?;
                 let location = self.board_trail(&key);
                 if let Some(name) = name {
                     let name = name_text(&name, 160)?;
@@ -273,6 +274,45 @@ impl<'a> Draft<'a> {
                 if let Some(appearance) = appearance {
                     self.appearance(&key, location, appearance)?;
                 }
+            }
+            Operation::ReplaceSections {
+                board,
+                revision,
+                start,
+                end,
+                replacement,
+                summary,
+                removes,
+            } => {
+                let key = self.any_board(&board)?;
+                if crate::sync::board_revision(self.root, &key.0, &key.1)? != revision {
+                    return Err("章节所在稿件已变化，请重新读取目录和正文".into());
+                }
+                let document =
+                    crate::markdown_board::MarkdownDocument::read(&self.boards[&key].board)?;
+                let text = document.text();
+                let before = text
+                    .get(start..end)
+                    .ok_or("选取的章节范围已失效")?
+                    .to_owned();
+                if text.len() - before.len() + replacement.len() > documents::LIMIT
+                    || replacement.contains('\0')
+                {
+                    return Err("文档过大或包含无效字符".into());
+                }
+                let updated = format!("{}{}{}", &text[..start], replacement, &text[end..]);
+                if updated == text {
+                    return Err("稿件没有变化".into());
+                }
+                let location = self.board_trail(&key);
+                document.replace_text(updated, self.board_mut(&key))?;
+                self.record(
+                    "修改 Markdown 章节",
+                    format!("{location} · {summary}"),
+                    Some(before),
+                    Some(replacement),
+                    removes,
+                );
             }
             Operation::RemoveBoard { board } => {
                 let key = self.board_key(&board)?;
@@ -455,12 +495,14 @@ impl<'a> Draft<'a> {
             let state = self.boards.get_mut(key).unwrap();
             state.board.version = storage::FORMAT_VERSION;
             state.board.updated_at = storage::now_iso();
-            let (questions, _) = workspace_editing::prepare_questions(
-                self.root,
-                &mut state.board,
-                &state.original_nodes,
-            )?;
-            self.files.extend(questions);
+            if crate::markdown_board::kind(&state.board).is_none() {
+                let (questions, _) = workspace_editing::prepare_questions(
+                    self.root,
+                    &mut state.board,
+                    &state.original_nodes,
+                )?;
+                self.files.extend(questions);
+            }
             self.files
                 .insert(board_path(key), super::encode(&state.board)?);
         }
@@ -665,6 +707,12 @@ impl<'a> Draft<'a> {
     }
 
     fn board_key(&mut self, reference: &BoardRef) -> Result<BoardKey, String> {
+        let key = self.any_board(reference)?;
+        crate::markdown_board::ensure_graph(&self.boards[&key].board)?;
+        Ok(key)
+    }
+
+    fn any_board(&mut self, reference: &BoardRef) -> Result<BoardKey, String> {
         let p = self.project_id(&reference.project_id)?;
         let b = self.resolve(&reference.board_id)?;
         if !self.project(&p)?.boards.iter().any(|item| item.id == b) {
@@ -677,7 +725,7 @@ impl<'a> Draft<'a> {
             if (board.project_id.as_str(), board.id.as_str()) != (key.0.as_str(), key.1.as_str()) {
                 return Err("白板文件的标识不一致".into());
             }
-            crate::markdown_board::ensure_graph(&board)?;
+            crate::markdown_board::validate(&board)?;
             board.extra.remove("_disk_revision");
             self.boards.insert(
                 key.clone(),
@@ -817,7 +865,7 @@ impl<'a> Draft<'a> {
                 Ok((id, name))
             }
             Target::Board { board } => {
-                let key = self.board_key(board)?;
+                let key = self.any_board(board)?;
                 Ok((format!("{}/{}", key.0, key.1), self.board_trail(&key)))
             }
             Target::Node { board, node_id } => {

@@ -871,7 +871,7 @@ pub fn board_operations_apply(
         policy.keep,
     )
 }
-fn authorize(
+pub(crate) fn authorize(
     root: &Path,
     policy: &Policy,
     expected_scope: &str,

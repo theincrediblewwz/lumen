@@ -382,7 +382,7 @@ export function streamChatAgentic(
     toolCtx.cancelled = () => token.cancelled;
     toolCtx.signal = toolCancellation?.signal;
   }
-  const definitions = handlers.tools?.definitions ?? (toolCtx ? boardTools(inputBudget,toolCtx.shareBoard!==false,!!toolCtx.applyOperations,toolCtx.conversationMessages?CONVERSATION_TOOLS:[]) : undefined);
+  const definitions = handlers.tools?.definitions ?? toolCtx?.definitions ?? (toolCtx ? boardTools(inputBudget,toolCtx.shareBoard!==false,!!toolCtx.applyOperations,toolCtx.conversationMessages?CONVERSATION_TOOLS:[]) : undefined);
   const hasTools = !!definitions?.length;
 
   (async () => {
@@ -484,16 +484,18 @@ export function streamChatAgentic(
           for (const call of result.toolCalls) {
             if (token.cancelled) break;
             handlers.onToolStart?.(call.function.name);
-            const isBoardWrite = !handlers.tools && call.function.name === WRITE_TOOL.function.name && !!toolCtx?.applyOperations;
+            const isBoardWrite = !handlers.tools && (
+              (call.function.name === WRITE_TOOL.function.name && !!toolCtx?.applyOperations) ||
+              (call.function.name === 'propose_board_changes' && !!toolCtx?.proposeCurrent));
             let args: Record<string, unknown> = {};
             try {
               args = call.function.arguments ? JSON.parse(call.function.arguments) : {};
             } catch {
-              if(call.function.name==='apply_board_operations')throw new Error('AI 操作参数不是有效 JSON，本批未执行。');
+              if(isBoardWrite)throw new Error('AI 操作参数不是有效 JSON，本批未执行。');
               args = {};
             }
             if(!args||typeof args!=='object'||Array.isArray(args)){
-              if(call.function.name==='apply_board_operations')throw new Error('AI 操作参数须为JSON对象，本批未执行。');
+              if(isBoardWrite)throw new Error('AI 操作参数须为JSON对象，本批未执行。');
               args={};
             }
             let output: string;

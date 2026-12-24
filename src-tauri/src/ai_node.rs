@@ -1130,7 +1130,8 @@ pub fn preview(n: &BoardNode, edit: &Edit) -> String {
 }
 
 // In a copy, rows and ink get independent identities, with the same cell and document anchors.
-pub fn renew_anchors(node: &mut BoardNode, question: &str) -> Res<()> {
+pub fn renew_anchors(node: &mut BoardNode, question: &str) -> Res<std::collections::BTreeMap<String,String>> {
+    let mut keys = std::collections::BTreeMap::new();
     let mut ids = std::collections::BTreeMap::new();
     if let Some(list) = node.extra.get_mut("checklist") {
         check_list(list)?;
@@ -1144,7 +1145,10 @@ pub fn renew_anchors(node: &mut BoardNode, question: &str) -> Res<()> {
     if let Some(marks) = node.extra.get_mut("marks") {
         for m in marks.as_array_mut().ok_or("批注结构无效")? {
             valid(m.is_object(), "批注格式无效")?;
-            m["id"] = json!(storage::new_id("ink"));
+            let next = storage::new_id("ink");
+            let previous = m["id"].as_str().ok_or("批注标识缺失")?.to_owned();
+            valid(keys.insert(previous, next.clone()).is_none(), "原始批注 ID 重复")?;
+            m["id"] = json!(next);
             if let Some(old) = m["cell"]["rowId"].as_str() {
                 m["cell"]["rowId"] = json!(ids.get(old).ok_or("批注缺失来源行")?);
             }
@@ -1153,5 +1157,5 @@ pub fn renew_anchors(node: &mut BoardNode, question: &str) -> Res<()> {
             }
         }
     }
-    Ok(())
+    Ok(keys)
 }

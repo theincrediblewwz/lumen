@@ -5,10 +5,11 @@ import { loadAiSettingsDeferred, isAiConfigured, resolveAiCredentials } from '..
 import { streamChatAgentic, type StreamHandle } from '../ai/aiClient';
 import type { ChatMessage } from '../ai/provider';
 import { workspaceApi, workspacePrompt, workspaceTools, type WorkspaceContext, type WorkspaceLocation, type WorkspacePlan, type WorkspaceReceipt } from '../ai/workspaceTools';
-import { notifyLibraryChanged, releaseEditorLock, requestEditorFlush } from '../sync/events';
+import { withSavedEditor } from '../ai/currentPlan';
+import { notifyLibraryChanged } from '../sync/events';
 import { AiSettingsForm } from './AiSettingsForm';
 import { MarkdownView } from './MarkdownView';
-import { WorkspaceLayoutPreview } from './WorkspaceLayoutPreview';
+import { PlanChanges } from './PlanChanges';
 import { measureWorkspaceLayout, type MeasuredLayout } from '../ai/workspaceLayout';
 import './workspaceAssistant.css';
 
@@ -22,12 +23,6 @@ type Props = {
 };
 
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
-
-async function withSavedEditor<T>(run: () => Promise<T>): Promise<T> {
-  await requestEditorFlush();
-  try { return await run(); }
-  finally { await releaseEditorLock(); }
-}
 
 export function WorkspaceAssistant({ open, scope, context, onClose, onOpenLocation }: Props) {
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -153,7 +148,7 @@ export function WorkspaceAssistant({ open, scope, context, onClose, onOpenLocati
         onRetry: notice => { if (active()) setMessage(`连接繁忙 · ${Math.ceil(notice.delayMs / 1000)} 秒后重试`); },
         onToolStart: name => { if (active()) setMessage(name === 'inspect_workspace' ? '正在查阅资料库' : '正在校验方案'); },
         tools: {
-          definitions: workspaceTools(share),
+          definitions: workspaceTools(share,credentials.contextBudget),
           async execute(name, args) {
             let stagedId: string | undefined;
             try {
@@ -171,7 +166,7 @@ export function WorkspaceAssistant({ open, scope, context, onClose, onOpenLocati
               }
               if (name !== 'propose_workspace_changes') return { status: 'error', message: '该工具不受支持' };
               if (planId.current) return { status: 'awaiting_confirmation', message: '本轮已有方案等待用户确认' };
-              let draft = await workspaceApi.prepare(args, scope, revisions);
+              let draft = await workspaceApi.prepare(args, scope, revisions, share);
               stagedId = draft.id;
               if (!active()) {
                 await workspaceApi.discard(draft.id);
@@ -339,16 +334,7 @@ export function WorkspaceAssistant({ open, scope, context, onClose, onOpenLocati
           {plan && <aside className="workspace-ai-plan" aria-label="待确认方案">
             <header><ListChecks size={18}/><h3>待确认方案</h3><span>{plan.changes.length} 项变更</span></header>
             {removals > 0 && <p className="workspace-ai-removals">含 {removals} 项移除。附件原件保留，可撤销本批变更。</p>}
-            <ol className="workspace-ai-changes">
-              {plan.layouts?.map(layout => <li key={layout.boardId}><WorkspaceLayoutPreview layout={layout}/></li>)}
-              {plan.changes.map((change, i) => <li key={i} className={change.removes ? 'is-removal' : undefined}>
-                {change.before !== null || change.after !== null ? <details>
-                  <summary><strong>{change.action}</strong><span>{change.location}</span></summary>
-                  {change.before !== null && <div className="workspace-ai-diff"><small>原内容</small><pre>{change.before}</pre></div>}
-                  {change.after !== null && <div className="workspace-ai-diff"><small>变更后</small><pre>{change.after}</pre></div>}
-                </details> : <div className="workspace-ai-static"><strong>{change.action}</strong><span>{change.location}</span></div>}
-              </li>)}
-            </ol>
+            <PlanChanges plan={plan}/>
             <footer className="workspace-ai-actions">
               <button className="btn" type="button" disabled={running || working} onClick={() => void discard()}>取消方案</button>
               <button className="btn btn-primary" type="button" disabled={running || working} onClick={() => void apply()}>{removals ? '应用并移除' : '应用方案'}</button>

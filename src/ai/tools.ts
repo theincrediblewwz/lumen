@@ -26,6 +26,9 @@ export interface ToolDef {
 /** 供工具执行使用的上下文（由调用方注入，含异步文档读取）。 */
 export interface ToolContext {
   board: BoardFile;
+  definitions?:ToolDef[];
+  inspectCurrent?:(args:Record<string,unknown>)=>Promise<string>;
+  proposeCurrent?:(args:Record<string,unknown>,callId:string)=>Promise<string>;
   shareBoard?:boolean;
   conversationMessages?:StoredMessage[];
   allowBoard?:()=>boolean;
@@ -137,7 +140,7 @@ const signatures=nodeChange.oneOf.map(({properties})=>{
   const {kind,...fields}=properties as Record<string,{const?:string;enum?:string[]}>;
   return {name:kind.const!,args:Object.entries(fields).map(([k,v])=>v.enum?k+'='+v.enum.join('|'):k).join(',')};
 });
-const shortChange={type:'object',properties:{kind:{enum:signatures.map(s=>s.name)}},required:['kind'],
+export const shortChange={type:'object',properties:{kind:{enum:signatures.map(s=>s.name)}},required:['kind'],
   additionalProperties:true,description:signatures.map(s=>s.name+'('+s.args+')').join(' ')};
 const shortDescriptions:Record<string,string>={
   read_board_outline:'分页查节点和关系。',list_nodes:'分页查 ID、标题、坐标。',read_node_details:'查清单行与批注 ID、外观和待办，按 nextOffset 续读。',
@@ -171,6 +174,12 @@ export async function executeTool(
   if(name==='search_conversation'||name==='read_conversation')return ctx.conversationMessages?conversationTool(name,args,ctx.conversationMessages,ctx.maxDocChars):'当前没有可读取的会话。';
   if(ctx.shareBoard===false||ctx.allowBoard?.()===false)return '用户没有分享白板，不能读取或操作白板。';
   switch (name) {
+    case 'inspect_current_board':
+      if(!ctx.inspectCurrent)return '未授权查阅本板';
+      try{return await ctx.inspectCurrent(args);}catch(e){return JSON.stringify({error:String(e)});}
+    case 'propose_board_changes':
+      if(!ctx.proposeCurrent)return '未授权修改本板';
+      return ctx.proposeCurrent(args,callId);
     case 'apply_board_operations':
       if(!ctx.applyOperations)return '未授权AI修改白板，请让用户在设置中主动开启。';
       return ctx.applyOperations(args,callId);

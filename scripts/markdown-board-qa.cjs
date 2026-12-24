@@ -59,6 +59,17 @@ const original = '\uFEFF导言保留。\r\n\r\n# 方法\r\n方法主干。\r\n\r
     }
 
     await importDocument(original, '结构笔记');
+    await tool('与 AI 对话').click({ timeout: 5000 });
+    await page.waitForFunction(() => window.__fixtureWindowOptions.some(o => o.url.includes('ai=1')), null, { timeout: 5000 });
+    const opened = await page.evaluate(() => {
+      const url = window.__fixtureWindowOptions.find(o => o.url.includes('ai=1')).url;
+      const params = new URL(url, location.href).searchParams;
+      const board = JSON.parse(localStorage.getItem('lumen.fixture-navigation')).boards.find(row => row.markdownDocument);
+      return [params.get('project'), params.get('board'), params.get('name'), board.projectId, board.id];
+    });
+    assert.deepEqual(opened.slice(0, 3), [opened[3], opened[4], '结构笔记']);
+    checks.push('The document canvas opens AI directly with the current project, board and title');
+
     assert.equal(await page.getByRole('img', { name: 'Markdown 文档白板' }).count(), 1);
     assert.equal(await tool('标题').getAttribute('aria-pressed'), 'true');
     assert.equal(await canvas.locator('.markdown-card-body').count(), 0);

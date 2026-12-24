@@ -151,7 +151,14 @@ fn markdown_revisions_original_and_cross_board_images_survive_batch_and_undo() {
         {"op":"arrange_nodes","board":target,"nodeIds":["@image"],"direction":"down","spacing":"airy","reason":"留出阅读图片的空间"}
     ])).unwrap();
     let job = &prepared.plan.layout_jobs[0];
-    let image_source = job.documents.values().next().unwrap().source.as_ref().unwrap();
+    let image_source = job
+        .documents
+        .values()
+        .next()
+        .unwrap()
+        .source
+        .as_ref()
+        .unwrap();
     assert_eq!(image_source.board_id, b.id);
     let measured = measured_layout(job, json!({"x":120,"y":120,"w":280,"h":280}));
     super::layout::place(&lib.0, &mut prepared, vec![measured]).unwrap();
@@ -186,8 +193,13 @@ fn markdown_revisions_original_and_cross_board_images_survive_batch_and_undo() {
 }
 
 fn measured_layout(job: &super::layout::LayoutJob, bounds: Value) -> super::layout::MeasuredLayout {
-    let nodes: serde_json::Map<_, _> = job.nodes.iter().map(|node| (node.id.clone(), bounds.clone())).collect();
-    serde_json::from_value(json!({"projectId":job.project_id,"boardId":job.board_id,"nodes":nodes})).unwrap()
+    let nodes: serde_json::Map<_, _> = job
+        .nodes
+        .iter()
+        .map(|node| (node.id.clone(), bounds.clone()))
+        .collect();
+    serde_json::from_value(json!({"projectId":job.project_id,"boardId":job.board_id,"nodes":nodes}))
+        .unwrap()
 }
 
 #[test]
@@ -219,7 +231,8 @@ fn measured_workspace_arrangement_is_required_before_apply_and_undo_restores_pos
     let job = &prepared.plan.layout_jobs[0];
     let id = job.nodes[0].id.clone();
     let nodes = json!({ (id.clone()): {"x":500,"y":40,"w":260,"h":75}, (job.nodes[1].id.clone()): {"x":870,"y":40,"w":410,"h":217} });
-    let measured = serde_json::from_value(json!({"projectId":p.id,"boardId":b.id,"nodes":nodes})).unwrap();
+    let measured =
+        serde_json::from_value(json!({"projectId":p.id,"boardId":b.id,"nodes":nodes})).unwrap();
     super::layout::place(&lib.0, &mut prepared, vec![measured]).unwrap();
     assert_eq!(prepared.plan.layouts.len(), 1);
     assert_eq!(lib.read(&board_path), original_bytes);
@@ -453,7 +466,9 @@ fn node_edits_fit_verified_picture_and_undo_without_leaking_image_bytes() {
     let plan = stage(&lib, json!([
         {"op":"edit_node","board":board,"nodeId":id,"change":{"kind":"cell","column":0,"rowId":row,"image":{"nodeId":id,"docIndex":index}}}
     ])).unwrap();
-    assert!(!serde_json::to_string(&plan.plan).unwrap().contains("base64"));
+    assert!(!serde_json::to_string(&plan.plan)
+        .unwrap()
+        .contains("base64"));
     let receipt = commit_at(&lib.0, &plan).unwrap();
     let saved = storage::load_board(&lib.0, &p, &b).unwrap();
     let list = &saved.nodes[0].extra["checklist"];
@@ -461,7 +476,190 @@ fn node_edits_fit_verified_picture_and_undo_without_leaking_image_bytes() {
     assert_eq!(list["rows"][0]["height"].as_f64(), Some(164.));
     assert_eq!(list["rows"][0]["cells"][0]["text"], "车票");
     let data = list["rows"][0]["cells"][0]["image"].as_str().unwrap();
-    assert_eq!(STANDARD.decode(data.strip_prefix("data:image/png;base64,").unwrap()).unwrap(), png.as_slice());
+    assert_eq!(
+        STANDARD
+            .decode(data.strip_prefix("data:image/png;base64,").unwrap())
+            .unwrap(),
+        png.as_slice()
+    );
     undo_at(&lib.0, &receipt.id).unwrap();
     assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn branch_copy_preserves_topology_flow_and_ink_then_undo_restores_both_boards() {
+    let lib = Library::new();
+    let p = storage::create_project(&lib.0, "分支").unwrap().id;
+    let a = storage::create_board(&lib.0, &p, "源").unwrap().id;
+    let b = storage::create_board(&lib.0, &p, "目标").unwrap().id;
+    let source = json!({"projectId":p,"boardId":a});
+    let target = json!({"projectId":p,"boardId":b});
+    let seed=stage(&lib,json!([
+        {"op":"create_node","board":source,"key":"@root","fields":{"title":"原文","position":{"x":10,"y":20}}},
+        {"op":"create_node","board":source,"key":"@next","fields":{"title":"分支","position":{"x":300,"y":20}}},
+        {"op":"create_node","board":source,"key":"@end","fields":{"title":"回路"}},
+        {"op":"create_node","board":source,"key":"@other","fields":{"title":"另一个入口"}},
+        {"op":"create_node","board":source,"key":"@one","fields":{"title":"第一步"}},
+        {"op":"create_node","board":source,"key":"@two","fields":{"title":"第二步"}},
+        {"op":"set_flow","board":source,"ownerId":"@next","stepIds":["@one","@two"]},
+        {"op":"add_markdown","board":source,"nodeId":"@two","title":"原稿","markdown":"不可覆盖"},
+        {"op":"assign_tags","target":{"kind":"node","board":source,"nodeId":"@two"},"add":["color_green"]},
+        {"op":"connect_nodes","board":source,"from":"@root","to":"@next","label":"起点","route":{"kind":"bent","control":{"x":40,"y":90}}},
+        {"op":"connect_nodes","board":source,"from":"@next","to":"@end"},
+        {"op":"connect_nodes","board":source,"from":"@end","to":"@root"},
+        {"op":"connect_nodes","board":source,"from":"@other","to":"@root"}
+    ])).unwrap();
+    commit_at(&lib.0, &seed).unwrap();
+    let mut old = storage::load_board(&lib.0, &p, &a).unwrap();
+    old.nodes[0].extra.insert(
+        "marks".into(),
+        json!([{"id":"ink_old","quote":"原文","points":[]}]),
+    );
+    old.edges
+        .iter_mut()
+        .find(|e| e.label.as_deref() == Some("起点"))
+        .unwrap()
+        .extra
+        .insert("origin".into(), json!({"key":"ink_old","y":0.2}));
+    let mut link = old.edges.last().unwrap().clone();
+    link.id = "undirected".to_owned();
+    link.from = old.nodes[0].id.clone();
+    link.to = old.nodes[2].id.clone();
+    link.directed = false;
+    old.edges.push(link);
+    storage::save_board(&lib.0, &old).unwrap();
+    let raw = |id: &str| fs::read(storage::board_file(&lib.0, &p, id)).unwrap();
+    let originals = (raw(&a), raw(&b));
+    let plan=stage(&lib,json!([
+        {"op":"copy_branch","sourceBoard":source,"board":target,"nodeId":old.nodes[0].id,"key":"@clone","position":{"x":110,"y":220}},
+        {"op":"update_node","board":target,"nodeId":"@clone","fields":{"color":"#e0503a"}}
+    ])).unwrap();
+    assert_eq!((&raw(&a), &raw(&b)), (&originals.0, &originals.1));
+    let receipt = commit_at(&lib.0, &plan).unwrap();
+    let out = storage::load_board(&lib.0, &p, &b).unwrap();
+    assert_eq!(out.nodes.len(), 5);
+    assert_eq!(out.edges.len(), 5);
+    assert!(out.edges.iter().any(|e| !e.directed));
+    assert!(out
+        .nodes
+        .iter()
+        .all(|n| old.nodes.iter().all(|o| o.id != n.id)));
+    assert_eq!(out.nodes[1].x, 400.);
+    assert_eq!(
+        out.nodes[1].extra["flow"]["nodeIds"],
+        json!([out.nodes[3].id, out.nodes[4].id])
+    );
+    assert_eq!(out.nodes[4].extra["flowOwnerId"], out.nodes[1].id);
+    let line = out
+        .edges
+        .iter()
+        .find(|e| e.label.as_deref() == Some("起点"))
+        .unwrap();
+    assert_eq!(
+        line.extra["origin"]["key"],
+        out.nodes[0].extra["marks"][0]["id"]
+    );
+    assert_ne!(line.extra["origin"]["key"], "ink_old");
+    assert_eq!(line.extra["route"]["control"]["x"].as_f64(), Some(140.));
+    assert_eq!(line.extra["route"]["control"]["y"].as_f64(), Some(290.));
+    for edge in &out.edges {
+        assert!(
+            out.nodes.iter().any(|n| n.id == edge.from)
+                && out.nodes.iter().any(|n| n.id == edge.to)
+        );
+        assert!(old.edges.iter().all(|o| o.id != edge.id));
+    }
+    let doc = out.nodes[4]
+        .docs
+        .iter()
+        .find(|d| d.title == "原稿")
+        .unwrap();
+    assert_eq!(
+        documents::read_payload(&lib.0, &p, &b, &doc.path)
+            .unwrap()
+            .markdown,
+        "不可覆盖"
+    );
+    assert_eq!(raw(&a), originals.0);
+    undo_at(&lib.0, &receipt.id).unwrap();
+    assert_eq!((raw(&a), raw(&b)), originals);
+}
+
+#[test]
+fn local_tool_scope_denies_foreign_reads_writes_and_indirect_sources() {
+    let a = json!({"projectId":"p","boardId":"a"});
+    let b = json!({"projectId":"p","boardId":"b"});
+    let bound: BoardRef = serde_json::from_value(a.clone()).unwrap();
+    let check = |ops: Value| {
+        current::check_batch(
+            &bound,
+            &serde_json::from_value(json!({"schema":operations::SCHEMA,"operations":ops})).unwrap(),
+        )
+    };
+    for op in [
+        json!({"op":"attach_document","board":a,"sourceBoard":b,"fromNodeId":"x","toNodeId":"y","documentId":"z"}),
+        json!({"op":"copy_branch","board":a,"sourceBoard":b,"nodeId":"x","key":"@root"}),
+        json!({"op":"remove_node","board":b,"nodeId":"x"}),
+        json!({"op":"assign_tags","target":{"kind":"node","board":b,"nodeId":"n"},"add":["color_green"]}),
+        json!({"op":"remove_project","projectId":"p"}),
+        json!({"op":"remove_board","board":a}),
+        json!({"op":"create_tag","key":"@t","name":"无关联","color":"#112233"}),
+        json!({"op":"edit_tag","tagId":"t","name":"全局改名"}),
+    ] {
+        assert!(check(json!([{"op":"update_board","board":a,"name":"本板"},op])).is_err());
+    }
+    assert!(check(json!([
+        {"op":"create_tag","key":"@t","name":"本板相关","color":"#112233"},
+        {"op":"assign_tags","target":{"kind":"board","board":a},"add":["@t"]},
+        {"op":"update_edge","board":a,"edgeId":"line","label":"连线"},
+        {"op":"edit_markdown","board":a,"nodeId":"a","documentId":"doc","revision":"rev","markdown":"稿件"}
+    ])).is_ok());
+    for q in [
+        json!({"kind":"projects"}),
+        json!({"kind":"boards","projectId":"p"}),
+        json!({"kind":"attachments","board":b,"nodeId":"z"}),
+    ] {
+        assert!(current::check_read(&bound, &serde_json::from_value(q).unwrap()).is_err());
+    }
+}
+
+#[test]
+fn section_plan_preserves_original_rejects_stale_writes_and_undo_restores_bytes() {
+    let lib = Library::new();
+    let p = storage::create_project(&lib.0, "文档").unwrap().id;
+    let b = storage::create_board(&lib.0, &p, "原稿").unwrap().id;
+    let board = json!({"projectId":p,"boardId":b});
+    let original = "# 中文\r\n初稿\r\n############################## 细节\r\n$x$\r\n";
+    let mut base = storage::load_board(&lib.0, &p, &b).unwrap();
+    base.extra.insert(
+        "markdownDocument".into(),
+        json!({"version":1,"fileName":"文稿.md","original":original}),
+    );
+    base.extra
+        .insert("markdownBridgeTransferId".into(), json!("bridge1"));
+    storage::save_board(&lib.0, &base).unwrap();
+    let raw = || fs::read(storage::board_file(&lib.0, &p, &b)).unwrap();
+    let before = raw();
+    let rev = sync::board_revision(&lib.0, &p, &b).unwrap();
+    let i = original.find("初稿").unwrap();
+    let op = json!({"op":"replace_sections","board":board,"revision":rev,"start":i,"end":i+"初稿".len(),"replacement":"新稿","summary":"改写 中文"});
+    assert!(stage(
+        &lib,
+        json!([op,{"op":"create_node","board":board,"key":"@n","fields":{"title":"禁止图编辑"}}])
+    )
+    .is_err());
+    let plan = stage(&lib, json!([op])).unwrap();
+    assert_eq!(raw(), before);
+    assert_eq!(plan.plan.changes[0].before.as_deref(), Some("初稿"));
+    let receipt = commit_at(&lib.0, &plan).unwrap();
+    let saved = storage::load_board(&lib.0, &p, &b).unwrap();
+    assert_eq!(saved.extra["markdownDocument"]["original"], original);
+    assert_eq!(
+        saved.extra["markdownDocument"]["edited"],
+        original.replace("初稿", "新稿")
+    );
+    assert_eq!(saved.extra["markdownBridgeTransferId"], "bridge1");
+    assert!(stage(&lib, json!([op])).is_err());
+    undo_at(&lib.0, &receipt.id).unwrap();
+    assert_eq!(raw(), before);
 }

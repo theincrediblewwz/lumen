@@ -11,6 +11,9 @@ use std::{
     sync::Mutex,
 };
 
+mod current;
+use current::BoardGrant;
+use operations::BoardRef;
 mod draft;
 pub(crate) use draft::edit_card;
 mod layout;
@@ -29,7 +32,7 @@ type Revisions = BTreeMap<String, Option<String>>;
 type Files = BTreeMap<String, Vec<u8>>;
 type Before = BTreeMap<String, Option<Vec<u8>>>;
 
-static PENDING: Mutex<Option<Prepared>> = Mutex::new(None);
+static PENDING: Mutex<Vec<Prepared>> = Mutex::new(Vec::new());
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,6 +64,7 @@ struct Destination {
 }
 
 struct Prepared {
+    grant: Option<BoardGrant>,
     plan: Plan,
     scope: String,
     observed: Revisions,
@@ -71,6 +75,8 @@ struct Prepared {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Applied {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    current_board: Option<BoardRef>,
     id: String,
     applied_at: String,
     change_count: usize,
@@ -149,6 +155,7 @@ impl Prepared {
             return Err("方案与资料库当前内容相同，没有可应用的变更".into());
         }
         Ok(Self {
+            grant: None,
             plan: Plan {
                 id,
                 changes,
@@ -164,16 +171,29 @@ impl Prepared {
     }
 }
 
+#[cfg(test)]
 fn prepare_at(root: &Path, batch: Value) -> Result<Prepared, String> {
+    prepare_scoped(root, batch, None)
+}
+fn prepare_scoped(
+    root: &Path,
+    batch: Value,
+    grant: Option<BoardGrant>,
+) -> Result<Prepared, String> {
     if serde_json::to_vec(&batch).map_err(|e| e.to_string())?.len() > MAX_BATCH_BYTES {
         return Err("AI 方案超过 2 MiB，请分批拟定".into());
     }
     let batch = serde_json::from_value(batch).map_err(|e| format!("无法读取 AI 方案 · {e}"))?;
-    draft::Draft::new(root)?.run(
+    if let Some(g) = &grant {
+        current::check_batch(&g.board, &batch)?;
+    }
+    let mut prepared = draft::Draft::new(root)?.run(
         batch,
         storage::new_id("plan"),
         board_operations::scope(root)?,
-    )
+    )?;
+    prepared.grant = grant;
+    Ok(prepared)
 }
 
 fn commit_at(root: &Path, prepared: &Prepared) -> Result<Applied, String> {
@@ -187,7 +207,11 @@ fn commit_at(root: &Path, prepared: &Prepared) -> Result<Applied, String> {
         "资料在预览后发生变化，原方案未应用。请重新生成方案",
     )?;
     let plan = &prepared.plan;
+    if let Some(g) = &prepared.grant {
+        g.check(root, &prepared.scope)?;
+    }
     let applied = Applied {
+        current_board: prepared.grant.as_ref().map(|g| g.board.clone()),
         id: plan.id.clone(),
         applied_at: storage::now_iso(),
         change_count: plan.changes.len(),
@@ -382,6 +406,7 @@ pub fn workspace_ai_prepare(
     batch: Value,
     expected_scope: String,
     expected_revisions: Revisions,
+    grant: Option<BoardGrant>,
 ) -> Result<Plan, String> {
     let _io = sync::IO_LOCK.lock().map_err(|e| e.to_string())?;
     let root = commands::root()?;
@@ -395,28 +420,45 @@ pub fn workspace_ai_prepare(
         &expected_revisions,
         "本轮读取后资料已有变化，请重新发送请求",
     )?;
-    let prepared = prepare_at(&root, batch)?;
+    if let Some(g) = &grant {
+        g.check(&root, &expected_scope)?;
+    }
+    let prepared = prepare_scoped(&root, batch, grant)?;
     let plan = prepared.plan.clone();
-    *PENDING.lock().map_err(|e| e.to_string())? = Some(prepared);
+    let mut pending = PENDING.lock().map_err(|e| e.to_string())?;
+    // A workspace and multiple board windows can be reviewing plans simultaneously.
+    if pending.len() >= 4 {
+        pending.remove(0);
+    }
+    pending.push(prepared);
     Ok(plan)
 }
 
 #[tauri::command]
-pub fn workspace_ai_apply(plan_id: String, expected_scope: String) -> Result<Applied, String> {
+pub fn workspace_ai_apply(
+    plan_id: String,
+    expected_scope: String,
+    current_board: Option<BoardRef>,
+) -> Result<Applied, String> {
     let _io = sync::IO_LOCK.lock().map_err(|e| e.to_string())?;
     let root = commands::root()?;
     board_operations::ensure_scope(&root, &expected_scope)?;
     sync::recover(&root)?;
     let mut pending = PENDING.lock().map_err(|e| e.to_string())?;
     if let Some(applied) = latest_at(&root)?.filter(|r| r.id == plan_id) {
+        if applied.current_board != current_board {
+            return Err("方案不属于此对话范围".into());
+        }
         return Ok(applied);
     }
     let plan = pending
-        .as_ref()
-        .filter(|p| p.plan.id == plan_id)
+        .iter()
+        .find(|p| {
+            p.plan.id == plan_id && p.grant.as_ref().map(|g| &g.board) == current_board.as_ref()
+        })
         .ok_or("方案已过期，请重新生成")?;
     let applied = commit_at(&root, plan)?;
-    *pending = None;
+    pending.retain(|p| p.plan.id != plan_id);
     Ok(applied)
 }
 
@@ -430,7 +472,10 @@ pub fn workspace_ai_place_layout(
     let root = commands::root()?;
     board_operations::ensure_scope(&root, &expected_scope)?;
     let mut pending = PENDING.lock().map_err(|e| e.to_string())?;
-    let prepared = pending.as_mut().filter(|plan| plan.plan.id == plan_id).ok_or("方案已过期，请重新生成")?;
+    let prepared = pending
+        .iter_mut()
+        .find(|plan| plan.plan.id == plan_id)
+        .ok_or("方案已过期，请重新生成")?;
     layout::place(&root, prepared, layouts)?;
     Ok(prepared.plan.clone())
 }
@@ -438,26 +483,36 @@ pub fn workspace_ai_place_layout(
 #[tauri::command]
 pub fn workspace_ai_discard(plan_id: String) -> Result<(), String> {
     let mut pending = PENDING.lock().map_err(|e| e.to_string())?;
-    if pending.as_ref().is_some_and(|p| p.plan.id == plan_id) {
-        *pending = None;
-    }
+    pending.retain(|p| p.plan.id != plan_id);
     Ok(())
 }
 
 #[tauri::command]
-pub fn workspace_ai_latest(expected_scope: String) -> Result<Option<Applied>, String> {
+pub fn workspace_ai_latest(
+    expected_scope: String,
+    current_board: Option<BoardRef>,
+) -> Result<Option<Applied>, String> {
     let _io = sync::IO_LOCK.lock().map_err(|e| e.to_string())?;
     let root = commands::root()?;
     board_operations::ensure_scope(&root, &expected_scope)?;
     sync::recover(&root)?;
-    latest_at(&root)
+    Ok(latest_at(&root)?.filter(|r| current_board.is_none() || r.current_board == current_board))
 }
 
 #[tauri::command]
-pub fn workspace_ai_undo(plan_id: String, expected_scope: String) -> Result<(), String> {
+pub fn workspace_ai_undo(
+    plan_id: String,
+    expected_scope: String,
+    current_board: Option<BoardRef>,
+) -> Result<(), String> {
     let _io = sync::IO_LOCK.lock().map_err(|e| e.to_string())?;
     let root = commands::root()?;
     board_operations::ensure_scope(&root, &expected_scope)?;
     sync::recover(&root)?;
+    if current_board.is_some()
+        && receipt_at(&root, &plan_id)?.applied.current_board != current_board
+    {
+        return Err("只能撤销本板对话的方案".into());
+    }
     undo_at(&root, &plan_id)
 }

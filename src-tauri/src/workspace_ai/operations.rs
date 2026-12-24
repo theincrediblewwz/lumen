@@ -1,5 +1,5 @@
 use crate::project_canvas::Position;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 pub(super) const SCHEMA: &str = "lumen.workspace-operations/v1";
 
@@ -72,6 +72,23 @@ pub(super) enum Operation {
         source_board: BoardRef,
         node_id: String,
         position: Option<Position>,
+    },
+    CopyBranch {
+        key: String,
+        board: BoardRef,
+        source_board: BoardRef,
+        node_id: String,
+        position: Option<Position>,
+    },
+    ReplaceSections {
+        board: BoardRef,
+        revision: String,
+        start: usize,
+        end: usize,
+        replacement: String,
+        summary: String,
+        #[serde(default)]
+        removes: bool,
     },
     EditNode {
         board: BoardRef,
@@ -188,7 +205,7 @@ pub(super) enum Operation {
     },
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct BoardRef {
     pub project_id: String,

@@ -185,12 +185,22 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
     resize.observe(element);
     return () => resize.disconnect();
   }, []);
+  // Another window can remap offsets when an approved chapter edit moves headings.
+  // The outgoing canvas must not overwrite that new map during unmount.
+  const [transition]=useState<string|undefined>(()=>{
+    try{return JSON.parse(localStorage.getItem(storageKey)??'null')?.aiTransition;}catch{return undefined;}
+  });
   const savePresentation = useCallback(() => {
     const { collapsed, ...state } = presentation.current;
     const saved: DocumentPresentation = { version: 2, view: viewport.current, collapsed: [...collapsed], ...state };
-    try { localStorage.setItem(storageKey, JSON.stringify(saved)); }
+    try {
+      const raw=localStorage.getItem(storageKey);
+      if(raw?.includes('"aiTransition"')&&JSON.parse(raw).aiTransition!==transition)return;
+      localStorage.setItem(storageKey, JSON.stringify({...saved,aiTransition:transition}));
+    }
     catch { /* Reading and editing remain available if local preferences are unavailable. */ }
-  }, [storageKey]);
+  }, [storageKey,transition]);
+  useLayoutEffect(()=>{if(syncLocked) savePresentation();},[syncLocked,savePresentation]);
   useEffect(() => {
     const timer = window.setTimeout(savePresentation, 220);
     return () => window.clearTimeout(timer);

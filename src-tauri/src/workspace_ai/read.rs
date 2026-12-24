@@ -19,6 +19,9 @@ const PAGE_SIZE: usize = 12;
     deny_unknown_fields
 )]
 pub enum Query {
+    BoardInfo {
+        board: BoardRef,
+    },
     Projects {
         parent_id: Option<String>,
         #[serde(default)]
@@ -82,7 +85,8 @@ pub(super) fn read_at(
 ) -> Result<View, String> {
     if matches!(
         query,
-        Query::Nodes { .. }
+        Query::BoardInfo { .. }
+            | Query::Nodes { .. }
             | Query::Edges { .. }
             | Query::NodeDetails { .. }
             | Query::Attachments { .. }
@@ -98,6 +102,14 @@ pub(super) fn read_at(
         .transpose()?
         .unwrap_or_default();
     let data = match query {
+        Query::BoardInfo { board } => {
+            let graph = load_board(root, &mut revisions, &index, &board)?;
+            let artwork = read_covers(root, &mut revisions)?;
+            let key = format!("{}/{}", board.project_id, board.board_id);
+            json!({"name":graph.name,"kind":crate::markdown_board::kind(&graph),"appearance":graph.extra.get("appearance"),
+                "position":layout.board_position(&board.project_id,&board.board_id),"pinned":layout.pins.get(&key),
+                "tagIds":tag_ids(&layout,&key),"coverId":artwork.get(&key)})
+        }
         Query::Projects {
             parent_id,
             root_only,
@@ -141,7 +153,7 @@ pub(super) fn read_at(
                 .collect::<Vec<_>>();
             page(&rows, offset, |b| {
                 let key = format!("{project_id}/{}", b.id);
-                json!({"projectId":project_id,"boardId":b.id,"name":part(&b.name,200),"position":layout.board_position(&project_id,&b.id),
+                json!({"projectId":project_id,"boardId":b.id,"kind":b.kind,"name":part(&b.name,200),"position":layout.board_position(&project_id,&b.id),
                     "tagIds":tag_ids(&layout,&key),"coverId":artwork.get(&key),"pinned":layout.pins.get(&key)})
             })
         }
@@ -170,7 +182,9 @@ pub(super) fn read_at(
                 .iter()
                 .filter(|n| {
                     matches_name(&n.title, &query)
-                        || query.as_ref().is_some_and(|q| crate::ai_node::matches(n,q))
+                        || query
+                            .as_ref()
+                            .is_some_and(|q| crate::ai_node::matches(n, q))
                         || n.summary
                             .as_ref()
                             .is_some_and(|s| matches_name(&part(s, 4000), &query))
@@ -204,9 +218,17 @@ pub(super) fn read_at(
                 "label":e.label.as_deref().map(|s|part(s,240)),"route":e.extra.get("route"),"markId":e.extra.get("origin").and_then(|o|o.get("key"))})
             })
         }
-        Query::NodeDetails { board, node_id, offset } => {
+        Query::NodeDetails {
+            board,
+            node_id,
+            offset,
+        } => {
             let graph = load_board(root, &mut revisions, &index, &board)?;
-            let node = graph.nodes.iter().find(|n| n.id == node_id).ok_or("节点不在指定白板中")?;
+            let node = graph
+                .nodes
+                .iter()
+                .find(|n| n.id == node_id)
+                .ok_or("节点不在指定白板中")?;
             crate::ai_node::details(node, offset.unwrap_or(0))
         }
         Query::Attachments {
@@ -398,10 +420,14 @@ pub fn workspace_ai_read(
     query: Query,
     share_board_contents: bool,
     expected_scope: String,
+    current_board: Option<BoardRef>,
 ) -> Result<View, String> {
     let _io = sync::IO_LOCK.lock().map_err(|e| e.to_string())?;
     let root = commands::root()?;
     board_operations::ensure_scope(&root, &expected_scope)?;
     sync::recover(&root)?;
+    if let Some(board) = current_board {
+        super::current::check_read(&board, &query)?;
+    }
     read_at(&root, query, share_board_contents)
 }
