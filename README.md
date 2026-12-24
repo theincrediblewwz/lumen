@@ -7,12 +7,12 @@
 
 | 应用 | 版本 | 入口 |
 | --- | --- | --- |
-| Lumen · Mac | 0.4.53 | main 根目录的 [界面](./src/) 和 [桌面后端](./src-tauri/) |
-| 原生随手记 · Android | 0.7.0 | [pocket-android-mac 开发分支](https://github.com/theincrediblewwz/lumen/tree/pocket-android-mac/pocket-android)，用 Android Studio 打开该分支的 pocket-android 目录 |
+| Lumen · Mac | 0.4.54 | main 根目录的 [界面](./src/) 和 [桌面后端](./src-tauri/) |
+| 原生随手记 · Android | 0.8.0 | [pocket-android-mac 开发分支](https://github.com/theincrediblewwz/lumen/tree/pocket-android-mac/pocket-android)，用 Android Studio 打开该分支的 pocket-android 目录 |
 
-在「设备同步」里可以接收手机的待办、清单、图片和外观。随手记 0.7 使用「随手记收件箱」单向投递。日常双向同步的 Mac 端实现、[协议](./docs/DEVICE-SYNC-v2.md)和[安卓对接说明](./docs/POCKET-ANDROID-HANDOFF.md)已就绪，仍需手机接入和双机验收。main 中的手机目录保留 0.3.0，旧版 android-app 预览工程独立维护。
+随手记 0.8.0 支持双向同步已授权的原白板。Mac 0.4.54 新增按设备授权的「手机新建白板」。手机主动新建和已有本地白板首次合并仍需安卓接入，详见[协议](./docs/DEVICE-SYNC-v2.md)和[安卓对接说明](./docs/POCKET-ANDROID-HANDOFF.md)。main 的手机目录保留 0.3.0，最新原生客户端请使用上表所列分支。旧设备仍可使用「随手记收件箱」。
 
-板内对话支持预览和撤销本板方案，可修改连线、标签、子流程、附件和 Markdown 章节。AI 工作区可以跨板复制整棵分支，保留内部连线、附件、清单及批注起点。详见[操作对照表](./docs/AI-CAPABILITIES.md)和[使用手册](./docs/USER_GUIDE.md)。
+在白板内可以一次提出创建清单、勾选、局部划线和连到待办的方案，支持确认和撤销。多组横向分支可按顺序上下排列。AI 工作区支持跨板复制分支并保留内部连线、附件、清单与批注。详见[操作对照表](./docs/AI-CAPABILITIES.md)和[使用手册](./docs/USER_GUIDE.md)。
 
 ## 历史源码包 · 0.4.48
 

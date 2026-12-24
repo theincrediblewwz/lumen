@@ -31,6 +31,8 @@ impl Library {
                 name: "手机".into(),
                 channel: Channel::Lan,
                 paused: false,
+                destination: None,
+                created: Map::new(),
                 last: 0,
                 boards: Map::from([(b.clone(), g)]),
             },
@@ -330,4 +332,274 @@ fn upload_recovery_and_review_after_revocation() {
     t.decide(json!({"op":"resolve","board":t.b,"conflict":r["conflicts"][0],"choice":"phone","rev":current})).unwrap();
     assert_eq!(t.board().nodes[0].title, "电脑已改过");
     assert_eq!(t.board().nodes[0].docs[0].title, "笔记");
+}
+
+impl Library {
+    fn permit(&self, project: Option<&str>) -> Value {
+        creation::authorize(
+            &self.root,
+            &mut State::load(&self.root).unwrap(),
+            &Catalog::read(&self.root).unwrap(),
+            &json!({"device":"phone","project":project}),
+        )
+        .unwrap();
+        self.hello()["creation"]["target"].clone()
+    }
+    fn hello(&self) -> Value {
+        exchange(
+            &self.root,
+            "phone",
+            &json!({"op":"hello","v":2,"caps":CAPS}),
+        )
+        .unwrap()
+    }
+}
+
+fn create_request(target: &Value, local: &str) -> Value {
+    json!({"v":2,"caps":CAPS,"op":"create_board","name":"同名白板","localId":local,"target":target})
+}
+
+#[test]
+fn creation_is_opt_in_device_scoped_and_cannot_enumerate_projects() {
+    let t = Library::new();
+    let other = st::create_project(&t.root, "不共享的项目").unwrap();
+    let old = t.hello();
+    assert!(old["creation"].is_null());
+    assert!(old["caps"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("create_board")));
+    let inactive = create_request(&json!("bad"), "phone-1");
+    assert!(exchange(&t.root, "phone", &inactive)
+        .unwrap_err()
+        .starts_with("CREATE_DISABLED"));
+    let allowed = st::create_project(&t.root, "收录").unwrap();
+    let private = st::create_board(&t.root, &allowed.id, "不可见的内容").unwrap();
+    let target = t.permit(Some(&allowed.id));
+    let hello = t.hello();
+    assert_eq!(hello["boards"], old["boards"]);
+    assert_eq!(hello["creation"]["name"], "收录");
+    for secret in [
+        &other.name,
+        &other.id,
+        &allowed.id,
+        &private.name,
+        &private.id,
+    ] {
+        assert!(!hello.to_string().contains(secret));
+    }
+    let q = create_request(&target, "phone-1");
+    assert!(exchange_on(&t.root, "phone", &q, Some(Channel::Tailscale)).is_err());
+    assert!(exchange(&t.root, "other", &q).is_err());
+    let mut s = State::load(&t.root).unwrap();
+    s.devices.get_mut("phone").unwrap().paused = true;
+    s.commit(&t.root, Files::new()).unwrap();
+    assert!(exchange(&t.root, "phone", &q).is_err());
+    s.devices.get_mut("phone").unwrap().paused = false;
+    s.commit(&t.root, Files::new()).unwrap();
+    for (field, value) in [
+        ("project", json!(other.id)),
+        ("board", json!(private.id)),
+        ("name", json!("  ")),
+        ("localId", json!("../x")),
+        ("target", json!(other.id)),
+        ("nodes", json!([])),
+    ] {
+        let mut bad = q.clone();
+        bad[field] = value;
+        assert!(exchange(&t.root, "phone", &bad).is_err());
+    }
+    t.permit(None);
+    assert!(exchange(&t.root, "phone", &q).is_err());
+    assert_ne!(t.permit(Some(&allowed.id)), target);
+    assert!(exchange(&t.root, "phone", &q)
+        .unwrap_err()
+        .starts_with("TARGET_CHANGED"));
+    assert_eq!(
+        st::read_project(&t.root, &allowed.id).unwrap().boards.len(),
+        1
+    );
+    assert!(st::read_project(&t.root, &other.id)
+        .unwrap()
+        .boards
+        .is_empty());
+}
+
+#[test]
+fn lost_create_receipt_reopens_one_board_and_reuses_existing_delta_and_grant() {
+    let t = Library::new();
+    let p = st::create_project(&t.root, "空项目").unwrap().id;
+    let catalog = Catalog::read(&t.root).unwrap();
+    assert!(creation::projects(&t.root, &catalog)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["id"] == p));
+    let original = fs::read(st::board_file(&t.root, &t.p, &t.b)).unwrap();
+    let target = t.permit(Some(&p));
+    let q = create_request(&target, "draft_1");
+    let first = exchange_on(&t.root, "phone", &q, Some(Channel::Lan)).unwrap();
+    assert_eq!(first["created"], true);
+    let offer = &first["board"];
+    let b = offer["id"].as_str().unwrap();
+    assert_eq!(offer["localId"], "draft_1");
+    assert_eq!(offer["accepted"], false);
+    let state = fs::read(t.root.join(STATE)).unwrap();
+    // Simulate loss of the reply after a durable commit and a process restart.
+    sync::recover(&t.root).unwrap();
+    let retry = exchange(&t.root, "phone", &q).unwrap();
+    assert_eq!(retry["created"], false);
+    assert_eq!(retry["board"], *offer);
+    assert_eq!(state, fs::read(t.root.join(STATE)).unwrap());
+    assert!(t.hello()["boards"].as_array().unwrap().contains(offer));
+    let request = |mut v: Value| {
+        v["v"] = json!(2);
+        v["caps"] = json!(CAPS);
+        v["grant"] = offer["grant"].clone();
+        v["board"] = json!(b);
+        exchange(&t.root, "phone", &v)
+    };
+    assert!(request(json!({"op":"pull","after":0})).is_err());
+    request(json!({"op":"accept"})).unwrap();
+    let base = request(json!({"op":"pull","after":0})).unwrap();
+    assert_eq!(base["rows"][0]["data"]["order"], json!([]));
+    request(json!({"op":"ack","cursor":base["cursor"]})).unwrap();
+    let push = json!({"op":"push","seq":1,"changes":[
+        {"kind":"node","base":0,"id":"mobile_1","set":{"title":"手机笔记","x":42,"y":7}}
+    ]});
+    let receipt = request(push.clone()).unwrap();
+    assert_eq!(request(push).unwrap(), receipt);
+    let mut board = st::load_board(&t.root, &p, b).unwrap();
+    assert_eq!(board.nodes.len(), 1);
+    board.nodes[0].title = "电脑修改".into();
+    st::save_board(&t.root, &board).unwrap();
+    let next = request(json!({"op":"pull","after":base["cursor"]})).unwrap();
+    assert!(next.to_string().contains("电脑修改"));
+    let recovered = exchange(&t.root, "phone", &q).unwrap();
+    assert_eq!(recovered["board"]["seq"], 1);
+    assert_eq!(recovered["board"]["grant"], offer["grant"]);
+    assert_eq!(recovered["board"]["accepted"], true);
+    assert_eq!(st::read_project(&t.root, &p).unwrap().boards.len(), 1);
+    let same_name = exchange(&t.root, "phone", &create_request(&target, "draft_2")).unwrap();
+    assert_ne!(same_name["board"]["id"], b);
+    assert_eq!(st::read_project(&t.root, &p).unwrap().boards.len(), 2);
+    assert_eq!(
+        original,
+        fs::read(st::board_file(&t.root, &t.p, &t.b)).unwrap()
+    );
+}
+
+#[test]
+fn create_does_not_resurrect_a_deleted_board_or_revoked_grant() {
+    let t = Library::new();
+    let q = create_request(&t.permit(Some(&t.p)), "draft");
+    let first = exchange(&t.root, "phone", &q).unwrap();
+    let id = first["board"]["id"].as_str().unwrap();
+    let ids = Set::from([t.b.clone()]);
+    let catalog = Catalog::read(&t.root).unwrap();
+    let preview = center::preview(&t.root, &catalog, &ids).unwrap();
+    let mut s = State::load(&t.root).unwrap();
+    let mut remove = json!({"boards":ids,"revision":preview["revision"],"previous":ids});
+    assert!(center::select(&t.root, &mut s, &catalog, "phone", &remove).is_err());
+    remove["previous"] = json!([t.b, id]);
+    center::select(&t.root, &mut s, &catalog, "phone", &remove).unwrap();
+    assert!(exchange(&t.root, "phone", &q)
+        .unwrap_err()
+        .starts_with("BOARD_REVOKED"));
+    assert!(!t.hello().to_string().contains(id));
+    let ids = Set::from([id.to_owned()]);
+    let preview = center::preview(&t.root, &catalog, &ids).unwrap();
+    center::select(
+        &t.root,
+        &mut s,
+        &catalog,
+        "phone",
+        &json!({"boards":ids,"revision":preview["revision"]}),
+    )
+    .unwrap();
+    let regrant = exchange(&t.root, "phone", &q).unwrap();
+    assert_eq!(regrant["board"]["id"], id);
+    assert_ne!(regrant["board"]["grant"], first["board"]["grant"]);
+    assert_eq!(regrant["board"]["accepted"], false);
+    let mut project = st::read_project(&t.root, &t.p).unwrap();
+    project.boards.retain(|m| m.id != id);
+    fs::write(st::project_file(&t.root, &t.p), encode(&project).unwrap()).unwrap();
+    assert!(exchange(&t.root, "phone", &q)
+        .unwrap_err()
+        .starts_with("BOARD_UNAVAILABLE"));
+    assert_eq!(st::read_project(&t.root, &t.p).unwrap().boards.len(), 1);
+}
+
+#[test]
+fn first_merge_is_additive_and_duplicate_ids_cannot_replace_existing_data() {
+    let t = Library::new();
+    t.start();
+    let receipt = t
+        .call(json!({"op":"push","seq":1,"changes":[
+            {"kind":"node","base":0,"id":"a","set":{"title":"手机原文","x":40,"y":40}},
+            {"kind":"node","base":0,"id":"phone_copy","set":{"title":"手机新增","x":400,"y":20}}
+        ]}))
+        .unwrap();
+    assert_eq!(receipt["conflicts"].as_array().unwrap().len(), 1);
+    let b = t.board();
+    assert_eq!(b.nodes.len(), 2);
+    assert_eq!(b.nodes[0].title, "原文");
+    assert_eq!(b.nodes[1].title, "手机新增");
+    assert_eq!(b.viewport.zoom, 0.4);
+    assert_eq!(
+        State::load(&t.root)
+            .unwrap()
+            .conflicts
+            .values()
+            .next()
+            .unwrap()
+            .change
+            .set["title"],
+        "手机原文"
+    );
+}
+
+#[test]
+fn interrupted_creation_recovers_index_board_and_mapping_as_one_unit() {
+    let t = Library::new();
+    let target = t.permit(Some(&t.p));
+    let q = create_request(&target, "saved-draft");
+    let project = format!("{}/project.json", t.p);
+    let project_path = t.root.join(&project);
+    let mut raw: Value = serde_json::from_slice(&fs::read(&project_path).unwrap()).unwrap();
+    raw["future"] = json!({"keep":true});
+    raw["boards"][0]["decoration"] = json!("star");
+    fs::write(&project_path, encode(&raw).unwrap()).unwrap();
+    let before = fs::read(&project_path).unwrap();
+    let old_state = fs::read(t.root.join(STATE)).unwrap();
+    let answer = exchange(&t.root, "phone", &q).unwrap();
+    let board = format!(
+        "{}/{}/board.json",
+        t.p,
+        answer["board"]["id"].as_str().unwrap()
+    );
+    let entries = [(STATE,Some(&old_state)),(&project,Some(&before)),(&board,None)].map(|(key,original)|
+        json!({"path":key,"before":original,"after":fs::read(t.root.join(key)).unwrap()}));
+    // Reproduce the on-disk state just before the durable commit marker.
+    let journal = t.root.join(".lumen-sync/pending.json");
+    fs::write(
+        &journal,
+        encode(&json!({"committed":false,"entries":entries})).unwrap(),
+    )
+    .unwrap();
+    sync::recover(&t.root).unwrap();
+    assert_eq!(fs::read(t.root.join(STATE)).unwrap(), old_state);
+    assert_eq!(fs::read(&project_path).unwrap(), before);
+    assert!(!t.root.join(&board).exists());
+    let next = exchange(&t.root, "phone", &q).unwrap();
+    assert_eq!(
+        exchange(&t.root, "phone", &q).unwrap()["board"],
+        next["board"]
+    );
+    let saved: Value = serde_json::from_slice(&fs::read(&project_path).unwrap()).unwrap();
+    assert_eq!(saved["future"], raw["future"]);
+    assert_eq!(saved["boards"][0], raw["boards"][0]);
+    assert_eq!(saved["boards"].as_array().unwrap().len(), 2);
+    assert!(!journal.exists());
 }

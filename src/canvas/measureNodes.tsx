@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import type { BoardNode } from '../api';
 import { imageOnly, contentDocs } from './composition';
+import { listWidth } from './checklistSizing';
 import { NodeCard } from '../components/NodeCard';
 import type { PreviewMemory } from '../components/NodePreview';
 import type { StagedDocumentPreview } from '../components/NodeAttachment';
@@ -37,7 +38,15 @@ export async function measureNodes(host:HTMLElement,nodes:BoardNode[],projectId:
   try {
     for(let index=0;index<nodes.length;index+=64){
       check();const batch=nodes.slice(index,index+64).map(n=>{
+        // Checklist columns determine the intrinsic width. Treating the short
+        // title as the entire content can even break a single HH:MM value.
+        if (n.checklist && !options?.preserveSize) {
+          return { ...n, w: Math.max(n.w, listWidth(n.checklist, n.appearance?.listStyle)), h: undefined };
+        }
         if (options?.preserveSize) return n;
+        if (options?.documents && !n.summary && !n.docs.length && n.title.length <= 12) {
+          return { ...n, w: Math.min(260, Math.max(168, n.w)), h: undefined };
+        }
         if(imageOnly(n)){const aspect=n.imageAspect||n.w/(n.h||n.w),longest=Math.min(600,Math.max(160,Math.max(n.w,n.h||n.w)));return {...n,w:aspect>=1?longest:longest*aspect,h:aspect>=1?longest/aspect:longest};}
         const length=(n.title+(n.summary??'')).length,w=contentDocs(n).length?420:length>600?480:length>120?380:260;
         return {...n,w,h:undefined};

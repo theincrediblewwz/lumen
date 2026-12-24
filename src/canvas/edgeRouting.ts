@@ -2,6 +2,10 @@ import { bentGeometry, borderPoint, boxCenter, edgeGeometry, segmentHitsBox, typ
 
 export const EDGE_LABEL_MAX_WIDTH = 360;
 
+export function edgeCaptionWidth(label: string): number {
+  return Math.min(EDGE_LABEL_MAX_WIDTH, Math.max(...label.split('\n').map(line => Array.from(line).length)) * 14) + 16;
+}
+
 export function edgeLabelLines(label: string): string[] {
   const lines: string[] = [];
   for (const paragraph of label.split('\n')) {
@@ -76,7 +80,7 @@ export function routeBoardEdges(boxes: Map<string, Box>, edges: RoutingEdge[], s
       continue;
     }
     const lines = edgeLabelLines(edge.label);
-    const captionWidth = (Math.min(EDGE_LABEL_MAX_WIDTH, Math.max(...edge.label.split('\n').map(line => Array.from(line).length)) * 14) + 16) * scale;
+    const captionWidth = edgeCaptionWidth(edge.label) * scale;
     const gap = Math.max(b.x - a.x - a.w, a.x - b.x - b.w);
     const obstructed = [...boxes].some(([id, box]) => id !== edge.from && id !== edge.to
       && segmentHitsBox(normal.start, normal.end, box, 8 * scale));

@@ -64,6 +64,8 @@ pub enum Edit {
         headers: Option<Vec<String>>,
         widths: Option<Vec<u32>>,
         rows: Option<Vec<Vec<String>>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        row_keys: Option<Vec<String>>,
     },
     Row {
         action: RowAction,
@@ -115,6 +117,76 @@ pub enum Edit {
         remove: Option<bool>,
     },
 }
+/// Row keys live for one transaction only. A row move must not change the target.
+#[derive(Default)]
+pub(crate) struct RowBindings {
+    lists: std::collections::BTreeMap<
+        (String, String, String),
+        std::collections::BTreeMap<String, String>,
+    >,
+}
+
+impl RowBindings {
+    fn key(board: &BoardFile, node: &str) -> (String, String, String) {
+        (board.project_id.clone(), board.id.clone(), node.to_owned())
+    }
+
+    pub fn resolve(&self, board: &BoardFile, node: &str, edit: &mut Edit) -> Res<()> {
+        let row = match edit {
+            Edit::Row {
+                row_id: Some(r), ..
+            }
+            | Edit::Annotate {
+                row_id: Some(r), ..
+            }
+            | Edit::Cell { row_id: r, .. } => r,
+            _ => return Ok(()),
+        };
+        if row.starts_with('@') {
+            *row = self
+                .lists
+                .get(&Self::key(board, node))
+                .and_then(|keys| keys.get(row))
+                .ok_or("该清单没有这个批内行引用，请核对 rowKeys")?
+                .clone();
+        }
+        Ok(())
+    }
+
+    pub fn bind(&mut self, board: &BoardFile, node: &str, edit: &Edit) -> Res<()> {
+        let Edit::CreateList {
+            row_keys: Some(keys),
+            rows,
+            ..
+        } = edit
+        else {
+            return Ok(());
+        };
+        let created = board
+            .nodes
+            .iter()
+            .find(|n| n.id == node)
+            .and_then(|n| n.extra.get("checklist"))
+            .and_then(|list| list["rows"].as_array())
+            .ok_or("无法读取新建的清单")?;
+        valid(
+            created.len() == keys.len() && rows.as_ref().is_some_and(|r| r.len() == keys.len()),
+            "rowKeys 必须与 rows 逐行对应",
+        )?;
+        let mut bindings = std::collections::BTreeMap::new();
+        for (key, row) in keys.iter().zip(created) {
+            storage::safe_id(key.strip_prefix('@').ok_or("批内行引用必须以 @ 开头")?)?;
+            let id = row["id"].as_str().ok_or("缺少清单行 ID")?;
+            valid(
+                bindings.insert(key.clone(), id.to_owned()).is_none(),
+                "同一清单的 rowKeys 不能重复",
+            )?;
+        }
+        self.lists.insert(Self::key(board, node), bindings);
+        Ok(())
+    }
+}
+
 impl Edit {
     pub fn resolve(&mut self, resolve: impl Fn(&str) -> Res<String>) -> Res<()> {
         match self {
@@ -709,6 +781,7 @@ pub fn apply(root: &Path, b: &mut BoardFile, id: &str, edit: &Edit) -> Res<&'sta
             headers,
             widths,
             rows,
+            ..
         } => {
             valid(
                 !n.extra.contains_key("checklist")
@@ -1130,7 +1203,10 @@ pub fn preview(n: &BoardNode, edit: &Edit) -> String {
 }
 
 // In a copy, rows and ink get independent identities, with the same cell and document anchors.
-pub fn renew_anchors(node: &mut BoardNode, question: &str) -> Res<std::collections::BTreeMap<String,String>> {
+pub fn renew_anchors(
+    node: &mut BoardNode,
+    question: &str,
+) -> Res<std::collections::BTreeMap<String, String>> {
     let mut keys = std::collections::BTreeMap::new();
     let mut ids = std::collections::BTreeMap::new();
     if let Some(list) = node.extra.get_mut("checklist") {
@@ -1147,7 +1223,10 @@ pub fn renew_anchors(node: &mut BoardNode, question: &str) -> Res<std::collectio
             valid(m.is_object(), "批注格式无效")?;
             let next = storage::new_id("ink");
             let previous = m["id"].as_str().ok_or("批注标识缺失")?.to_owned();
-            valid(keys.insert(previous, next.clone()).is_none(), "原始批注 ID 重复")?;
+            valid(
+                keys.insert(previous, next.clone()).is_none(),
+                "原始批注 ID 重复",
+            )?;
             m["id"] = json!(next);
             if let Some(old) = m["cell"]["rowId"].as_str() {
                 m["cell"]["rowId"] = json!(ids.get(old).ok_or("批注缺失来源行")?);

@@ -5,6 +5,29 @@ const n = (id: string, w = 200): LayoutNode => ({ id, w });
 const de = (from: string, to: string): LayoutEdge => ({ from, to, directed: true });
 const ue = (from: string, to: string): LayoutEdge => ({ from, to, directed: false });
 
+describe('组合指令的排版', () => {
+  it('按输入的根顺序紧凑叠放三组横向分支，不受连线提交顺序影响', () => {
+    const roots = ['prep', 'watch', 'share'];
+    const nodes = roots.flatMap(id => [id, id + '1', id + '2'].map(id => ({ id, w: 180, h: 64 })));
+    const edges = roots.flatMap(id => [de(id, id + '1'), de(id + '1', id + '2')]).reverse();
+    const p = computeBoardLayout(nodes, edges, 'right', 'compact', { stackRoots: true, aspectRatio: 2.4 });
+    roots.forEach((root, i) => {
+      expect(p.get(root)).toEqual({ x: 0, y: i * 120 });
+      expect(p.get(root + '2')).toEqual({ x: 448, y: i * 120 });
+    });
+  });
+
+  it('按实测清单宽度和箭头名称留白，邻接无标注分支不受影响', () => {
+    const nodes = [{ id: 'list', w: 488, h: 215 }, n('task'), n('end')];
+    const edges = [{ ...de('list','task'), label: '提前准备' }, de('task','end')];
+    for (const stackRoots of [true, false]) {
+      const p = computeBoardLayout(nodes, edges, 'right', 'compact', { stackRoots });
+      expect(p.get('task')!.x - p.get('list')!.x - 488).toBeGreaterThanOrEqual(104);
+      expect(p.get('end')!.x - p.get('task')!.x - 200).toBeLessThan(100);
+    }
+  });
+});
+
 describe('computeTreeLayout', () => {
   it('空图返回空', () => {
     expect(computeTreeLayout([], []).size).toBe(0);

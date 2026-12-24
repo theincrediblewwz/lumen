@@ -29,6 +29,7 @@ struct LayoutIntent {
     node_ids: Option<Vec<String>>,
     direction: LayoutDirection,
     spacing: LayoutSpacing,
+    stack: bool,
     reason: String,
 }
 
@@ -51,6 +52,7 @@ pub(super) struct Draft<'a> {
     changes: Vec<Change>,
     destinations: Vec<Destination>,
     created_projects: BTreeSet<String>,
+    row_bindings: crate::ai_node::RowBindings,
     layouts: BTreeMap<BoardKey, LayoutIntent>,
     attachment_sources: BTreeMap<String, SourceBoard>,
 }
@@ -86,6 +88,7 @@ impl<'a> Draft<'a> {
             changes: Vec::new(),
             destinations: Vec::new(),
             created_projects: BTreeSet::new(),
+            row_bindings: Default::default(),
             layouts: BTreeMap::new(),
             attachment_sources: BTreeMap::new(),
         })
@@ -438,6 +441,7 @@ impl<'a> Draft<'a> {
                 node_ids,
                 direction,
                 spacing,
+                stack,
                 reason,
             } => {
                 let key = self.board_key(&board)?;
@@ -464,6 +468,7 @@ impl<'a> Draft<'a> {
                         node_ids,
                         direction,
                         spacing,
+                        stack,
                         reason,
                     },
                 );
@@ -677,6 +682,7 @@ impl<'a> Draft<'a> {
                 reserved,
                 direction: intent.direction,
                 spacing: intent.spacing,
+                stack: intent.stack,
                 reason: intent.reason,
                 documents: previews,
             });

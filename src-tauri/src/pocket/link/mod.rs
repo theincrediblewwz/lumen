@@ -14,6 +14,7 @@ use std::{
 mod assets;
 pub(crate) mod center;
 mod changes;
+mod creation;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -87,6 +88,11 @@ struct Device {
     channel: Channel,
     paused: bool,
     boards: Map<String, Grant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<creation::Destination>,
+    // Keep the ID after unsharing/deletion. A retry must never restore a grant.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    created: Map<String, String>,
     last: i64,
 }
 #[derive(Default, Serialize, Deserialize)]
@@ -168,11 +174,12 @@ impl State {
     }
 }
 
-struct Catalog(Map<String, (String, String, st::BoardMeta)>);
+struct Catalog(Map<String, (String, String, st::BoardMeta)>, st::IndexFile);
 impl Catalog {
     fn read(root: &Path) -> Res<Self> {
         let mut map = Map::new();
-        for p in st::read_index(root)?.projects {
+        let index = st::read_index(root)?;
+        for p in &index.projects {
             st::safe_id(&p.id)?;
             checked(root, &format!("{}/project.json", p.id))?;
             for b in st::read_project(root, &p.id)?.boards {
@@ -185,7 +192,7 @@ impl Catalog {
                 }
             }
         }
-        Ok(Self(map))
+        Ok(Self(map, index))
     }
     fn load(&self, root: &Path, b: &str) -> Res<st::BoardFile> {
         let (p, _, _) = self.0.get(b).ok_or("白板已移除，不从设备自动重建")?;
@@ -223,16 +230,10 @@ fn exchange_on(root: &Path, device: &str, q: &Value, mode: Option<Channel>) -> R
     }
     let catalog = Catalog::read(root)?;
     if op == "hello" {
-        let boards = peer
-            .boards
-            .iter()
-            .map(|(b, g)| {
-                json!({"id":b,"grant":g.token,"accepted":g.accepted,
-            "name":catalog.0.get(b).map(|v|&v.2.name),"available":catalog.0.contains_key(b),
-            "ack":g.ack,"seq":g.seq})
-            })
-            .collect::<Vec<_>>();
-        return Ok(json!({"v":2,"caps":CAPS,"boards":boards}));
+        return Ok(creation::hello(peer, &catalog));
+    }
+    if op == "create_board" {
+        return creation::create(root, &mut s, &catalog, device, q);
     }
     let b = id(q, "board")?;
     let grant = s.grant(device, b, q)?;

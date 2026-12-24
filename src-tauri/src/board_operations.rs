@@ -638,6 +638,7 @@ fn apply_full_at(
     let mut edges = 0usize;
     let mut total = 0usize;
     let mut refs = BTreeMap::<String, String>::new();
+    let mut row_bindings = crate::ai_node::RowBindings::default();
     let mut files = BTreeMap::new();
     let mut presentation = PresentationChanges::default();
     let mut presents = false;
@@ -748,8 +749,10 @@ fn apply_full_at(
                 let id = resolve(node_id, &refs)?;
                 let mut edit = change.clone();
                 edit.resolve(|key| resolve(key, &refs))?;
+                row_bindings.resolve(&board, &id, &mut edit)?;
                 let before = board.edges.len();
                 let action = crate::ai_node::apply(root, &mut board, &id, &edit)?;
+                row_bindings.bind(&board, &id, &edit)?;
                 edges += board.edges.len().saturating_sub(before);
                 edited.insert(id);
                 if !actions.contains(&action) { actions.push(action); }
@@ -1503,13 +1506,15 @@ mod tests {
             {"type":"create_node","reference":"t","title":"重试重试"},
             {"type":"create_node","reference":"l","title":"进度"},
             {"type":"edit_node","nodeId":"t","change":{"kind":"task","done":true}},
-            {"type":"edit_node","nodeId":"l","change":{"kind":"create_list","rows":[["9:00","🖌校稿","明天"]]}},
+            {"type":"edit_node","nodeId":"l","change":{"kind":"create_list","rows":[["9:00","🖌校稿","明天"]],"rowKeys":["@early"]}},
+            {"type":"edit_node","nodeId":"l","change":{"kind":"cell","rowId":"@early","column":2,"hot":true}},
             {"type":"edit_node","nodeId":"l","change":{"kind":"appearance","fontFamily":"serif","fontSize":19,"backgroundColor":"#164430","backgroundEffect":"water","listStyle":3}},
             {"type":"edit_node","nodeId":"t","change":{"kind":"heat_label","name":"待核对","color":"#e30011","fontSize":20}}
         ])).unwrap();
         let t = &first["nodes"]["t"];
         let l = &first["nodes"]["l"];
         let list = &first["board"]["nodes"][1];
+        assert_eq!(list["checklist"]["rows"][0]["cells"][2]["hot"], true);
         assert_eq!(list["w"], 908.0);
         assert_eq!(list["appearance"]["fontSize"], 19);
         assert_eq!(first["board"]["nodes"][0]["done"], true);

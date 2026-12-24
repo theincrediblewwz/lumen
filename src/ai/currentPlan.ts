@@ -96,7 +96,8 @@ export class CurrentPlan {
           applied: true,
           changeCount: receipt.changeCount,
           refreshed,
-          message: '已保存，请重新查阅最新 ID 和版本。',
+          ...(snapshot && refreshed ? { nodeCount: snapshot.nodes.length, edgeCount: snapshot.edges.length } : {}),
+          message: '本批操作已保存。若还有后续操作，先查询新 ID 和版本。',
         });
         if (callId) this.receipts.set(callId, output);
         applied(receipt, snapshot);

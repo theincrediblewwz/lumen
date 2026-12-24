@@ -136,6 +136,8 @@ pub(super) enum Operation {
         node_ids: Option<Vec<String>>,
         direction: LayoutDirection,
         spacing: LayoutSpacing,
+        #[serde(default)]
+        stack: bool,
         reason: String,
     },
     AddMarkdown {

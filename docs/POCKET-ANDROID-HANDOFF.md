@@ -1,15 +1,60 @@
 # 随手记 Android 对接清单
 
-Mac 0.4.51 已提供 [lumen2 协议、字段表与完整示例](DEVICE-SYNC-v2.md)。对照 [pocket-android-mac 的原生工程](https://github.com/theincrediblewwz/lumen/tree/a0ba35e/pocket-android) 0.7.0。只改 pocket-android。保留 lumen1 投递和离线资料包，旧设备不自动获得任何原白板的权限。
+Mac 0.4.54 已支持按设备授权的普通白板创建。本文核对 [pocket-android-mac 的 Kotlin 客户端 0.8.0](https://github.com/theincrediblewwz/lumen/tree/308b2b7/pocket-android)。安卓的改动请在 `pocket-android` 完成。已有板的双向增量、断点传图和配对应继续复用。唯一新增的远程操作是 [create_board](DEVICE-SYNC-v2.md#从手机新建普通白板)。
 
-## 建议接入顺序
+## 先区分两种入口
 
-1. 在 Scan.kt 和 Ticket.kt 按 v 分流。lumen1 继续走原来的扫码发送。新增 DeviceTicket 与 DeviceTransport，解析 lumen2 的 scope、transport、host、port、id、key 和能力。只向所选通道的有效私网地址建立连接。扫码后在手机生成 32 字节随机设备密钥，保存在 Android Keystore 保护的存储中。使用 [Kotlin/JVM 参考探针](../scripts/DeviceProtocolProbe.kt) 的帧格式、方向密钥、AAD 和完整读取方式。pair 后显示六位校验码，两边确认一致再批准。不要持久化二维码密钥。
-2. 为 LocalStore.kt 和 Book.kt 增加事务性映射，按配对 scope、设备 id、board、grant 区分。本地本子保留自己的 ID，关联远端 ID，不按名称合并。在 hello 返回清单里选板，显示名称与接收提示。用户确认后才 accept，首次 pull 暂存所有分页和依赖，校验并提交成功再 ack。权限取消或 grant 更换时停止同步，保留本地未发稿并重新确认。不得自动清空或重新推送旧副本。
-3. 在 Record.kt、NodeLook.kt、Checklist.kt、Event.kt 与 CanvasBoard.kt 跟踪每次增删改、拖动结束、缩放节点宽度、连线、勾选、排序、标签修改。正文对应 title，坐标为画布逻辑坐标，保留 w、check、done、行 ID、appearance、heatLabel 与 reminder。lumen1 保持 styleReset，lumen2 只提交实际编辑的字段，按协议显式清除。缺省值和未支持的字段保持原状。设备本地调度通知。
-4. 在 PhotoArchive.kt 外增加按 SHA-256 的缓存，按 offset 断点 put/get，下载到临时文件校验后再原子替换。Mac 发来的附件、批注关联、复杂清单和未知字段必须保留，不能把不可编辑内容回传为空列表。MacPackage.kt 只负责备份或导入副本，千万不要把导入资料包当作已配对白板。
-5. 新增串行的 SyncWorker。在线且用户允许时做 hello、拉取、上传、再次拉取与 ack，空闲使用 wait 等待电脑唤醒，手动立即同步打断等待。暂停时不重连。后台按系统限制使用 WorkManager 或用户可见服务。每块板持久化合并基线、下载游标、未发变更、在途批次、待传附件。每一批先本地落盘再 push。断线后指数退避并加抖动，优先重发完全相同的在途批次。超时不能跳过 seq。不要把远端应用产生的更新再次加入发件箱。
-6. 本地有未上传编辑时保留原 base 及本地副本，避免 pull 改成新 base 后覆盖 Mac 端并改。冲突提示“请在电脑上核对”，返回的冲突 ID 与本机稿关联。Mac 解决后拉取最新版本，保留可找回的手机稿。墓碑需要和 rev 一起保存，不能因断线或重复投递复活。解除配对后清理设备凭据，保留用户数据。
+|手机用户的意图|实现|
+|---|---|
+|把本地笔记建成一块新的 Mac 白板|显示 hello 返回的唯一允许位置，预览并确认后发 create_board，保存返回的 board，再进行首次合并。|
+|把本地笔记并入一块已授权的 Mac 白板|用 hello 中用户选中的 id 和 grant，直接走首次合并。不要调用 create_board。|
+|照旧接收一块 Mac 白板|沿用现有 accept 和新建副本流程。|
+
+## 在 0.8.0 上增加的代码
+
+1. **DeviceWire.kt**。保持原六项 `capabilities` 和 `checkCaps`。当前 `DeviceApi.hello()` 只返回列表，另加一个返回完整结果的方法，让现有调用仍可取 boards。功能开关取自响应 `caps` 中的 `create_board`，再确认 `creation.target` 和 `creation.name` 可用。旧 Mac 缺字段时隐藏入口。无需更改二维码或加密帧。
+2. **DeviceHub.kt**。增加「在 Mac 新建」和「绑定已有白板」。列出授权位置、手机白板、Mac 目标、节点和附件数量，明确这会继续双向同步。拒绝没有权限、已绑定别处、正在编辑、未处理草稿或已在发送中的板。只允许普通白板之间首次合并。文档白板继续走专用投影。
+3. **Book.kt、LocalStore.kt、DeviceSync.kt**。网络发送前将创建意图持久化，含 scope、设备 id、当前 target、不可变的本地白板 uid、名称和源版本。用现有 persist 和 epoch 保护，按设备和本地 ID 串行。不要在重试时生成新 ID。收到结果后保存 `(scope,device,localId) ↔ (board.id,grant)` 和阶段。不要把令牌和帧写入日志。
+4. **DeviceRound.kt、DeviceProjection.kt**。先建立远端单独的暂存副本，再做下述首次合并。不改变一般同步轮次中的重试、撤销、墓碑或批注冲突逻辑。
+5. **DeviceFiles.kt**。沿用 sha256、put/get 分片、附件校验和不可用时的保留机制。同步未完成前保留两份原稿的附件引用，缺图不能推断为移除。
+
+### 调用片段
+
+```kotlin
+// intent 必须已落盘。api.call 负责在原通道上发送 v 和六项必需能力。
+val result = api.call(deviceRequest("create_board")
+    .put("target", intent.getString("target"))
+    .put("localId", deviceId(intent.getString("localId")))
+    .put("name", intent.getString("name")))
+val offer = result.getJSONObject("board")
+require(offer.getBoolean("available"))
+require(offer.getString("localId") == intent.getString("localId"))
+deviceId(offer.uid)
+deviceId(offer.getString("grant"))
+// 在向用户确认关联前只暂存 offer，不得直接替换本地白板。
+```
+
+请求样例及完整的 accept、pull、ack、push 见[协议](DEVICE-SYNC-v2.md)。以下两行是相同请求第一次成功并丢失回执后，按原 ID 重发的结果。
+
+```json
+{"op":"create_board","v":2,"caps":["delta","tombstone","sha256","graph","markdown","appearance"],"target":"0123456789abcdef0123456789abcdef","localId":"book_123","name":"观鸟记录"}
+{"ok":true,"result":{"created":false,"board":{"id":"b_abc","name":"观鸟记录","localId":"book_123","available":true,"grant":"abcd","accepted":false,"ack":0,"seq":0},"head":1}}
+```
+
+## 首次合并已有内容
+
+现有协议足够。0.8.0 的 `newReplica` 总是分配随机 local，`DeviceRound.exchange` 要求首次没有 base 时 local 为空。`DeviceProjection.changes` 会把 base 中有、当前没有的对象编成删除。因此不要只把 local 改为已有板 ID 再直接运行同步。
+
+1. 固定并保留本地快照 L 与版本。用户确认接收后，以新建的暂存 link、空 local 走现有 accept 和分页 pull，下载校验素材并得到远端投影 R。已存在 link、历史 seq、ack 或 flight 时优先恢复原持久化状态，不能用新副本冒充旧游标。缺失历史状态时停止并提示检查，必要时由 Mac 重新授权。
+2. 暂存 R、rows、cursor、ids 和 grant，先不替换 L。展示双方节点、连线、附件和冲突差异。以 R 为基线构造合并稿 M，保留全部远端对象和顺序，再追加本地独有对象。没有共同历史的同名记录独立保留，不能按标题去重。检查远端 ID、本地 ID、行 ID、连线 ID 与全部墓碑。冲突时保留双方，给追加的副本分配新的稳定 ID 并重映射端点、父子关系和关联附件。写入映射及后续重试必须用同一批 ID。
+3. 用户取消时保留原稿和可恢复记录，不发 push，不主动删除已在 Mac 建好的板。确认前重新检查 L 版本、grant 和远端 head。有变化则刷新预览。确认后让 R 和 M 的 local 都指向原本地 uid，link.base 仍为 R，按投影方向保存远端到本地的 ids。以一个持久化事务保存原稿备份、M、link、rows、cursor、授权和待发送状态。成功落盘后才 ack。
+4. 由现有 `changes(M)` 计算相对 R 的增量，首次只允许新项 `base:0`，禁止 delete、覆盖旧对象、改整板排序或重命名。先节点后边，贴图先 put，沿用 flight、seq 和批次持久化。再次 pull 并核对两边，任何冲突都留存双方。首次完成后进入正常自动同步，才允许用户后续的显式编辑与删除。
+
+## 异常恢复
+
+- 断线或回执丢失时先 hello，查同一设备的 `boards[].localId`，核对 grant 后恢复。找不到且目标仍有效，重发原创建意图。`created:false` 仍是成功。不要把 head 当作已拉取的 cursor。
+- `CREATE_DISABLED` 或 `TARGET_CHANGED` 需停止自动建板，刷新后让用户确认新位置。`BOARD_REVOKED` 或 `BOARD_UNAVAILABLE` 需保留本地副本并回 Mac 检查，不另建板。`BOARD_LIMIT` 需在 Mac 减少范围。`INVALID_CREATE` 需修正输入。暂停、断开配对或 grant 改变时沿用 updateOffers 的失效处理，保留冲突稿。
+- 身份依据配对和稳定 ID。重新配对不能推断旧关系，优先引导用户重新选择原板。
 
 ## 联调验收
 
@@ -24,7 +69,10 @@ Mac 0.4.51 已提供 [lumen2 协议、字段表与完整示例](DEVICE-SYNC-v2.m
 |大图中断、多图去重、附件和批注|断点恢复，按摘要校验，未支持字段与 Mac 批注保持完整|
 |离线并改与删除|可以逐项核对双方，保留本机或采用手机，可恢复删除，旧手机不复活节点|
 |回退验证|0.7 的单向随手记和资料包继续可用，知识库与对话未改变|
+|关权限、授权空项目、两个同名项目|只有指定的项目可新建，手机看不到兄弟目录或其他板|
+|发出后断网、杀进程、重发、关闭授权、删除原板|同一手机白板只有一个原板 ID，不补授权，不复活|
+|两端非空，重名节点、照片和连线|确认后两份原稿均有备份，无删除，关联正确，取消时原稿保持不变|
 
 ## 当前证据
 
-Mac 侧已在隔离资料库进行 Rust 用例、WebKit 界面检查与独立 Kotlin/JVM 客户端到 Rust 的本机加密连接测试。0.7 源码的旧通道在同机局域网地址上测试。探针按 scripts/DeviceProtocolProbe.kt 中的类名编译，设置 LUMEN_JVM_PROBE_CP 为生成目录和 Kotlin、JSON 依赖的类路径后运行 cargo test --manifest-path src-tauri/Cargo.toml jvm_probe_if_configured -- --nocapture。未设置时该探针不连接。仍需安卓端实现以上新通道，并在真实手机上完成两种网络、扫码、密钥重启、后台调度及故障恢复验收。
+本轮对照 Android 0.8.0 源码，Mac 侧通过隔离资料库的原生事务、协议和 WebKit 交互测试。WebKit 使用模拟设备，原生用例包含提交前中断恢复和提交后回执丢失。尚未在实体手机和 Mac 上联调新建、绑定及两种网络。新增入口仍需 Android 实现。

@@ -11,6 +11,7 @@ type BoardLayout = {
   name: string;
   direction: LayoutDirection;
   spacing: LayoutSpacing;
+  stack?: boolean;
   reason: string;
   edges: BoardEdge[];
 };
@@ -33,6 +34,7 @@ export async function measureWorkspaceLayout(job: LayoutJob, host: HTMLElement, 
   const { projectId, boardId, nodes, edges, direction, spacing } = job;
   const sizes = await measureNodes(host, nodes, projectId, boardId, signal, progress, { appearance: job.appearance ?? undefined, documents: job.documents, scope });
   return { projectId, boardId, nodes: placeMeasuredNodes(nodes, edges, sizes, direction, spacing, job.reserved, {
+    stackRoots: job.stack,
     aspectRatio: window.innerWidth / Math.max(1, window.innerHeight),
   }) };
 }

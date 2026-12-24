@@ -335,6 +335,50 @@ fn native_transaction_reverts_created_files_and_removals_together() {
 }
 
 #[test]
+fn checklist_row_aliases_follow_moves_and_never_escape_a_list_or_transaction() {
+    let lib = Library::new();
+    let project = storage::create_project(&lib.0, "演练").unwrap();
+    let b = storage::create_board(&lib.0, &project.id, "周末").unwrap();
+    let path = storage::board_file(&lib.0, &project.id, &b.id);
+    let before = fs::read(&path).unwrap();
+    let board = json!({"projectId":project.id,"boardId":b.id});
+    let ops = json!([
+        {"op":"create_node","key":"@list","board":board,"fields":{"title":"分工"}},
+        {"op":"create_node","key":"@task","board":board,"fields":{"title":"借望远镜"}},
+        {"op":"edit_node","board":board,"nodeId":"@list","change":{"kind":"create_list","headers":["备注"],"rows":[["集合"],["带望远镜"]],"rowKeys":["@a","@b"]}},
+        {"op":"edit_node","board":board,"nodeId":"@list","change":{"kind":"row","rowId":"@b","action":"move","index":0}},
+        {"op":"edit_node","board":board,"nodeId":"@list","change":{"kind":"row","rowId":"@a","action":"update","done":true}},
+        {"op":"edit_node","board":board,"nodeId":"@list","change":{"kind":"annotate","source":"cell","rowId":"@b","column":0,"quote":"望远镜","connectTo":"@task","label":"提前准备"}}
+    ]);
+    for keys in [json!(["@a","@a"]), json!(["@a"]), json!(["@a","bad"])] {
+        let mut bad = ops.clone();
+        bad[2]["change"]["rowKeys"] = keys;
+        assert!(stage(&lib,bad).is_err());
+    }
+    let mut wrong = ops.clone();
+    wrong[4]["nodeId"] = json!("@task");
+    assert!(stage(&lib,wrong).is_err());
+    let prepared = stage(&lib,ops).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let applied = commit_at(&lib.0, &prepared).unwrap();
+    let saved = storage::load_board(&lib.0, &project.id, &b.id).unwrap();
+    let list = &saved.nodes[0];
+    let rows = &list.extra["checklist"]["rows"];
+    assert_eq!(rows[1]["done"], true);
+    assert_eq!(rows[0]["done"], false);
+    assert_ne!(rows[0]["id"], "@b");
+    let mark = &list.extra["marks"][0];
+    assert_eq!(mark["cell"]["rowId"], rows[0]["id"]);
+    assert_eq!(mark["offset"], 1);
+    assert_eq!(saved.edges[0].to, saved.nodes[1].id);
+    assert!(stage(&lib,json!([
+        {"op":"edit_node","board":board,"nodeId":list.id,"change":{"kind":"row","rowId":"@b","action":"update","done":true}}
+    ])).is_err());
+    undo_at(&lib.0,&applied.id).unwrap();
+    assert_eq!(fs::read(&path).unwrap(),before);
+}
+
+#[test]
 fn node_edits_are_scoped_previewed_and_reversible() {
     let lib = Library::new();
     let folder = storage::create_project(&lib.0, "工作区节点").unwrap();

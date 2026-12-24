@@ -340,7 +340,7 @@ fn handle(app: &tauri::AppHandle, mut socket: TcpStream, scope: &str, mode: Chan
             return Ok(json!({"sync":true}));
         }
         let apply = || disk(scope, |root| exchange_on(root, id, &request, Some(mode)));
-        if request["op"] == "push" {
+        if matches!(request["op"].as_str(), Some("push" | "create_board")) {
             edit(app, apply)
         } else {
             apply()

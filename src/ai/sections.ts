@@ -74,7 +74,25 @@ function changedLines(before: string, after: string) {
     end++;
     tail++;
   }
+  if (before[end - 1] === '\r' && before[end] === '\n') {
+    end++;
+    tail++;
+  }
   return bytePatch(before, { start, end, replacement: after.slice(start, tail) });
+}
+
+// A replacement often comes back as bare prose. Keep the surrounding Markdown
+// separators, without trimming indentation, hard breaks or intentional extra lines.
+function spacedBody(body: string, example: string) {
+  const value = editorText(body);
+  const sample = editorText(example);
+  if (!value.trim() || !sample.trim()) return value;
+  const count = (s: string) => s.split('\n').length - 1;
+  const leading = (s: string) => count(s.slice(0, s.length - s.trimStart().length));
+  const trailing = (s: string) => count(s.slice(s.trimEnd().length));
+  const prefix = Math.max(0, leading(sample) - leading(value));
+  const suffix = Math.max(0, trailing(sample) - trailing(value));
+  return '\n'.repeat(prefix) + value + '\n'.repeat(suffix);
 }
 
 function heading(input: unknown) {
@@ -121,7 +139,8 @@ export function compileSections(board: BoardFile, operations: Fields[]) {
       if (!section.level && op.title !== undefined) throw Error('文档前言没有独立标题');
       if (op.body !== undefined && typeof op.body !== 'string') throw Error('正文必须为 Markdown 字符串');
       const title = op.title === undefined ? item.title : heading(op.title);
-      const body = op.body ?? sectionBody(source, section);
+      const oldBody = sectionBody(source, section);
+      const body = op.body === undefined ? oldBody : spacedBody(op.body, oldBody);
       const patch = editSection(source, outline, section, title, body);
       if (!patch) throw Error('本节内容没有变化');
       item.raw = patch.replacement;
@@ -138,7 +157,9 @@ export function compileSections(board: BoardFile, operations: Fields[]) {
       // A document may skip heading levels. Match the next sibling so it stays a sibling.
       const neighbor = parts[at]?.parent === parent ? parts[at] : parts.find((p) => p.parent === parent);
       const level = neighbor?.level ?? up.level + 1;
-      const body = editorText(op.body ?? '').replaceAll('\n', eol);
+      const example = outline.byId.get(neighbor?.id ?? parent);
+      const sample = example && example.level ? sectionBody(source, example) : '';
+      const body = spacedBody(op.body ?? '', sample).replaceAll('\n', eol);
       parts.splice(at, 0, {
         id: 'added-' + changes.length,
         parent,

@@ -1,6 +1,6 @@
 # Lumen 设备同步协议 lumen2
 
-Mac 0.4.51，面向原生随手记下一版。Android 0.7.0（a0ba35e）只实现了 lumen1 和离线资料包。本文描述 Mac 已实现的端点，手机实现与实机验收另见 [安卓对接说明](POCKET-ANDROID-HANDOFF.md)。
+Mac 0.4.54。Android 0.8.0（308b2b7）现已支持已授权白板的双向增量同步。手机主动新建和本地旧板的首次合并尚需安卓接入，见[安卓对接说明](POCKET-ANDROID-HANDOFF.md)。
 
 ## 边界与数据归属
 
@@ -34,11 +34,12 @@ Mac 是局域网或 Tailscale 内的协调端。手机发起连接，Mac 不要�
 
 ## 同步顺序
 
-手机所有本地记录按 (scope, device, board, grant) 隔离。下表省略每次必带的 v 和 caps。除 pair、hello、wait 外，每个请求还要带 board 和 grant。
+手机所有本地记录按 (scope, device, board, grant) 隔离。下表省略每次必带的 v 和 caps。除 pair、hello、wait、create_board 外，每个请求还要带 board 和 grant。
 
 |op|请求补充字段|结果与行为|
 |---|---|---|
 |hello|无|v、caps、boards，每板含 id、name、available、grant、accepted、ack、seq。缺席、停用、授权改变时停止旧队列，保留本地副本|
+|create_board|target、localId、name|创建或查回原白板，返回 created、board 和 head。只在本设备已获新建权限时可用|
 |accept|无|用户预览该板并确认后调用，返回 head。首次复制到新空间，不允许直接覆盖同名旧稿|
 |pull|after，首次 0|返回 head、cursor、rows，最多 256 条。按 cursor 续拉至 head。每行是该对象当前状态，允许跨版本跳号|
 |get|sha256、offset|按摘要下载该板仍可达的内容，返回 sha256、size、offset、bytes|
@@ -69,6 +70,52 @@ Mac 预览会显示白板、节点、连线和文档数，确认时重验白板�
 board.order 是当前全部节点的 ID 数组，排序变化时提交。父子关系用有向边表示，存在多个入边或环时保留完整图，禁止随意选父级。手机三列清单一次更新整表，行 ID 保持不变。listReadOnly 表示复杂清单只读，Mac 保留自定义列、单元格图片和批注。reminder 为至多 8192 字节的 JSON 对象或 null，各端独立调度，Mac 当前仅保存元数据。
 
 文档白板使用单个 kind 为 document 的对象，id 等于 board。data 含 name 及 text，超过 128 KiB 时用 body 摘要代替。set 只传 text 或已上传的 body 对象。Mac 写入可编辑稿，保留原始 Markdown 和视图属性。不会把自由白板转换为文档白板。
+
+## 从手机新建普通白板
+
+### 授权与身份
+
+在 Mac「设备同步 → 对应手机 → 手机新建白板」选一个项目并确认。每台手机默认关闭。授权仅允许在这个项目下新建普通白板，不包括读取项目、子项目或任何旧板。手机拿到项目显示名和不透明的 `target`，没有项目 ID、目录路径或其他项目列表。关闭权限、换项目或原项目消失后不能再沿用原目标。原有白板的同步权限由「同步范围」单独管理。
+
+`hello.result.caps` 含可选项 `create_board` 表示 Mac 支持。请求仍使用原六项必需能力。没有此能力、`creation` 缺失或为 null 时不展示新建入口，也不要调用旧收件箱替代。以下 JSON 每行是一个完整的请求或响应，凭据为示意值。
+
+```json
+{"v":2,"caps":["delta","tombstone","sha256","graph","markdown","appearance"],"op":"hello"}
+{"ok":true,"result":{"v":2,"caps":["delta","tombstone","sha256","graph","markdown","appearance","create_board"],"creation":{"name":"课堂随记","target":"0123456789abcdef0123456789abcdef"},"boards":[]}}
+{"v":2,"caps":["delta","tombstone","sha256","graph","markdown","appearance"],"op":"create_board","target":"0123456789abcdef0123456789abcdef","localId":"book_123","name":"观鸟记录"}
+{"ok":true,"result":{"created":true,"board":{"id":"b_abc","localId":"book_123","grant":"abcd","name":"观鸟记录","available":true,"accepted":false,"ack":0,"seq":0},"head":1}}
+```
+
+- 手机先向用户展示本地白板、目标电脑和项目，确认后持久保存创建意图。`localId` 必须是这块手机白板持久的 ID，1 至 128 个 ASCII 字母、数字、下划线或连字符。`name` 去除首尾空白后为 1 至 120 个 Unicode 码点，不含控制字符，只在首次创建时使用。请求不能带路径、项目 ID、白板 ID、grant 或内容。
+- Mac 验证配对身份、暂停状态、网络通道和当前 target。在资料库的写入锁内创建空白板，项目索引、board.json、设备授权、初始版本记录和映射由同一事务落盘。创建不会给其他设备授权。
+- 幂等键为 `(scope, device, localId)`，以当前配对身份为界，名称不参与匹配。更名、重试、重启都不会重建或重命名原板。响应里的 `board` 与 hello 的单个授权项相同。`head` 是已记录的版本头，不能当作手机已经持久化的游标。后续仍须走正常的 accept、pull、ack、put、push。
+- 回执丢失先重新 hello。仅向本设备返回的创建项含 `localId`。按 ID 找到它后恢复绑定，或重发相同请求。已有映射返回 `created:false` 及当前授权状态。不得把 seq、ack 或手机现有队列清零。target 失效时即便曾经创建过，也先从 hello 查仍获授权的板。撤销白板授权或删除原板后保留映射，重发不会恢复授权或复活原板。重新配对属于新身份，必须由用户重新核对既有白板。
+- 创建只建立空板与独立授权。即使手机先前有内容，也要先获取这块板的当前投影，核对后做并集。详见[安卓接入与首次合并](POCKET-ANDROID-HANDOFF.md)。已有白板之间的绑定直接复用该流程，无需 create_board。
+
+```json
+{"ok":true,"result":{"created":false,"board":{"id":"b_abc","localId":"book_123","grant":"abcd","name":"观鸟记录","available":true,"accepted":false,"ack":0,"seq":0},"head":1}}
+{"v":2,"caps":["delta","tombstone","sha256","graph","markdown","appearance"],"op":"accept","board":"b_abc","grant":"abcd"}
+{"ok":true,"result":{"head":1}}
+{"v":2,"caps":["delta","tombstone","sha256","graph","markdown","appearance"],"op":"pull","board":"b_abc","grant":"abcd","after":0}
+{"ok":true,"result":{"head":1,"cursor":1,"rows":[{"kind":"board","id":"b_abc","rev":1,"deleted":false,"data":{"name":"观鸟记录","order":[]}}]}}
+{"v":2,"caps":["delta","tombstone","sha256","graph","markdown","appearance"],"op":"ack","board":"b_abc","grant":"abcd","cursor":1}
+{"ok":true,"result":{"ack":1}}
+{"v":2,"caps":["delta","tombstone","sha256","graph","markdown","appearance"],"op":"push","board":"b_abc","grant":"abcd","seq":1,"changes":[{"kind":"node","id":"mobile_1","base":0,"set":{"title":"带望远镜","x":80,"y":80,"check":true,"done":false}}]}
+{"ok":true,"result":{"seq":1,"head":3,"conflicts":[]}}
+```
+
+### 新建请求失败
+
+例如 `{"ok":false,"error":"TARGET_CHANGED 新建位置已失效，请重新确认"}`。新建错误按 error 的第一个空格前的标识处理。未识别的错误保留本地原稿和待发送记录。
+
+|错误|手机动作|
+|---|---|
+|CREATE_DISABLED、TARGET_CHANGED|刷新 hello，停止自动重试。显示新位置并重新征得用户确认。|
+|INVALID_CREATE|检查名称、稳定 ID 和请求字段，不通过更换 ID 绕过。|
+|BOARD_REVOKED、BOARD_UNAVAILABLE|停止发送，提示电脑用户检查原板和授权。不要创建副本代替。|
+|BOARD_LIMIT|该手机已有 256 块授权板。由 Mac 用户调整范围。|
+|断线、编辑器忙、未收到回执|保留创建意图并退避。重连后先 hello，仍有效时按原幂等键重试。|
+|暂停、通道改变、解除配对|停止旧会话，保留本地数据。重新授权后核对新的 grant，不复用旧队列。|
 
 ## 附件
 

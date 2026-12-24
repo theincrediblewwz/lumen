@@ -55,11 +55,13 @@ impl Draft<'_> {
                 let key = self.board_key(&board)?;
                 let id = self.resolve(&node_id)?;
                 change.resolve(|key| self.resolve(key))?;
+                self.row_bindings.resolve(&self.boards[&key].board, &id, &mut change)?;
                 let old = self.node(&key, &id)?;
                 let location = self.node_trail(&key, old);
                 let before = crate::ai_node::preview(old, &change);
                 let root = self.root;
                 let action = crate::ai_node::apply(root, self.board_mut(&key), &id, &change)?;
+                self.row_bindings.bind(&self.boards[&key].board, &id, &change)?;
                 let after = crate::ai_node::preview(self.node(&key, &id)?, &change);
                 self.check_nodes.insert((key, id));
                 self.record(

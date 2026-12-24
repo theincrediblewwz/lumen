@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, ArrowLeftRight, Check, ChevronRight, FileText, Inbox, Layers, Network, Pause, Play, Plus, RefreshCw, Smartphone, Trash2, Wifi, X } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, Check, ChevronRight, FileText, Folder, FolderPlus, Inbox, Layers, Network, Pause, Play, Plus, RefreshCw, Smartphone, Trash2, Wifi, X } from 'lucide-react';
 import { useModalFocus } from './useModalFocus';
 import './device-center.css';
 
 type NetworkMode = 'tailscale' | 'lan';
 type Board = { id:string; folder:string; name:string; markdown:boolean };
-type Peer = { id:string; name:string; transport:NetworkMode; paused:boolean; online:boolean; last:number;
+type Destination = { id:string; path:string };
+type Peer = { destination?:string|null; destinationName?:string|null; id:string; name:string; transport:NetworkMode; paused:boolean; online:boolean; last:number;
   boards:string[]; pending:number; unaccepted:number };
 type Trash = { board:string; key:string; rev:number; title:string };
 type Conflict = Omit<Trash,'title'> & {id:string; device:string; reason:string; mac:unknown; phone:unknown};
@@ -43,7 +44,7 @@ function Transport({value,onChange}:{value:NetworkMode;onChange:(value:NetworkMo
   </div>;
 }
 
-type View = 'home'|'pair'|'boards'|'remove'|'conflict'|'trash';
+type View = 'home'|'pair'|'destination'|'boards'|'remove'|'conflict'|'trash';
 const fieldNames:Record<string,string>={title:'正文',text:'文档',x:'横坐标',y:'纵坐标',w:'宽度',appearance:'外观',color:'颜色',check:'待办',done:'已完成',heatLabel:'热力名称',checklist:'清单',reminder:'提醒',from:'起点',to:'终点',label:'连线名',directed:'有方向',docs:'附件',order:'顺序',body:'文档附件'};
 function differences(c:Conflict) {
   const mac=c.mac as Record<string,unknown>|null;
@@ -68,6 +69,8 @@ export function DeviceCenter({scope,close,inbox}:{scope:string; close:()=>void; 
   const [notice,setNotice]=useState('');
   const [selection,setSelection]=useState<string[]>([]);
   const [filter,setFilter]=useState('');
+  const [projects,setProjects]=useState<Destination[]>([]);
+  const [destination,setDestination]=useState<string|null>(null);
   const [preview,setPreview]=useState<Preview>();
   const [conflict,setConflict]=useState<Conflict>();
   const session=useRef('');
@@ -116,13 +119,30 @@ export function DeviceCenter({scope,close,inbox}:{scope:string; close:()=>void; 
     setSelection(d.boards.filter(key=>snapshot?.boards.some(b=>b.id===key)));
     setId(d.id);setView('boards');setFilter('');setPreview(undefined);
   };
+  async function chooseDestination(d:Peer) {
+    const current=++serial.current;
+    setBusy(true);setNotice('');setError('');
+    try {
+      const available=await call<Destination[]>(scope,'destinations');
+      if(!alive.current||serial.current!==current)return;
+      setProjects(available);
+      setDestination(d.destination??null);
+      setId(d.id);setFilter('');setView('destination');
+    } catch(e) {
+      if(alive.current&&serial.current===current)setError(String(e));
+    } finally {
+      if(alive.current&&serial.current===current)setBusy(false);
+    }
+  }
+  const matches=projects.filter(p=>p.path.toLowerCase().includes(filter.trim().toLowerCase()));
+  const chosen=projects.find(p=>p.id===destination);
   async function checkSelection(){
     setBusy(true);setError('');
     try{setPreview(await call<Preview>(scope,'preview',{boards:selection}));}
     catch(e){setError(String(e));}finally{setBusy(false);}
   }
   const invite=snapshot?.invite?.id===session.current?snapshot.invite:undefined;
-  const titles={home:'设备同步',pair:'配对新手机',boards:preview?'确认同步范围':'选择白板',conflict:'核对冲突',remove:'解除配对',trash:'已删除的内容'};
+  const titles={home:'设备同步',pair:'配对新手机',destination:'手机新建白板',boards:preview?'确认同步范围':'选择白板',conflict:'核对冲突',remove:'解除配对',trash:'已删除的内容'};
   return createPortal(<div className="settings-overlay pocket-overlay" onClick={e=>{if(e.target===e.currentTarget)close();}}>
     <div ref={card} className="settings-card glass-surface device-center" role="dialog" aria-modal="true" aria-label="设备同步" onKeyDown={e=>e.stopPropagation()}>
       <div className="settings-head">
@@ -134,7 +154,7 @@ export function DeviceCenter({scope,close,inbox}:{scope:string; close:()=>void; 
           {!snapshot?.devices.length&&<section className="device-welcome">
             <Smartphone size={30} strokeWidth={1.5}/>
             <h3>让手机和电脑共用白板</h3>
-            <p>配对后，只同步你选中的白板。离线修改会在重连后合并。</p>
+            <p>配对后，按设备选择同步范围和新建权限。离线修改会在重连后合并。</p>
             <button className="btn btn-primary" disabled={busy} onClick={()=>pair(mode)}><Plus size={15}/>配对手机</button>
           </section>}
           {snapshot?.devices.map(d=><section className="device-peer" key={d.id}>
@@ -145,8 +165,12 @@ export function DeviceCenter({scope,close,inbox}:{scope:string; close:()=>void; 
             <Transport value={d.transport} onChange={transport=>{if(transport!==d.transport)void run('network',{device:d.id,transport});}}/>
             {!d.paused&&<p>{snapshot.channels[d.transport]?.error||snapshot.channels[d.transport]?.host}</p>}
             <button className="device-line device-link" onClick={()=>choose(d)} disabled={busy}><Layers size={16}/>同步范围 <span>{d.boards.length?d.boards.map(boardName).join('、'):'选择白板'}</span><ChevronRight size={15}/></button>
+            <button className="device-line device-link device-destination" onClick={()=>void chooseDestination(d)} disabled={busy}>
+              <FolderPlus size={16}/>手机新建白板
+              <span>{d.destination ? d.destinationName || '位置已失效' : '未允许'}</span><ChevronRight size={15}/>
+            </button>
             <div className="device-actions">
-              <button disabled={busy||d.paused||!d.boards.length} className="btn btn-primary" onClick={()=>void run('sync',{device:d.id},()=>setNotice(d.online?'已通知手机拉取更新':'已检查本地改动，等待手机重连'))}><RefreshCw size={14}/>立即同步</button>
+              <button disabled={busy||d.paused||(!d.boards.length&&!d.destinationName)} className="btn btn-primary" onClick={()=>void run('sync',{device:d.id},()=>setNotice(d.online?'已通知手机拉取更新':'已检查本地改动，等待手机重连'))}><RefreshCw size={14}/>立即同步</button>
               <button disabled={busy} className="btn" onClick={()=>void run('pause',{device:d.id,paused:!d.paused})}>{d.paused?<Play size={14}/>:<Pause size={14}/>}{d.paused?'恢复':'暂停'}</button>
               <button className="device-danger" onClick={()=>{setId(d.id);setView('remove');}}>解除配对</button>
             </div>
@@ -169,6 +193,22 @@ export function DeviceCenter({scope,close,inbox}:{scope:string; close:()=>void; 
              <p>安卓 0.7 仍使用单次收件，双向同步需要手机端升级。</p>
              <button disabled={busy} className="btn" onClick={()=>pair(mode)}><RefreshCw size={14}/>刷新配对码</button></>}
         </div>}
+        {view==='destination'&&peer&&<>
+          <h3>{peer.name}</h3>
+          <p>允许手机在一个项目里新建并同步白板。项目中原有的白板仍需单独授权。</p>
+          <button className="device-line device-link" aria-pressed={destination===null} onClick={()=>setDestination(null)}>
+            <X size={15}/><span>不允许新建</span>{destination===null&&<Check size={15}/>}
+          </button>
+          {projects.length>0&&<input type="search" placeholder="搜索新建位置" aria-label="搜索新建位置" className="input device-path-search" value={filter} onChange={e=>setFilter(e.target.value)}/>}
+          {matches.map(p=><button key={p.id} className="device-line device-link device-path" aria-pressed={destination===p.id}
+            onClick={()=>setDestination(p.id)}>
+            <Folder size={16}/><span>{p.path}</span>{destination===p.id&&<Check size={15}/>}
+          </button>)}
+          {!matches.length&&<p>{projects.length?'没有匹配的项目':'请先创建一个项目，再允许手机新建白板。'}</p>}
+          {chosen&&!matches.includes(chosen)&&<p>已选位置 · {chosen.path}</p>}
+          {peer.destination&&!peer.destinationName&&<p>原位置已失效，请重新选择或关闭新建权限。</p>}
+          <p>更换位置或关闭权限会保留原来的同步范围。安卓 0.8.0 还需更新才能从手机新建。</p>
+        </>}
         {view==='boards'&&peer&&<>
           {!preview?<><input type="search" placeholder="搜索白板或文件夹" className="input" value={filter} onChange={e=>setFilter(e.target.value)}/>
             {snapshot?.boards.filter(b=>(b.name+b.folder).toLowerCase().includes(filter.toLowerCase())).map(b=>
@@ -187,10 +227,13 @@ export function DeviceCenter({scope,close,inbox}:{scope:string; close:()=>void; 
           <button disabled={busy} className="btn" onClick={()=>void run('restore',t)}>恢复</button></div>)}
       </div>
       {(notice||error)&&<p className="device-note" role="status" data-error={!!error}>{error||notice}</p>}
-      {['boards','conflict','remove'].includes(view)&&<div className="pocket-actions">
+      {['boards','destination','conflict','remove'].includes(view)&&<div className="pocket-actions">
         <button disabled={busy} className="btn" onClick={()=>preview?setPreview(undefined):home()}>{preview?'重选':'取消'}</button>
+        {view==='destination'&&peer&&<button className="btn btn-primary" disabled={busy||destination===(peer.destination??null)}
+          onClick={()=>void run('allow_create',{device:id,project:destination},home)}>
+          {destination?'允许在此新建':'关闭新建权限'}</button>}
         {view==='boards'&&<button className="btn btn-primary" disabled={busy} onClick={()=>preview?
-          void run('select',{device:id,boards:selection,revision:preview.revision},home):void checkSelection()}>{preview?'确认范围':'预览同步范围'}</button>}
+          void run('select',{device:id,boards:selection,previous:peer?.boards,revision:preview.revision},home):void checkSelection()}>{preview?'确认范围':'预览同步范围'}</button>}
         {view==='remove'&&<button disabled={busy} className="btn device-danger" onClick={()=>void run('forget',{device:id},home)}>确认解除</button>}
         {view==='conflict'&&conflict&&(['mac','phone'] as const).map(choice=><button key={choice} className="btn" disabled={busy} onClick={()=>void run('resolve',{choice,conflict:conflict.id,rev:conflict.rev,board:conflict.board},home)}>{choice==='mac'?'保留电脑':'采用手机'}</button>)}
       </div>}

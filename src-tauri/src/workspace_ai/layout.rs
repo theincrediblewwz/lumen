@@ -38,6 +38,7 @@ pub(super) struct LayoutJob {
     pub reserved: Option<Bounds>,
     pub direction: LayoutDirection,
     pub spacing: LayoutSpacing,
+    pub stack: bool,
     pub reason: String,
     pub documents: BTreeMap<String, PreviewDocument>,
 }

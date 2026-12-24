@@ -42,6 +42,16 @@ function apply(source: string, ops: Record<string, unknown>[]) {
   };
 }
 describe('文档白板 AI 章节', () => {
+  it('替换与插入沿用章节空行，保留行内硬换行和用户额外空行', () => {
+    const source = '\uFEFF# 夜间\r\n\r\n## 记录\r\n\r\n原文\r\n\r\n# 日间\r\n';
+    const [, parent, section] = parseDocumentOutline(source).sections;
+    const { value } = apply(source, [
+      { op: 'edit_section', revision, sectionId: section.id, body: '声纹  \n记录' },
+      { op: 'insert_section', revision, parentId: parent.id, body: '\n结伴。\n\n\n', title: '回程' },
+    ]);
+    expect(value).toBe(source.replace('原文\r\n\r\n', '声纹  \r\n记录\r\n\r\n## 回程\r\n\r\n结伴。\r\n\r\n\r\n'));
+  });
+
   it('按层列目录，只读本节正文，排除代码块标题，支持深层和分页', () => {
     const directory = readSections(board, { kind: 'sections' });
     expect(directory.rows?.map((s) => s.level)).toEqual([0, 1, 2, 30, 2]);

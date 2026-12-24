@@ -35,6 +35,13 @@ pub(super) fn select(
         return Err("预览后白板已变化，请再核对一次".into());
     }
     let d = s.devices.get_mut(device).ok_or("请先配对")?;
+    // A phone can create a board while the selection dialog is open.
+    if let Some(previous) = q.get("previous") {
+        let prior: Set<String> = serde_json::from_value(previous.clone()).map_err(err)?;
+        if !d.boards.keys().eq(prior.iter()) {
+            return Err("同步范围已变化，请返回设备列表后重新选择".into());
+        }
+    }
     d.boards.retain(|k, _| ids.contains(k));
     for b in ids {
         if !d.boards.contains_key(&b) {
@@ -128,6 +135,8 @@ fn status(root: &Path, state: &mut State, catalog: &Catalog, rescan: bool) -> Re
     let devices=state.devices.iter().map(|(id,d)|{
         let count=d.boards.iter().map(|(b,g)|state.boards.get(b).map_or(0,|l|l.rows.values().filter(|r|r.revision>g.ack).count())).sum::<usize>();
         json!({"id":id,"name":d.name,"transport":d.channel,"paused":d.paused,"online":!d.paused&&wire::online(id),
+            "destination":d.destination.as_ref().map(|dest|&dest.project),
+            "destinationName":creation::project_name(d,catalog),
             "boards":d.boards.keys().collect::<Vec<_>>(),"last":d.last,"pending":count,
             "unaccepted":d.boards.values().filter(|g|!g.accepted).count()})
     }).collect::<Vec<_>>();
@@ -183,6 +192,8 @@ fn run(app: &AppHandle, scope: &str, q: &Value) -> Res<Value> {
                 name,
                 channel,
                 paused: false,
+                destination: None,
+                created: Map::new(),
                 boards: Map::new(),
                 last: 0,
             },
@@ -212,6 +223,8 @@ fn run(app: &AppHandle, scope: &str, q: &Value) -> Res<Value> {
     } else if !matches!(op, "start" | "poll" | "open") {
         let catalog = Catalog::read(&root)?;
         match op {
+            "destinations" => return creation::projects(&root, &catalog),
+            "allow_create" => creation::authorize(&root, &mut state, &catalog, q)?,
             "preview" => return preview(&root, &catalog, &selections(q)?),
             "select" => select(&root, &mut state, &catalog, id(q, "device")?, q)?,
             "resolve" | "restore" => resolve(&root, &mut state, &catalog, q)?,

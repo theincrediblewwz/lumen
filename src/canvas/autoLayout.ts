@@ -12,6 +12,8 @@
  * 返回新的 {id -> {x,y}}，调用方据此更新节点位置（会进历史，可撤销）。
  */
 
+import { edgeCaptionWidth, edgeLabelLines } from './edgeRouting';
+
 export interface LayoutNode {
   id: string;
   w: number;
@@ -139,11 +141,16 @@ function layoutForest(nodes: LayoutNode[], edges: LayoutEdge[], explicitRoots: r
   return { depth, orderedChildren, rootsInOrder };
 }
 
+// Leave breathing room on both sides of a caption, including the arrowhead.
+function captionGap(label: string, horizontal: boolean) {
+  return horizontal ? edgeCaptionWidth(label) + 40 : edgeLabelLines(label).length * 16 + 44;
+}
+
 /** 计算固定方向的分层树布局。 */
 export function computeTreeLayout(
   nodes: LayoutNode[],
   edges: LayoutEdge[],
-  options: LayoutOptions = {},
+  options: LayoutOptions & { transposed?: boolean } = {},
 ): Map<string, Pos> {
   const opt = { ...DEFAULTS, ...options };
   const result = new Map<string, Pos>();
@@ -160,13 +167,21 @@ export function computeTreeLayout(
     const h = n.h ?? opt.nodeH;
     if (h > layerH[d]) layerH[d] = h;
   }
+  const layerGap: number[] = new Array(maxDepth + 1).fill(opt.vGap);
+  for (const edge of edges) {
+    if (!edge.label) continue;
+    const a = depth.get(edge.from), b = depth.get(edge.to);
+    if (a === undefined || b === undefined || Math.abs(a - b) !== 1) continue;
+    const d = Math.min(a, b);
+    layerGap[d] = Math.max(layerGap[d], captionGap(edge.label, !!options.transposed));
+  }
   const layerY: number[] = [];
   const channels=new Array(maxDepth+1).fill(0);
   for(const edge of edges)if(edge.from!==edge.to&&depth.has(edge.from)&&depth.get(edge.from)===depth.get(edge.to)){const d=depth.get(edge.from)!;channels[d]+=Math.max(28,(Math.ceil(Array.from(edge.label??'').length/22)||1)*16+12);}
   let accY = opt.originY;
   for (let d = 0; d <= maxDepth; d++) {
     accY+=channels[d]?channels[d]+36:0;layerY[d] = accY;
-    accY += (layerH[d] || opt.nodeH) + opt.vGap;
+    accY += (layerH[d] || opt.nodeH) + layerGap[d];
   }
 
   // 后序分配 x：用一个游标记录当前叶子推进到的 x
@@ -212,6 +227,18 @@ export function computeAdaptiveTreeLayout(
   for (let i = 0; i < order.length; i++) {
     for (const id of orderedChildren.get(order[i])!) order.push(id);
   }
+  const parent = new Map<string, string>();
+  for (const [from, children] of orderedChildren) for (const child of children) parent.set(child, from);
+  const branchGaps = new Map<string, { x: number; y: number }>();
+  for (const { from, to, label } of edges) {
+    if (!label) continue;
+    const id = parent.get(to) === from ? from : parent.get(from) === to ? to : undefined;
+    if (!id) continue;
+    const gap = branchGaps.get(id) ?? { x: hGap, y: vGap };
+    gap.x = Math.max(gap.x, captionGap(label, true));
+    gap.y = Math.max(gap.y, captionGap(label, false));
+    branchGaps.set(id, gap);
+  }
   const shapes = new Map<string, Shape>();
   for (let i = order.length - 1; i >= 0; i--) {
     const id = order[i], node = sizes.get(id)!;
@@ -221,10 +248,11 @@ export function computeAdaptiveTreeLayout(
       shapes.set(id, { id, w, h, root: { x: 0, y: 0 }, children: [] });
       continue;
     }
+    const { x: gapX, y: gapY } = branchGaps.get(id) ?? { x: hGap, y: vGap };
     const rowWidth = kids.reduce((sum, child) => sum + child.w + hGap, -hGap);
     const stackHeight = kids.reduce((sum, child) => sum + child.h + vGap, -vGap);
-    const row = { w: Math.max(w, rowWidth), h: h + vGap + Math.max(...kids.map(child => child.h)) };
-    const stack = { w: w + hGap + Math.max(...kids.map(child => child.w)), h: Math.max(h, stackHeight) };
+    const row = { w: Math.max(w, rowWidth), h: h + gapY + Math.max(...kids.map(child => child.h)) };
+    const stack = { w: w + gapX + Math.max(...kids.map(child => child.w)), h: Math.max(h, stackHeight) };
     let shape: Shape;
     const useRow = options.direction === 'down'
       || (options.direction !== 'right' && extent(row.w, row.h) <= extent(stack.w, stack.h) * 1.12);
@@ -233,7 +261,7 @@ export function computeAdaptiveTreeLayout(
       // A wide row reads from its leading edge when stacked alongside other branches.
       const rootX = rowWidth > 3 * w ? x : (row.w - w) / 2;
       const children = kids.map(child => {
-        const placement = { x, y: h + vGap, shape: child };
+        const placement = { x, y: h + gapY, shape: child };
         x += child.w + hGap;
         return placement;
       });
@@ -241,7 +269,7 @@ export function computeAdaptiveTreeLayout(
     } else {
       let y = (stack.h - stackHeight) / 2;
       const children = kids.map(child => {
-        const placement = { x: w + hGap, y, shape: child };
+        const placement = { x: w + gapX, y, shape: child };
         y += child.h + vGap;
         return placement;
       });
@@ -289,8 +317,9 @@ export function computeBoardLayout(
   options: { aspectRatio?: number; rootIds?: readonly string[]; stackRoots?: boolean } = {},
 ): Map<string, Pos> {
   const gaps = { ...LAYOUT_SPACING[spacing], originX: 0, originY: 0 };
-  if (direction === 'auto' || options.rootIds?.length) return computeAdaptiveTreeLayout(nodes, edges, { ...gaps, ...options, direction });
+  if (options.stackRoots && spacing === 'compact') gaps.treeGap = 56;
+  if (direction === 'auto' || options.stackRoots || options.rootIds?.length) return computeAdaptiveTreeLayout(nodes, edges, { ...gaps, ...options, direction });
   if (direction === 'down') return computeTreeLayout(nodes, edges, gaps);
   const transposed = nodes.map(({ id, w, h }) => ({ id, w: h ?? DEFAULTS.nodeH, h: w }));
-  return new Map([...computeTreeLayout(transposed, edges, gaps)].map(([id, { x, y }]) => [id, { x: y, y: x }]));
+  return new Map([...computeTreeLayout(transposed, edges, { ...gaps, transposed: true })].map(([id, { x, y }]) => [id, { x: y, y: x }]));
 }

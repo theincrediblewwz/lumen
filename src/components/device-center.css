@@ -53,3 +53,7 @@
 .device-changes p {margin:8px 0 4px}
 .device-changes pre {margin:0;max-height:136px}
 .device-changes pre:first-of-type {background:var(--bg-hover)}
+.device-destination span {text-align:right;color:var(--text-secondary);font-size:13px}
+.device-body .device-path-search {margin:12px 0 8px}
+.device-line.device-path span {white-space:normal;overflow-wrap:anywhere;line-height:1.5}
+.device-path[aria-pressed=true] {color:var(--accent)}

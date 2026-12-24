@@ -1,4 +1,4 @@
-# Lumen 0.4.53 · 让 AI 操作白板
+# Lumen 0.4.54 · 让 AI 操作白板
 
 编辑当前白板时，点右下角的对话按钮即可。普通白板可以改节点、连线、流程、挂载文档和标签。Markdown 文档白板可以读目录、改章节和调整顺序。跨板复制、管理项目、修改所有白板共用的标签定义时再进入 AI 工作区。
 
@@ -72,7 +72,7 @@
 |修改节点强调色、恢复默认|update_node_presentation|update_node|#RRGGBB 或空字符串|
 |移动节点|update_node_presentation|update_node|使用画布坐标|
 |整棵分支平移、统一配色|includeDescendants|部分，可逐个更新|板内按有向关系展开|
-|实测尺寸后重排整板或选区|arrange_nodes|同左|auto、down、right，三档间距|
+|实测尺寸后重排整板或选区|arrange_nodes|同左|auto、down、right，三档间距。多个分支按顺序纵排可用 stack=true|
 |三棵宽树分三行|branches 和 stack|部分，可按指定节点排版|板内按根节点顺序分组|
 |新建带名称箭头|connect_nodes|同左|可用方案指定方向及布线|
 |改线名、方向、布线方式、控制点|update_edge|同左|选用自动、直线或弯折|
@@ -92,7 +92,7 @@
 |创建独立待办|create_node 后 task|同左|首行左上角的圆圈|
 |普通记录转待办或转回|task.enabled|同左|纯贴图与清单不能同时是待办|
 |勾选和取消完成|task.done|同左|可查询 check、done|
-|创建表格和初始数据|create_list|同左|默认时间、事项、备注，或自定表头|
+|创建表格和初始数据|create_list|同左|默认时间、事项、备注，或自定表头。rowKeys 允许同批引用新行|
 |切换四款清单样式|appearance.listStyle|同左|0 薄荷、1 研究、2 时间、3 双栏|
 |改变整张清单字体和字号|appearance|同左|作用于内容和标题|
 |插入行、更新整行|row.insert、row.update|同左|更新使用稳定行 ID，整行内容须与列数一致|
