@@ -45,11 +45,18 @@ class Main:ComponentActivity() {
     private var outline:Outline?=null
     private var canvas:CanvasBoard?=null
     private var returnLevel=""
+    private var moving=false
+    private var trail=Trail()
+    private var activeId=""
+    private lateinit var gestureMode:TextView
     private var inactive:View?=null
+    private var listEditor:ListEditor?=null
     private val live get()=!isFinishing && !isDestroyed
 
     private val scanner=registerForActivityResult(StartActivityForResult()) { result ->
-        if(result.resultCode==RESULT_OK) result.data?.getStringExtra("qr")?.let(::sync)
+        if(result.resultCode==RESULT_OK) result.data?.let { data ->
+            data.getStringExtra("qr")?.let { sync(it,data.getStringExtra("transport") ?: "lan") }
+        }
     }
     private val cameraPermission=registerForActivityResult(RequestPermission()) {
         if(it) scan() else message("扫码需要相机权限")
@@ -104,8 +111,11 @@ class Main:ComponentActivity() {
             return
         }
         index=prefs.getInt("index",0).coerceIn(0,book.boards.length()-1)
+        val restored=book.boards.rows().indexOfFirst { it.uid==prefs.getString("activeBoard",null) }
+        if(restored>=0) index=restored
         canvasMode=prefs.getBoolean("canvas",false)
-        level=state?.getString("level") ?: ""
+        loadTrail()
+        level=state?.getString("level") ?: level
         returnLevel=level
         if(state?.containsKey("cx")==true) camera=Camera(state.getFloat("cx"),state.getFloat("cy"),state.getFloat("scale"))
         root=object:LinearLayout(this) {
@@ -139,7 +149,7 @@ class Main:ComponentActivity() {
         store.onWrite={ ok->failure.visibility=if(ok) View.GONE else View.VISIBLE }
         stage=FrameLayout(this)
         root.addView(stage,LinearLayout.LayoutParams(-1,0,1f))
-        composer=Composer(this,::submit,::chooseImage,::draftActions,::persistDraft,::draftList)
+        composer=Composer(this,::submit,::chooseImage,::draftActions,::persistDraft,::draftList) { parent -> openList(Draft(parentId=parent,lines=emptyList())) }
         root.addView(composer,LinearLayout.LayoutParams(-1,-2).apply { setMargins(dp(14),dp(9),dp(14),dp(10)) })
         insets()
         setContentView(root)
@@ -189,7 +199,11 @@ class Main:ComponentActivity() {
         head=panel(true)
         head.setPadding(dp(17),dp(8),dp(10),0)
         val name=panel(true)
-        name.cell(icon(Mark.Logo,white,21).apply { background=round(green,12) },34)
+        name.cell(ImageView(this).apply {
+            background=round(0xff07c160.toInt(),11)
+            setImageResource(R.drawable.pen)
+            scaleType=ImageView.ScaleType.CENTER_CROP
+        },34)
         name.gap(10)
         titleView=txt("",24,ink,true).short()
         name.addView(titleView,LinearLayout.LayoutParams(-2,-2).apply { weight=0f })
@@ -204,9 +218,10 @@ class Main:ComponentActivity() {
         head.cell(action(Mark.More,"更多",ink,23) { composer.allow { more() } },48)
         root.addView(head)
         modeBar=panel(true)
-        modeBar.pad(18,9)
+        modeBar.pad(if(resources.configuration.screenWidthDp<360)10 else 16,9)
         tabs=ModeSwitch(this) { next ->
             if(next!=canvasMode) {
+                saveTrail()
                 if(canvasMode) { camera=canvas?.camera(); level=returnLevel }
                 else returnLevel=level
                 canvasMode=next
@@ -217,19 +232,59 @@ class Main:ComponentActivity() {
                 }
             }
         }
-        modeBar.addView(tabs,dp(182),dp(48))
+        modeBar.addView(tabs,dp(if(resources.configuration.screenWidthDp<360)150 else 182),dp(48))
         info=txt("",13,muted).short().apply { gravity=Gravity.END or Gravity.CENTER_VERTICAL }
         modeBar.gap(6)
         modeBar.addView(info,stretch())
+        gestureMode=txt("",14,green,true).apply {
+            gravity=Gravity.CENTER
+            minimumHeight=dp(48)
+            minimumWidth=dp(84)
+            setOnClickListener {
+                moving=!moving
+                canvas?.moving=moving
+                saveTrail()
+                showGestureMode()
+                appear(3)
+            }
+        }
+        modeBar.addView(gestureMode)
         fit=action(Mark.Fit,"查看全部",green,21) { canvas?.fit() }
         modeBar.cell(fit,48)
         root.addView(modeBar)
     }
 
+    private fun showGestureMode() {
+        gestureMode.visibility=if(canvasMode)View.VISIBLE else View.GONE
+        gestureMode.text=if(moving)"移动" else "阅读"
+        gestureMode.contentDescription=if(moving)"移动模式，点按切换到阅读" else "阅读模式，点按切换到移动"
+        gestureMode.background=round(if(moving)honey else mint,24)
+        gestureMode.setTextColor(if(moving)0xff875211.toInt() else green)
+        gestureMode.setCompoundDrawablesRelativeWithIntrinsicBounds(if(moving)R.drawable.ic_move else R.drawable.ic_read,0,0,0)
+        gestureMode.compoundDrawablePadding=dp(4)
+        gestureMode.pad(9,0)
+    }
+    private fun loadTrail() {
+        activeId=board.uid
+        trail=runCatching { Trail(JSONObject(prefs.getString("trail:$activeId","{}")!!)) }.getOrElse { Trail() }
+        level=trail.level.takeIf { key->board.entries.any { it.uid==key } }.orEmpty()
+        returnLevel=level
+        camera=trail.camera
+        moving=prefs.getBoolean("moving:$activeId",false)
+    }
+    private fun saveTrail() {
+        if(activeId.isEmpty()) return
+        outline?.remember()
+        val view=canvas?.camera() ?: camera
+        val parent=if(canvasMode)returnLevel else level
+        prefs.edit().putString("activeBoard",activeId).putBoolean("moving:$activeId",moving)
+            .putString("trail:$activeId",trail.encode(parent,view)).apply()
+    }
     private fun render(animate:Boolean=true,focusId:String="",keepScroll:Boolean=false,created:Boolean=false,switching:Boolean=false) {
         undoBar?.let { it.animate().cancel();stage.removeView(it) };undoBar=null
         titleView.text=board.title
         val scroll=if(keepScroll) outline?.remember() else null
+        val geometry=canvas?.geometry()
         val old:View?=canvas ?: outline
         // Reuse the two views only for a pure mode change. A data edit invalidates both.
         val reuse=switching && board.entries.size<=64 && outline?.atRest!=false
@@ -243,7 +298,8 @@ class Main:ComponentActivity() {
         outline=null
         canvas=null
         val entries=board.entries
-        info.text=if(canvasMode) "长按新建" else if(entries.isNotEmpty() && level.isEmpty() &&
+        showGestureMode()
+        info.text=if(canvasMode) "" else if(entries.isNotEmpty() && level.isEmpty() &&
             !prefs.getBoolean("explored",false)) "左滑进入子层" else board.levelStats(level)
         updateShelf()
         fit.visibility=if(canvasMode) View.VISIBLE else View.GONE
@@ -252,13 +308,16 @@ class Main:ComponentActivity() {
                 composer.allow { composer.start(Draft(parentId=owner?.uid ?: "",at=if(owner==null) spot else null,task=task)) }
             }, { point ->
                 composer.allow { composer.start(Draft(at=point),requestFocus=false); composer.pick() }
-            },::removeFromRow, { book.markEdited(board.uid);store.save() })).also { canvas=it }
+            },::removeFromRow, { book.markEdited(board.uid);store.save() },::tickLine,
+                { point,owner->composer.allow { openList(Draft(parentId=owner?.uid.orEmpty(),at=if(owner==null)point else null,lines=emptyList())) } },
+                geometry.orEmpty())).also { canvas=it;it.moving=moving }
         } else {
-            (cached as? Outline ?: Outline(this,board,level,::edit,::toggle,::removeFromRow) { parent ->
+            (cached as? Outline ?: Outline(this,board,level,::edit,::toggle,::removeFromRow,trail,::tickLine) { parent ->
                 level=parent
                 if(!prefs.getBoolean("explored",false)) prefs.edit().putBoolean("explored",true).apply()
                 info.text=board.levelStats(level)
                 composer.target(level)
+                saveTrail()
             }).also { outline=it; it.restore(scroll); level=it.parentKey }
         }
         composer.target(if(canvasMode) "" else level)
@@ -293,8 +352,30 @@ class Main:ComponentActivity() {
         composer.allow {
             val saved=book.drafts(board.uid).firstOrNull { it.draft.id==n.uid }
             if(saved!=null) resumeDraft(saved)
+            else if(n.hasList) openList(Draft(n.uid,n.parentId,lines=n.listRows()),n.caption)
             else composer.start(Draft(n.uid,n.parentId,task=n.task,photo=n.photo),n.caption)
         }
+    }
+    private fun openList(d:Draft,title:String="") {
+        val n=board.entries.find { it.uid==d.id }
+        val remove:(()->Unit)?=if(n==null)null else { { confirmRemove(n,false) } }
+        val editor=ListEditor(this,d,title,n,::persistDraft,::submit,remove) { listEditor=null }
+        listEditor=editor
+        editor.show()
+    }
+    private fun tickLine(n:JSONObject,id:String) {
+        if(!n.toggleLine(id)) return
+        val latest=n.listRows().first { it.id==id }
+        val pending=book.drafts(board.uid).find { it.draft.id==n.uid }
+        pending?.draft?.lines?.let { lines ->
+            book.keepDraft(pending.copy(draft=pending.draft.copy(lines=lines.map {
+                if(it.id==id) it.copy(done=latest.done) else it
+            })))
+        }
+        camera=canvas?.camera() ?: camera
+        book.markEdited(board.uid)
+        store.save()
+        render(false,keepScroll=true)
     }
     private fun toggle(n:JSONObject) {
         camera=canvas?.camera() ?: camera
@@ -311,6 +392,7 @@ class Main:ComponentActivity() {
             message("找不到对应记录，内容仍保留在输入栏"); return false
         }
         camera=canvas?.camera() ?: camera
+        val previousRevision=edited?.optLong("rev")
         val item=if(edited==null) board.addEntries(text,d.task,d.parentId,d.at,d.photo)
         else edited.apply {
             if(caption!=text || photo!=d.photo) {
@@ -320,10 +402,17 @@ class Main:ComponentActivity() {
                 bump()
             }
         }
+        d.lines?.let { lines->
+            if(item.listRows()!=lines) {
+                item.put("checklist",lines.listData())
+                if(edited!=null && item.optLong("rev")==previousRevision) item.bump()
+            }
+        }
         book.forgetDraft(d.key)
         book.markEdited(board.uid)
         if(!canvasMode) level=item.parentId else returnLevel=item.parentId
         store.save()
+        if(edited==null && !canvasMode) trail.forget(level)
         render(false,item.uid,edited!=null,edited==null)
         return true
     }
@@ -361,6 +450,7 @@ class Main:ComponentActivity() {
         val d=s.draft.copy(parentId=parent)
         if(!canvasMode && level!=parent) { level=parent; render(focusId=d.id) }
         else if(canvasMode) canvas?.reveal(d.id)
+        if(d.lines!=null) { openList(d,s.text);return }
         composer.start(d,s.text,oldText=old?.caption.orEmpty(),oldPhoto=old?.photo)
     }
     private fun draftActions(d:Draft) {
@@ -434,7 +524,7 @@ class Main:ComponentActivity() {
             store.save()
             showUndo(group)
         }
-        Sheet(this,if(n.task)"删除待办？" else "删除记录？").apply {
+        Sheet(this,if(n.hasList)"删除清单？" else if(n.task)"删除待办？" else "删除记录？").apply {
             explain(n.display.take(80))
             explain("可从本机回收站恢复。电脑上已接收的内容和相册原图不受影响。")
             if(children>0) {
@@ -499,12 +589,11 @@ class Main:ComponentActivity() {
         }.show()
     }
     private fun choose(index:Int) {
+        saveTrail()
         this.index=index
         book.markUsed(board.uid)
-        prefs.edit().putInt("index",index).apply()
-        camera=null
-        returnLevel=""
-        level=""
+        prefs.edit().putInt("index",index).putString("activeBoard",board.uid).apply()
+        loadTrail()
         render()
     }
     private fun boards() {
@@ -589,7 +678,8 @@ class Main:ComponentActivity() {
             item(Mark.Info,"手势说明") {
                 Sheet(this@Main,"使用随手记").apply {
                     explain("列表\n点记录在底部编辑。左滑一条记录或点右箭头进入它的下一层，右滑返回。")
-                    explain("白板\n长按空白处新建，长按卡片添加子项。拖动卡片调整位置，拖动空白处平移，双指缩放。")
+                    explain("白板\n长按空白处新建，长按卡片添加子项。阅读模式可从卡片上平移。点右上角「阅读」切到「移动」后，可拖卡片调整位置。双指缩放。")
+                    explain("清单\n点输入栏左侧的清单图标，或长按白板空白处新建。点事项勾选，点标题编辑，点每行右侧的更多补充时间和备注。")
                     explain("输入\n直接写一笔，或点待办，每行一项。写新记录时点左侧图标切换类型。收起输入会保留未完成的草稿，点「…」可放弃。")
                     explain("图片\n点输入栏图片键，每条可配一张。点输入栏缩略图可预览、换图或移除。长按白板空白处还可直接贴图。")
                     explain("删除\n长按记录，或打开编辑栏「…」。点左上白板名称，再点各板的「…」可改名或删除。删除后可撤销或从回收站恢复。")
@@ -669,15 +759,15 @@ class Main:ComponentActivity() {
         if(checkSelfPermission(CAMERA)!=PERMISSION_GRANTED) cameraPermission.launch(CAMERA)
         else scanner.launch(Intent(this,Scan::class.java))
     }
-    private fun sync(raw:String) {
+    private fun sync(raw:String,mode:String) {
         if(store.data==null) { message("请等记录加载后重新扫码"); return }
-        val ticket=try { Ticket(raw) } catch(_:Exception) { message("请使用电脑端局域网同步码"); return }
+        val ticket=try { Ticket(raw,mode) } catch(_:Exception) { message("请确认同步方式与 Mac 收件箱一致，再扫描有效二维码"); return }
         val original=book.data.toString()
-        val skipped=if(ticket.acceptsImages) 0 else book.pending(ticket.scope).count { it.photo!=null || it.optBoolean("photoRemoved") }
+        val skipped=book.pending(ticket.scope).count { !it.supported(ticket.acceptsImages,ticket.acceptsLists) }
         busy=true
         thread {
             val batch=runCatching {
-                Book(JSONObject(original)).batch(ticket.scope,if(ticket.acceptsImages) store.photos::bytes else null)
+                Book(JSONObject(original)).batch(ticket.scope,ticket.acceptsLists,if(ticket.acceptsImages) store.photos::bytes else null)
             }.getOrNull()
             runOnUiThread {
                 if(!live) return@runOnUiThread
@@ -685,7 +775,7 @@ class Main:ComponentActivity() {
                 when {
                     original!=book.data.toString() -> message("记录已变化，请重新扫码")
                     batch==null -> message("无法读取待同步内容，请检查本机图片，记录仍保留")
-                    batch.length()==0 -> message(if(skipped>0)"有 $skipped 条图片改动待发送，请更新 Mac 收件箱后重新扫码" else "没有新的改动")
+                    batch.length()==0 -> message(if(skipped>0)"有 $skipped 条清单或图片待发送，请更新 Mac 收件箱再扫码" else "没有新的改动")
                     else -> confirmSync(ticket,batch,skipped)
                 }
             }
@@ -696,15 +786,17 @@ class Main:ComponentActivity() {
         val attached=rows.count { it.optString("image").isNotEmpty() }
         val detached=rows.count { it.has("image") }-attached
         Sheet(this,"同步到这台电脑？").apply {
-            explain("请核对电脑端地址 "+ticket.host+":"+ticket.port)
+            explain((if(ticket.transport=="tailscale")"Tailscale" else "局域网")+" · 请核对 "+ticket.host+":"+ticket.port)
+            val lists=rows.count { it.hasList }
+            if(lists>0) explain("包含 $lists 份清单，将保留每项的完成状态。")
             explain("发送 ${batch.length()} 块白板的改动，共 ${rows.size} 条记录。层级、布局和删除记录仅在本机生效。")
             if(attached>0) explain("本批将发送 $attached 张图片。")
             if(detached>0) explain("本批将移除 $detached 条记录上原先由手机同步的配图。")
-            if(skipped>0) explain("此收件箱不支持图片。跳过 $skipped 条图片改动，更新 Mac 收件箱后可再发送。")
+            if(skipped>0) explain("有 $skipped 条清单或图片等待收件箱更新，已保留在手机上。")
             confirm("确认同步") {
                 busy=true
                 thread {
-                    val ok=runCatching { ticket.send(JSONObject().put("boards",batch).toString()) }.getOrDefault(false)
+                    val ok=runCatching { ticket.send(JSONObject().put("boards",batch).toString(),this@Main) }.getOrDefault(false)
                     runOnUiThread {
                         if(!live) return@runOnUiThread
                         busy=false
@@ -713,11 +805,11 @@ class Main:ComponentActivity() {
                             store.save()
                             val remaining=book.pending(ticket.scope)
                             message(when {
-                                book.batch(ticket.scope).length()>0 || ticket.acceptsImages && remaining.isNotEmpty() -> "本批已同步，请刷新二维码继续"
-                                remaining.isNotEmpty() -> "本批已同步，图片改动待 Mac 收件箱更新"
+                                remaining.any { it.supported(ticket.acceptsImages,ticket.acceptsLists) } || book.batch(ticket.scope).length()>0 -> "本批已同步，请刷新二维码继续"
+                                remaining.isNotEmpty() -> "本批已同步，清单或图片待 Mac 收件箱更新"
                                 else -> "已同步到临时白板"
                             })
-                        } else message("未收到成功回执，记录已保留。请重新扫码")
+                        } else message(if(ticket.transport=="tailscale") "同步未确认，记录已保留。请检查两端 Tailscale 连接和访问权限后重扫" else "未收到成功回执，记录已保留。请重新扫码")
                     }
                 }
             }
@@ -725,6 +817,8 @@ class Main:ComponentActivity() {
     }
     private fun message(text:String)=Toast.makeText(this,text,Toast.LENGTH_LONG).show()
     override fun onPause() {
+        saveTrail()
+        listEditor?.checkpoint()
         if(::composer.isInitialized) composer.checkpoint()
         super.onPause()
     }
@@ -747,13 +841,14 @@ class Main:ComponentActivity() {
 }
 
 private class ModeSwitch(c:android.content.Context,choose:(Boolean)->Unit):FrameLayout(c) {
+    private val track=if(c.resources.configuration.screenWidthDp<360)72 else 88
     private val slider=View(c).apply { background=c.round(green,24) }
     private val icons=listOf(c.icon(Mark.List,size=17),c.icon(Mark.Board,size=17))
     private val labels=listOf(c.txt("列表",14,bold=true),c.txt("白板",14,bold=true))
     init {
         background=c.round(fog,24)
         pad(3)
-        addView(slider,LayoutParams(c.dp(88),-1))
+        addView(slider,LayoutParams(c.dp(track),-1))
         val row=c.panel(true)
         for(i in 0..1) {
             row.addView(c.panel(true).apply {
@@ -768,7 +863,7 @@ private class ModeSwitch(c:android.content.Context,choose:(Boolean)->Unit):Frame
     }
     fun setMode(canvas:Boolean,animate:Boolean) {
         val index=if(canvas) 1 else 0
-        val x=index*context.dp(88).toFloat()
+        val x=index*context.dp(track).toFloat()
         if(animate) slider.animate().translationX(x).setInterpolator(easing).setDuration(motion()).start()
         else slider.translationX=x
         for(i in 0..1) {

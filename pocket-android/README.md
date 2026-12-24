@@ -1,6 +1,12 @@
-# 随手记 0.4.0
+# 随手记 0.5.0
 
 原生 Kotlin Android 客户端。列表与白板共用本机记录。可离线使用，扫码后由手机主动把改动发到 Lumen Mac 的「临时白板」。Mac 开发和验收请先看 [两端联调说明](MAC-SYNC.md)。
+
+## 本版操作
+
+点输入栏左侧图标新建清单，或长按白板空白处选择「清单」。点行勾选，点标题编辑，行末「…」补充时间和备注。普通待办仍是一条独立记录。白板默认阅读，拖动卡片只平移画面，点右上角「阅读」切到「移动」才可调整卡片位置。按白板恢复子层、滚动锚点、镜头及移动模式。
+
+扫码默认 Tailscale，可切局域网。已发布的 Mac 0.4.48 请选局域网。Tailscale 和原生清单接收需更新 Mac，旧接收端会跳过整张清单，手机保留其待发状态。见 [Mac 开发交接](MAC-HANDOFF-0.5.md) 和 [0.5 验收](QA-0.5.md)。
 
 ## 记录与整理
 
@@ -24,7 +30,7 @@
 ./gradlew :app:assembleDebug
 ```
 
-Windows 使用 gradlew.bat。调试包为 ink.pocket.notes.debug，与正式包并存。正式版需自行设置环境变量 POCKET_STORE_FILE 和 POCKET_PASS，密钥别名 pocket，密钥与库密码一致，使用 `:app:assembleRelease`。正式包名 ink.pocket.notes，versionCode 为 4。只有同包名且签名一致才能覆盖升级。仓库不含签名材料。
+Windows 使用 gradlew.bat。调试包为 ink.pocket.notes.debug，与正式包并存。正式版需自行设置环境变量 POCKET_STORE_FILE 和 POCKET_PASS，密钥别名 pocket，密钥与库密码一致，使用 `:app:assembleRelease`。正式包名 ink.pocket.notes，versionCode 为 5。只有同包名且签名一致才能覆盖升级。仓库不含签名材料。
 
 ## 测试
 

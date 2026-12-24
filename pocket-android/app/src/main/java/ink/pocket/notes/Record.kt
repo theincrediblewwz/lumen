@@ -30,6 +30,7 @@ fun JSONObject.move(p:Spot) {
 fun JSONObject.wire():JSONObject {
     val wire = JSONObject()
     for (key in listOf("id","text","check","done","x","y","rev")) wire.put(key,get(key))
+    if(hasList) wire.put("checklist",JSONObject(getJSONObject("checklist").toString()))
     return wire
 }
 fun JSONObject.addEntries(text:String, task:Boolean, parent:String="", at:Spot?=null, photo:String?=null):JSONObject {
@@ -70,7 +71,9 @@ object Backup {
 
     fun encode(book:Book,withImages:Boolean=false):ByteArray {
         require(withImages || book.boards.photos().isEmpty())
-        val out=JSONObject().put("format",if(withImages) "ink.pocket.notes/2" else FORMAT).put("boards",book.boards).toString().toByteArray()
+        val format=if(book.boards.rows().any { b->b.entries.any { it.hasList } }) "ink.pocket.notes/3"
+            else if(withImages) "ink.pocket.notes/2" else FORMAT
+        val out=JSONObject().put("format",format).put("boards",book.boards).toString().toByteArray()
         require(out.size<=LIMIT) { "文件超过 32 MiB" }
         return out
     }
@@ -103,8 +106,10 @@ object Backup {
         val parser=org.json.JSONTokener(raw)
         val obj=parser.nextValue() as JSONObject
         require(parser.nextClean()=='\u0000')
-        if(withImages) require(obj.optString("format")=="ink.pocket.notes/2")
-        else require(obj.optString("format")==FORMAT || (!obj.has("format") && obj.has("ack")))
+        if(obj.optString("format")!="ink.pocket.notes/3") {
+            if(withImages) require(obj.optString("format")=="ink.pocket.notes/2")
+            else require(obj.optString("format")==FORMAT || (!obj.has("format") && obj.has("ack")))
+        }
         val boards=obj.getJSONArray("boards")
         checkBoards(boards)
         if(!withImages) require(boards.photos().isEmpty())
@@ -126,6 +131,7 @@ object Backup {
             val parents=HashMap<String,String>()
             for(n in b.entries) {
                 checkRow(n)
+                if(n.hasList) n.verifyList()
                 if(n.has("photo")) require(n.get("photo") is String && PhotoArchive.isKey(n.getString("photo")))
                 require(n.get("text") is String && (n.caption.isNotBlank() || n.photo!=null) && n.caption.toByteArray().size<=65536)
                 require(n.get("check") is Boolean && n.get("done") is Boolean && (!n.done || n.task))
@@ -179,8 +185,10 @@ object Backup {
             val newIds=rows.associate { it.uid to UUID.randomUUID().toString() }
             for(row in rows) {
                 val clone=row.wire().put("rev",1).put("id",newIds.getValue(row.uid))
+                if(row.hasList) clone.put("checklist",row.listRows().map { it.copy(id=UUID.randomUUID().toString()) }.listData())
                 if(row.parentId.isNotEmpty()) clone.put("parent",newIds.getValue(row.parentId))
                 if(row.has("left")) clone.move(row.spot)
+                if(row.optBoolean("pinned")) clone.put("pinned",true)
                 row.photo?.let { clone.put("photo",it) }
                 dest.getJSONArray("items").put(clone)
             }

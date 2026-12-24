@@ -6,20 +6,23 @@ import java.util.UUID
 
 /** Drafts live beside boards, outside both the wire snapshots and the backup manifest. */
 data class Draft(val id:String="",val parentId:String="",val at:Spot?=null,
-    val task:Boolean=false,val photo:String?=null,val key:String=if(id.isEmpty()) UUID.randomUUID().toString() else id)
+    val task:Boolean=false,val photo:String?=null,val key:String=if(id.isEmpty()) UUID.randomUUID().toString() else id,
+    val lines:List<LineItem>?=null)
 
 data class SavedDraft(val boardId:String,val draft:Draft,val text:String) {
     fun json()=JSONObject().apply {
         put("key",draft.key); put("board",boardId); put("edit",draft.id)
         put("parent",draft.parentId); put("task",draft.task); put("text",text)
         draft.at?.let { put("x",it.x.toDouble()); put("y",it.y.toDouble()) }
+        draft.lines?.let { put("checklist",it.listData()) }
         draft.photo?.let { put("photo",it) }
     }
     companion object {
         fun read(obj:JSONObject):SavedDraft {
             val at=if(obj.has("x")) Spot(obj.getDouble("x").toFloat(),obj.getDouble("y").toFloat()) else null
             return SavedDraft(obj.getString("board"),Draft(obj.getString("edit"),obj.parentId,at,
-                obj.getBoolean("task"),obj.photo,obj.getString("key")),obj.caption)
+                obj.getBoolean("task"),obj.photo,obj.getString("key"),
+                if(obj.hasList)obj.listRows() else null),obj.caption)
         }
     }
 }
@@ -66,7 +69,7 @@ fun Book.orderedBoards(active:Int):List<Int> {
 }
 fun JSONObject.levelStats(parent:String):String {
     val rows=if(parent.isEmpty())entries else entries.filter { it.parentId==parent }
-    val todos=rows.count { it.task && !it.done }
+    val todos=rows.sumOf { n->if(n.hasList)n.listRows().count { !it.done } else if(n.task && !n.done)1 else 0 }
     return (if(parent.isEmpty()) "" else "本层 ")+when {
         todos>0 -> "${rows.size} 条 · $todos 待办"
         parent.isEmpty() && rows.isEmpty() -> ""

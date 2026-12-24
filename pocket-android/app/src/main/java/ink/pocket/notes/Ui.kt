@@ -77,6 +77,7 @@ enum class Mark(val d:String) {
     List("M4 6H5 M4 12H5 M4 18H5 M9 6H20 M9 12H20 M9 18H20"),
     Board("M3 4H11V13H3Z M15 4H21V9H15Z M3 17H11V20H3Z M15 13H21V20H15Z"),
     Note("M5 5Q5 3 7 3H17Q19 3 19 5V15L13 21H7Q5 21 5 19Z M13 21V15H19 M9 8H15 M9 11.5H13"),
+    Checklist("M3 6L5 8L9 3 M12 6H21 M3 13L5 15L9 10 M12 13H21 M4 20H7 M12 20H21"),
     Task("M20 12V18Q20 21 17 21H6Q3 21 3 18V7Q3 4 6 4H15 M8 11L12 15L21 5"),
     Circle("M12 3A9 9 0 1 1 11.99 3"),
     Check("M5 12L10 17L19 7"),
@@ -119,7 +120,7 @@ fun Context.pill(text:String,primary:Boolean=true,click:()->Unit)=txt(text,16,if
 }
 
 /** Shared rounded action sheet. The title and all actions remain reachable with a small keyboard viewport. */
-class Sheet(val host:Activity, title:String):Dialog(host) {
+class Sheet(val host:Activity, title:String,footer:View?=null):Dialog(host) {
     val body=host.panel()
     init {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -135,7 +136,12 @@ class Sheet(val host:Activity, title:String):Dialog(host) {
         heading.cell(host.action(Mark.Close,"关闭",muted,19) { dismiss() })
         body.addView(heading)
         body.gap(8)
-        setContentView(scroll)
+        if(footer==null) setContentView(scroll)
+        else setContentView(host.panel().apply {
+            background=host.round(white,27)
+            addView(scroll,LinearLayout.LayoutParams(-1,-2,1f))
+            addView(footer)
+        })
         setCanceledOnTouchOutside(true)
         window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))

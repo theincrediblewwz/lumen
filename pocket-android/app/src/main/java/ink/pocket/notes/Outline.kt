@@ -11,12 +11,12 @@ import kotlin.math.abs
 class Outline(
     c:Context, val board:JSONObject, var parentKey:String,
     val edit:(JSONObject)->Unit, val toggle:(JSONObject)->Unit, val remove:(JSONObject)->Unit,
+    private val trail:Trail,private val tick:(JSONObject,String)->Unit,
     val changed:(String)->Unit
 ):FrameLayout(c) {
     private val items=board.entries
     private val byId=items.associateBy { it.uid }
     private val children=items.groupBy { it.parentId }
-    private val pages=mutableMapOf<String,Pair<Int,Int>>()
     private var list:ListView?=null
     // One immutable render owns at most the current page and two neighbours.
     private val cache=linkedMapOf<String,View>()
@@ -78,7 +78,16 @@ class Outline(
         }
         return view
     }
-    fun remember() = list?.let { it.firstVisiblePosition to (it.getChildAt(0)?.top ?: 0) }
+    fun remember():Pair<Int,Int>? {
+        val feed=list ?: return null
+        val top=feed.getChildAt(0) ?: return null
+        val index=feed.firstVisiblePosition
+        val id=(feed.getItemAtPosition(index) as? JSONObject)?.uid ?: return null
+        // With clipToPadding=false, setSelectionFromTop uses the view edge.
+        val offset=top.top
+        trail.put(parentKey,id,offset)
+        return index to offset
+    }
     fun restore(saved:Pair<Int,Int>?) { if(saved!=null) list?.setSelectionFromTop(saved.first,saved.second) }
     fun accent(id:String) {
         val row=list?.findViewWithTag<View>(id) ?: return
@@ -136,14 +145,14 @@ class Outline(
                         row.animate().cancel()
                         row.scaleX=1f; row.scaleY=1f; row.alpha=1f
                         row.setOnLongClickListener { remove(n); true }
-                        row.bind(n, children[n.uid]?.size ?: 0,edit,toggle) { go(n.uid,1) }
+                        row.bind(n, children[n.uid]?.size ?: 0,edit,toggle,tick) { go(n.uid,1) }
                         row.tag=n.uid
                         return row
                     }
                 }
             }
             outer.addView(feed,LinearLayout.LayoutParams(-1,0,1f))
-            pages[key]?.let { feed.setSelectionFromTop(it.first,it.second) }
+            trail.anchor(key,rows)?.let { feed.setSelectionFromTop(it.first,it.second) }
         }
         return outer
     }
@@ -151,7 +160,7 @@ class Outline(
         if(settling || direction!=0) return
         next=key
         direction=sign
-        remember()?.let { pages[parentKey]=it }
+        remember()
         removeCallbacks(warm)
         incoming=obtain(next).apply {
             translationX=sign*this@Outline.width.toFloat()
@@ -270,53 +279,61 @@ class Outline(
 }
 
 private class EntryRow(c:Context):LinearLayout(c) {
-    val symbol=c.icon(Mark.Note)
-    val body=c.txt("",17).short(5)
-    private val preview=c.thumb()
-    val step=c.panel(true)
-    val count=c.txt("",13,green,true)
+    private val heading=c.panel(true)
+    private val symbol=c.icon(Mark.Note)
+    private val body=c.txt("",17)
+    private val step=c.panel(true)
+    private val count=c.txt("",13,green,true)
     init {
-        gravity=Gravity.CENTER_VERTICAL
-        orientation=HORIZONTAL
+        orientation=VERTICAL
         pad(6,8)
-        minimumHeight=c.dp(74)
-        cell(symbol,48,48)
-        body.pad(4,6)
+        minimumHeight=c.dp(72)
+        gravity=Gravity.CENTER_VERTICAL
+        heading.cell(symbol)
+        body.pad(4,7)
         body.setLineSpacing(c.dp(4).toFloat(),1f)
-        addView(body,stretch())
-        cell(preview,78,66)
+        heading.addView(body,stretch())
         step.gravity=Gravity.CENTER
         step.minimumWidth=c.dp(48)
         step.minimumHeight=c.dp(48)
         step.addView(count)
         step.cell(c.icon(Mark.Next,muted,16),20)
-        addView(step)
+        heading.addView(step)
+        addView(heading)
         elevation=c.resources.displayMetrics.density*.7f
     }
-    fun bind(n:JSONObject,children:Int,edit:(JSONObject)->Unit,toggle:(JSONObject)->Unit,open:()->Unit) {
+    fun bind(n:JSONObject,children:Int,edit:(JSONObject)->Unit,toggle:(JSONObject)->Unit,
+             tick:(JSONObject,String)->Unit,open:()->Unit) {
+        if(childCount>1) removeViews(1,childCount-1)
         touch(white,20) { edit(n) }
         val key=n.photo
-        preview.visibility=if(key==null) View.GONE else View.VISIBLE
-        if(key!=null) {
-            Photos.show(preview,key)
-            preview.setOnClickListener { context.previewPhoto(key) }
-            preview.setOnLongClickListener { performLongClick() }
-        } else {
-            preview.tag=null
-            preview.setImageDrawable(null)
-            preview.setOnClickListener(null)
-        }
         body.text=n.display
-        body.setTextColor(if(n.done) muted else ink)
+        body.typeface=if(n.hasList) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+        body.textSize=if(n.hasList) 18f else 17f
+        body.setTextColor(if(n.done)muted else ink)
         body.paint.isStrikeThruText=n.done
-        symbol.mark=when { n.done->Mark.Check; n.task->Mark.Circle; n.photo!=null->Mark.Photo; else->Mark.Note }
+        val align=if(n.caption.length>36 || n.caption.contains('\n')) Gravity.TOP else Gravity.CENTER_VERTICAL
+        heading.gravity=align
+        symbol.mark=when { n.hasList->Mark.Checklist; n.done->Mark.Check; n.task->Mark.Circle; key!=null->Mark.Photo; else->Mark.Note }
         symbol.tint=if(n.task && !n.done) amber else green
         symbol.invalidate()
-        symbol.contentDescription=if(n.task) (if(n.done)"取消完成" else "完成待办") else null
+        symbol.contentDescription=if(n.task)(if(n.done)"取消完成" else "完成待办") else if(n.hasList)"编辑清单" else null
         symbol.touch { if(n.task) toggle(n) else edit(n) }
+        symbol.setOnLongClickListener { performLongClick() }
         count.text=if(children>0) children.toString() else ""
         step.contentDescription="进入子层，$children 条"
         step.touch { open() }
+        if(n.hasList) {
+            val list=context.linesPanel(n.listRows()) { tick(n,it) }
+            list.pad(14,4)
+            for(i in 1 until list.childCount) list.getChildAt(i).setOnLongClickListener { performLongClick() }
+            addView(list)
+        }
+        if(key!=null) {
+            val preview=context.picture(key)
+            preview.setOnLongClickListener { performLongClick() }
+            addView(preview,LayoutParams(-1,-2).apply { setMargins(context.dp(8),0,context.dp(8),context.dp(6)) })
+        }
     }
 }
 

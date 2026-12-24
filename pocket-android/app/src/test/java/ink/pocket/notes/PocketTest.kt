@@ -45,8 +45,13 @@ class PocketTest {
                 val qr=QRCodeWriter().encode(raw,BarcodeFormat.QR_CODE,512,512)
                 val frame=ByteArray(528*512){ i->if(i%528<512 && qr[i%528,i/528]) 0 else -1 }
                 val ticket=Ticket(decode(frame,512,512,528))
-                assertEquals("10.0.2.2",ticket.host)
-                assertThrows(IllegalArgumentException::class.java) { Ticket(raw.replace("10.0.2.2","203.0.113.9")) }
+                val host=if(ticket.transport=="tailscale")"100.91.2.3" else "10.0.2.2"
+                assertEquals(host,ticket.host)
+                if(native!=null && !System.getenv("POCKET_TEST_TRANSPORT").isNullOrBlank()) {
+                    assertEquals(System.getenv("POCKET_TEST_TRANSPORT"),ticket.transport)
+                    assertTrue(ticket.acceptsLists)
+                }
+                assertThrows(IllegalArgumentException::class.java) { Ticket(raw.replace(host,"203.0.113.9")) }
                 assertTrue(ticket.acceptsImages)
                 assertFalse(Ticket(JSONObject(raw).apply { remove("images") }.toString()).acceptsImages)
                 val book=Book()
@@ -55,11 +60,13 @@ class PocketTest {
                     ?: java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
                 board.addEntries("联调",true,photo=PhotoArchive.hash(png)).put("done",done)
                 board.addEntries("",false,photo=PhotoArchive.hash(png))
-                val batch=book.batch(ticket.scope){png}
+                if(ticket.acceptsLists) board.addEntries("采购",false).put("checklist",
+                    listOf(LineItem(body="买花",done=true)).listData())
+                val batch=book.batch(ticket.scope,ticket.acceptsLists){png}
                 val ok=Socket("127.0.0.1",ticket.port).use { ticket.exchange(JSONObject().put("boards",batch).toString(),it) }
                 assertEquals(!done,ok)
                 if(ok) book.accept(ticket.scope,batch)
-                assertEquals(if(done) 2 else 0,book.pending(ticket.scope).size)
+                assertEquals(if(!done)0 else if(ticket.acceptsLists)3 else 2,book.pending(ticket.scope).size)
             }
             assertTrue(process.waitFor(5,TimeUnit.SECONDS))
             assertEquals(0,process.exitValue())

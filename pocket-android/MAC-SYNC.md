@@ -1,5 +1,7 @@
 # 随手记与 Lumen Mac 联调
 
+0.5 起手机新增清单与双网络选择。完整字段和兼容要求见 [给 Mac 端的说明](MAC-HANDOFF-0.5.md)。以下章节记录已发布的 0.4 图文协议。
+
 随手记 0.4.0 对接公开 main 的 [432ad30](https://github.com/theincrediblewwz/lumen/commit/432ad30f1e1d5dc519837f5bc782d454139510cb)（Mac 0.4.48）。Mac 端已具备配图收件箱，本次只更新独立的 pocket-android 工程与说明。旧 android-app 工程独立保留。
 
 ## Mac 端入口

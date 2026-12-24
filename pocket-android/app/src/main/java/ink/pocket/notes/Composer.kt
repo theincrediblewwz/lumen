@@ -15,7 +15,7 @@ import androidx.core.view.WindowCompat
 /** The current destination stays pinned while the keyboard or the page moves. */
 class Composer(private val host:Activity, private val submit:(Draft,String)->Boolean,
     private val choose:()->Unit, private val options:(Draft)->Unit,
-    private val persist:(Draft,String,Boolean)->Unit, private val recover:()->Unit
+    private val persist:(Draft,String,Boolean)->Unit, private val recover:()->Unit,private val newList:(String)->Unit
 ):LinearLayout(host) {
     private val c=host
     private var draft=Draft()
@@ -118,7 +118,7 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
         }
         type.setOnClickListener {
             if(compact && active) options(draft)
-            else if(!active) start(Draft(parentId=baseParent))
+            else if(!active) newList(baseParent)
             else if(draft.id.isEmpty()) switchKind()
         }
         update()
@@ -199,11 +199,11 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
             draft.task -> if(key!=null)"图片待办" else "新待办 · 每行一项"
             else -> "新记录"
         }
-        type.mark=if(compact && active) Mark.More else if(draft.task)Mark.Task else Mark.Logo
+        type.mark=if(!active) Mark.Checklist else if(compact) Mark.More else if(draft.task)Mark.Task else Mark.Logo
         type.tint=if(draft.task)amber else green
         type.background=context.round(if(!active)paper else if(draft.task)honey else mint,24)
         type.contentDescription=when {
-            !active -> "记一笔"
+            !active -> "新建清单"
             compact -> "记录操作"
             editing -> caption.text
             draft.task -> "切换为记录"

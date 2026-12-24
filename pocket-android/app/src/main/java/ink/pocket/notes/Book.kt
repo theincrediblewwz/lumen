@@ -22,14 +22,15 @@ class Book(val data:JSONObject = JSONObject().put("boards", JSONArray().put(shee
         val seen=ack.optJSONObject(scope) ?: JSONObject()
         return boards.rows().flatMap { b->b.entries.filter { it.getLong("rev")>seen.optLong(it.uid,0) } }
     }
-    fun batch(scope:String,load:((String)->ByteArray)?=null):JSONArray {
+    fun batch(scope:String,load:((String)->ByteArray)?=null)=batch(scope,false,load)
+    fun batch(scope:String,lists:Boolean,load:((String)->ByteArray)?=null):JSONArray {
         val seen = ack.optJSONObject(scope) ?: JSONObject()
         fun changed(row:JSONObject) = row.getLong("rev") > seen.optLong(row.getString("id"),0)
         val result = JSONArray()
         var left = 4194304-28-64
         for (b in boards.rows()) {
             val pending = b.entries.filter(::changed)
-            val items = if(load==null) pending.filter { it.photo==null && !it.optBoolean("photoRemoved") } else pending
+            val items = pending.filter { it.supported(load!=null,lists) }
             if(items.isEmpty() && (!changed(b) || pending.isNotEmpty())) continue
             val page = JSONObject().put("id",b.getString("id")).put("title",b.getString("title"))
                 .put("rev",b.getLong("rev")).put("items",JSONArray())

@@ -30,15 +30,34 @@ class Scan: ComponentActivity() {
         frame.addView(preview)
         WindowCompat.setDecorFitsSystemWindows(window,false)
         val back=action(Mark.Back,"返回",white,24,0xb51b332f.toInt()) { finish() }
-        val hint=txt("对准 Mac 的同步二维码",17,white,true).apply {
-            gravity=Gravity.CENTER
+        var transport=saved?.getString("transport") ?: "tailscale"
+        val hint=txt("",15,white,true).apply { gravity=Gravity.CENTER }
+        val modes=panel(true).apply { pad(3); background=round(fog,28) }
+        val tail=txt("Tailscale",15,green,true)
+        val lan=txt("局域网",15,green,true)
+        fun select(route:String) {
+            transport=route
+            intent.putExtra("transport",route)
+            for((v,key) in listOf(tail to "tailscale",lan to "lan")) {
+                v.isSelected=key==route
+                v.gravity=Gravity.CENTER
+                v.setTextColor(if(v.isSelected)white else green)
+                v.touch(if(v.isSelected)green else android.graphics.Color.TRANSPARENT,24) { select(key) }
+            }
+            hint.text=if(route=="tailscale") "两台设备连接同一 Tailscale 网络" else "手机与 Mac 连接同一局域网"
+            hint.appear(4)
         }
+        modes.addView(tail,stretch(dp(48)))
+        modes.addView(lan,stretch(dp(48)))
+        select(transport)
         val help=panel().apply {
             gravity=Gravity.CENTER
             background=round(0xe01a302d.toInt(),22)
             pad(15,15)
+            addView(modes)
+            gap(10)
             addView(hint)
-            addView(txt("Mac 菜单 → 随手记收件箱",14,0xffd3ede2.toInt()).apply {
+            addView(txt("Mac 菜单 → 随手记收件箱 · 选择相同方式",14,0xffd3ede2.toInt()).apply {
                 pad(2,4);gravity=Gravity.CENTER
             })
         }
@@ -69,8 +88,19 @@ class Scan: ComponentActivity() {
                             val raw = decode(bytes,image.width,image.height,plane.rowStride)
                             found = true
                             runOnUiThread {
-                                setResult(RESULT_OK,Intent().putExtra("qr", raw))
-                                finish()
+                                if(isFinishing || isDestroyed) return@runOnUiThread
+                                val ticket=runCatching { Ticket(raw) }.getOrNull()
+                                if(ticket==null || ticket.transport!=transport) {
+                                    hint.text=when(ticket?.transport) {
+                                        "lan" -> "这是局域网码，请切换到局域网"
+                                        "tailscale" -> "这是 Tailscale 码，请切换到 Tailscale"
+                                        else -> "请扫描 Mac 随手记收件箱的二维码"
+                                    }
+                                    hint.postDelayed({ found=false },950)
+                                } else {
+                                    setResult(RESULT_OK,Intent().putExtra("qr",raw).putExtra("transport",transport))
+                                    finish()
+                                }
                             }
                         }
                     } catch (_:ReaderException) {
@@ -82,6 +112,10 @@ class Scan: ComponentActivity() {
                 camera.bindToLifecycle(this,lens,view,analysis)
             } catch (_:Exception) { hint.text = "相机不可用，请点左上角返回" }
         },ContextCompat.getMainExecutor(this))
+    }
+    override fun onSaveInstanceState(out:Bundle) {
+        out.putString("transport",intent.getStringExtra("transport"))
+        super.onSaveInstanceState(out)
     }
     override fun onDestroy() { super.onDestroy(); worker.shutdown() }
 }

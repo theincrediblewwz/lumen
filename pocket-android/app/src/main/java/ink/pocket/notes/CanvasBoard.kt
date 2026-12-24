@@ -8,6 +8,7 @@ import android.widget.*
 import org.json.JSONObject
 import kotlin.math.*
 
+data class CardBox(val x:Float,val y:Float,val w:Int,val h:Int)
 data class Camera(val cx:Float,val cy:Float,val scale:Float)
 
 /** All positions are stored as world dp. Panning, pinching and fit change only the camera. */
@@ -16,7 +17,8 @@ class CanvasBoard(
     private val edit:(JSONObject)->Unit, private val check:(JSONObject)->Unit,
     private val create:(Spot,JSONObject?,Boolean)->Unit,
     private val addPhoto:(Spot)->Unit, private val remove:(JSONObject)->Unit,
-    private val moved:()->Unit
+    private val moved:()->Unit, private val tick:(JSONObject,String)->Unit,
+    private val newList:(Spot,JSONObject?)->Unit,private val previous:Map<String,CardBox>
 ):FrameLayout(c) {
     private val density=resources.displayMetrics.density
     private val cells=board.entries.associate { it.uid to Node(it) }
@@ -45,69 +47,142 @@ class CanvasBoard(
     }
     private val size get()=density*zoom
     private inner class Node(val item:JSONObject) {
-        val image=item.photo?.let { key ->
-            context.thumb(10).apply {
-                scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
-                Photos.show(this,key)
-                setOnClickListener { context.previewPhoto(key) }
-            }
-        }
+        val image=item.photo?.let { context.picture(it,true) }
+        val rows=if(item.hasList) context.linesPanel(item.listRows()) { tick(item,it) } else null
         var position=item.spot
         val card=context.panel(true)
-        val mark=context.icon(if(item.done) Mark.Check else Mark.Circle,if(item.done)green else amber,20)
+        val mark=context.icon(if(item.done) Mark.Check else Mark.Circle,if(item.done)green else amber,22)
+        val widthPx:Int
+        val worldWidth get()=widthPx/density
+        val worldHeight get()=card.height/density
+        var from:CardBox?=null
         init {
+            val title=context.txt(item.caption,if(item.hasList)18 else 17,if(item.done)muted else ink,item.hasList)
+            title.paint.isStrikeThruText=item.done
+            title.setLineSpacing(context.dp(4).toFloat(),1f)
+            val natural=item.caption.lineSequence().maxOfOrNull { title.paint.measureText(it) } ?: 0f
+            val inset=if(item.task)76 else 42
+            val wide=context.resources.configuration.screenWidthDp.coerceIn(284,392)-62
+            widthPx=when {
+                item.hasList || image!=null -> context.dp(wide)
+                else -> (natural+context.dp(inset)).roundToInt().coerceIn(context.dp(130),context.dp(wide))
+            }
             card.apply {
                 gravity=Gravity.CENTER_VERTICAL
                 pivotX=0f; pivotY=0f
-                elevation=density*2
-                minimumHeight=context.dp(74)
-                pad(if(item.task)7 else 10,10)
-                touch(white,17) { edit(item) }
-                addView(View(context).apply {
-                    background=context.round(if(item.task) 0xffe3a354.toInt() else 0xff65af95.toInt(),3)
-                },context.dp(4),context.dp(37))
+                elevation=density*1.4f
+                minimumHeight=context.dp(64)
+                pad(if(item.task)9 else 14,13)
+                touch(white,19) { edit(item) }
                 if(item.task) {
-                    cell(mark,44,48)
+                    cell(mark,48)
                     mark.contentDescription=if(item.done)"取消完成" else "完成待办"
                     mark.touch { check(item) }
-                } else gap(12)
-                val contents=context.panel()
-                if(image!=null) contents.addView(image,-1,context.dp(98))
-                if(item.caption.isNotBlank()) {
-                    if(image!=null) contents.gap(6)
-                    contents.addView(context.txt(item.caption,16,if(item.done)muted else ink).apply {
-                        short(if(image==null)3 else 2); paint.isStrikeThruText=item.done
-                    })
                 }
+                val contents=context.panel()
+                if(image!=null) contents.addView(image,-1,-2)
+                if(item.caption.isNotBlank()) {
+                    if(image!=null) contents.gap(9)
+                    if(item.hasList) {
+                        val heading=context.panel(true)
+                        heading.cell(context.icon(Mark.Checklist,green,21),25,30)
+                        heading.gap(8)
+                        heading.addView(title,stretch())
+                        contents.addView(heading)
+                    } else contents.addView(title)
+                }
+                if(rows!=null) { contents.gap(6);contents.addView(rows) }
                 addView(contents,stretch())
                 setOnLongClickListener { choice(x+width*zoom/2,y+height*zoom,this@Node); true }
             }
         }
+        fun inside(v:View,x:Float,y:Float):Boolean {
+            val bounds=Rect(0,0,v.width,v.height)
+            card.offsetDescendantRectToMyCoords(v,bounds)
+            return bounds.contains(((x-card.x)/zoom).toInt(),((y-card.y)/zoom).toInt())
+        }
         fun place() {
-            if(card.scaleX!=zoom) { card.scaleX=zoom;card.scaleY=zoom }
-            card.translationX=tx+position.x*size
-            card.translationY=ty+position.y*size
+            val start=from
+            val f=if(start==null) 0f else 1f-morph
+            val x=position.x+((start?.x ?: position.x)-position.x)*f
+            val y=position.y+((start?.y ?: position.y)-position.y)*f
+            card.translationX=tx+x*size
+            card.translationY=ty+y*size
+            card.scaleX=zoom
+            card.scaleY=zoom
+            // Reveal extra lines without stretching the text or the picture.
+            if(f>0f && start!=null) {
+                val w=(widthPx+(start.w-widthPx)*f).toInt()
+                val h=(card.height+(start.h-card.height)*f).toInt()
+                card.clipBounds=Rect(0,0,w,h)
+            } else if(start!=null) { card.clipBounds=null;from=null }
         }
     }
+    private var reflow:ValueAnimator?=null
+    private var morph=1f
+    var moving=false
+    fun geometry()=cells.mapValues { (_,n)->CardBox(n.position.x,n.position.y,n.card.width,n.card.height) }
     init {
         setWillNotDraw(false)
         clipToPadding=false
         background=c.round(0xffeef3ee.toInt(),22)
         clipToOutline=true
         contentDescription="白板画布"
-        for(node in cells.values) addView(node.card,LayoutParams(c.dp(212),-2))
+        for(node in cells.values) addView(node.card,LayoutParams(node.widthPx,-2))
         if(cells.isEmpty()) addView(emptyHint,LayoutParams(-2,-2,Gravity.CENTER))
     }
+    override fun onMeasure(w:Int,h:Int) {
+        if(cells.isEmpty()) { super.onMeasure(w,h);return }
+        setMeasuredDimension(MeasureSpec.getSize(w),MeasureSpec.getSize(h))
+        // A tall node can extend beyond the viewport. It is read by panning the board.
+        for(n in cells.values) n.card.measure(MeasureSpec.makeMeasureSpec(n.widthPx,MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(0,MeasureSpec.UNSPECIFIED))
+    }
     override fun onLayout(changed:Boolean,l:Int,t:Int,r:Int,b:Int) {
+        val before=if(!initialized)previous else geometry()
         super.onLayout(changed,l,t,r,b)
-        if(!initialized && width>0 && height>0) {
+        if(width<=0 || height<=0) return
+        if(initialized && cells.all { (id,n)->before[id]?.h==n.card.height }) return
+        val placed=ArrayList<Node>()
+        // Respect manual anchors. Only displace automatic cards when their measured
+        // rectangles overlap. Never write presentation-only offsets into the book.
+        for(n in cells.values.sortedWith(compareBy<Node> { !it.item.optBoolean("pinned") }
+                .thenBy { it.item.spot.y }.thenBy { it.item.spot.x })) {
+            val p=n.item.spot
+            var y=p.y
+            if(!n.item.optBoolean("pinned")) {
+                val connected=cells[n.item.parentId]
+                val x=if(connected!=null && p.x>connected.position.x)
+                    max(p.x,connected.position.x+connected.worldWidth+38) else p.x
+                val nearby=placed.filter { other ->
+                    x<other.position.x+other.worldWidth+14 && x+n.worldWidth+14>other.position.x
+                }.sortedBy { it.position.y }
+                for(other in nearby) {
+                    if(y+n.worldHeight+18<=other.position.y) break
+                    y=max(y,other.position.y+other.worldHeight+18)
+                }
+                n.position=Spot(x,y)
+            }
+            placed.add(n)
+            n.from=before[n.item.uid]?.takeIf { it.w!=n.widthPx || it.h!=n.card.height ||
+                it.x!=n.position.x || it.y!=n.position.y }
+        }
+        reflow?.cancel()
+        morph=if(cells.values.any { it.from!=null } && motion()>0)0f else 1f
+        if(!initialized) {
             initialized=true
             if(initial!=null) {
                 zoom=initial.scale
                 tx=-initial.cx*size
                 ty=-initial.cy*size
-                update()
             } else fit(false)
+        }
+        update()
+        if(morph==0f) reflow=ValueAnimator.ofFloat(0f,1f).apply {
+            duration=motion(275)
+            interpolator=easing
+            addUpdateListener { morph=it.animatedValue as Float;update() }
+            start()
         }
     }
     // Save the upper-left world point so that IME height changes do not move the cards.
@@ -138,23 +213,30 @@ class CanvasBoard(
     fun fit(animate:Boolean=true) {
         if(cells.isEmpty()) { fly(Camera(0f,0f,1f),animate); return }
         val left=cells.values.minOf { it.position.x }
-        val right=cells.values.maxOf { it.position.x }+212
+        val right=cells.values.maxOf { it.position.x+it.worldWidth }
         val top=cells.values.minOf { it.position.y }
-        val bottom=cells.values.maxOf { it.position.y+max(74f,it.card.height/density) }
+        val bottom=cells.values.maxOf { it.position.y+max(64f,it.worldHeight) }
         val ratio=min((width/density-40)/(right-left),(height/density-60)/(bottom-top))
-        val scale=ratio.coerceIn(if(animate) .05f else .61f,1f)
-        val centerY=if(!animate && ratio<.61f) top+height/(2*density*scale)-20 else (top+bottom)/2
-        fly(Camera((left+right)/2,centerY,scale),animate)
+        val readable=min(1f,(width/density-30)/cells.values.maxOf { it.worldWidth }).coerceAtLeast(.83f)
+        val scale=ratio.coerceIn(if(animate).05f else readable,1f)
+        val centerY=if(!animate && ratio<readable) top+height/(2*density*scale)-18 else (top+bottom)/2
+        val centerX=if(!animate && ratio<readable) left+width/(2*density*scale)-15 else (left+right)/2
+        fly(Camera(centerX,centerY,scale),animate)
     }
     fun reveal(id:String,created:Boolean=false) {
         val node=cells[id] ?: return
         if(width==0 || height==0) { post { if(isAttachedToWindow && height>0) reveal(id,created) }; return }
         val p=node.position
-        val h=max(76f,node.card.height/density)
+        val h=max(64f,node.worldHeight)
+        val w=node.worldWidth
         val pad=density*14
-        if(zoom<.82f || tx+p.x*size<pad || tx+(p.x+212)*size>width-pad ||
+        if(zoom<.82f || tx+p.x*size<pad || tx+(p.x+w)*size>width-pad ||
             ty+p.y*size<pad || ty+(p.y+h)*size>height-pad)
-            fly(Camera(p.x+106,p.y+h/2,zoom.coerceIn(1f,1.15f)),true)
+        {
+            val target=min(zoom.coerceIn(1f,1.15f),(width/density-20)/w).coerceAtLeast(.84f)
+            val top=min(h/2,height/(2*density*target)-16f)
+            fly(Camera(p.x+w/2,p.y+top,target),true)
+        }
         glow(node)
         if(created && motion()>0) {
             node.card.alpha=.1f
@@ -233,7 +315,7 @@ class CanvasBoard(
     }
     private fun choice(x:Float,y:Float,n:Node?) {
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        val at=if(n==null) Spot((x-tx)/size-106,(y-ty)/size-37) else Spot(n.position.x+258,n.position.y)
+        val at=if(n==null) Spot((x-tx)/size-106,(y-ty)/size-37) else Spot(n.position.x+n.worldWidth+38,n.position.y)
         val marker=if(n==null) Spot((x-tx)/size,(y-ty)/size) else null
         popup?.dismiss()
         glow(n,marker,true)
@@ -256,19 +338,25 @@ class CanvasBoard(
         row.gap(5)
         row.addView(option(if(n==null)"待办" else "子待办",true))
         row.gap(5)
+        row.addView(context.pill("清单",false) { menu.dismiss(); newList(at,n?.item) }.apply { pad(10,0) })
+        row.gap(4)
         if(n==null) {
-            row.addView(context.pill("贴图",false) { menu.dismiss(); addPhoto(at.copy(y=at.y-22)) })
+            row.cell(context.action(Mark.Photo,"贴图",green,21) { menu.dismiss(); addPhoto(at.copy(y=at.y-22)) })
         } else {
             row.cell(context.action(Mark.More,"卡片操作",green,21) {
                 menu.dismiss()
                 Sheet(context as android.app.Activity,"卡片操作").apply {
-                    item(Mark.Logo,if(n.item.task)"编辑待办" else "编辑记录") { edit(n.item) }
+                    item(Mark.Logo,if(n.item.hasList)"编辑清单" else if(n.item.task)"编辑待办" else "编辑记录") { edit(n.item) }
                     n.item.photo?.let { key-> item(Mark.Photo,"查看配图") { host.previewPhoto(key) } }
                     item(Mark.Trash,"删除记录",destructive=true) { remove(n.item) }
                 }.show()
             },48)
         }
         row.measure(MeasureSpec.UNSPECIFIED,MeasureSpec.UNSPECIFIED)
+        if(row.measuredWidth>width) {
+            for(i in 0 until row.childCount) (row.getChildAt(i) as? TextView)?.apply { pad(6,0);textSize=14f }
+            row.measure(MeasureSpec.UNSPECIFIED,MeasureSpec.UNSPECIFIED)
+        }
         val pos=IntArray(2)
         getLocationInWindow(pos)
         val left=(x.toInt()-row.measuredWidth/2).coerceIn(0,max(0,width-row.measuredWidth))
@@ -305,11 +393,17 @@ class CanvasBoard(
             val n=down ?: return true
             if(!pinched) {
                 if(zoom<.82f) { reveal(n.item.uid);return true }
+                n.rows?.let { list->
+                    for(i in 1 until list.childCount) {
+                        val row=list.getChildAt(i)
+                        if(n.inside(row,e.x,e.y)) { row.performClick();return true }
+                    }
+                }
                 if(n.item.task && e.x-n.card.x<=size*58) {
-                    if(zoom<.98f) { fly(Camera(n.position.x+106,n.position.y+n.card.height/(density*2),1f),true);glow(n) }
+                    if(zoom<.98f) { fly(Camera(n.position.x+n.worldWidth/2,n.position.y+n.card.height/(density*2),1f),true);glow(n) }
                     else n.mark.performClick()
                 }
-                else if(n.image!=null && e.y-n.card.y<=size*110 && e.x-n.card.x>=size*18) n.image.performClick()
+                else if(n.image!=null && n.inside(n.image,e.x,e.y)) n.image.performClick()
                 else n.card.performClick()
             }
             return true
@@ -321,7 +415,7 @@ class CanvasBoard(
             }
         }
         override fun onFling(e1:MotionEvent?,e2:MotionEvent,velocityX:Float,velocityY:Float):Boolean {
-            if(pinched || down!=null || longPressed) return false
+            if(pinched || (moving && down!=null) || longPressed) return false
             fling.fling(tx.roundToInt(),ty.roundToInt(),(velocityX*.55f).toInt(),(velocityY*.55f).toInt(),
                 -20000000,20000000,-20000000,20000000)
             postInvalidateOnAnimation()
@@ -330,7 +424,7 @@ class CanvasBoard(
         override fun onScroll(e1:MotionEvent?,e2:MotionEvent,distanceX:Float,distanceY:Float):Boolean {
             if(pinched || longPressed) return true
             val n=down
-            if(n!=null) {
+            if(moving && n!=null) {
                 if(dragging==null) { dragging=n; n.card.translationZ=density*7 }
                 n.position=Spot(n.position.x-distanceX/size,n.position.y-distanceY/size)
                 n.place()
@@ -348,6 +442,7 @@ class CanvasBoard(
         when(event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 tween?.cancel()
+                reflow?.end()
                 fling.forceFinished(true)
                 pinched=false
                 longPressed=false
@@ -362,6 +457,7 @@ class CanvasBoard(
                 it.card.animate().translationZ(0f).setDuration(motion(150)).start()
                 if(event.actionMasked==MotionEvent.ACTION_UP) {
                     it.item.move(it.position)
+                    it.item.put("pinned",true)
                     moved()
                 } else { it.position=it.item.spot; it.place(); invalidate() }
             }
@@ -371,6 +467,7 @@ class CanvasBoard(
     }
     override fun onDetachedFromWindow() {
         tween?.cancel()
+        reflow?.cancel()
         popup?.dismiss()
         effect?.cancel()
         super.onDetachedFromWindow()

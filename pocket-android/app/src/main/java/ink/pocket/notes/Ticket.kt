@@ -9,9 +9,16 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
 
+internal fun tailAddress(value:InetAddress):Boolean {
+    val p=value.address
+    return p.size==4 && p[0].toInt()==100 && p[1].toInt() in 64..127
+}
+
 // LearnStuff PocketModule transport without the Expo bridge.
-class Ticket(raw:String) {
+class Ticket(raw:String, expected:String?=null) {
     private val qr = JSONObject(raw)
+    val transport=qr.optString("transport","lan")
+    val acceptsLists=qr.optInt("lists",0)==1
     val acceptsImages = qr.optInt("images",0)==1
     val host = qr.getString("host")
     val port = qr.getInt("port")
@@ -23,13 +30,29 @@ class Ticket(raw:String) {
         val octets = host.split(".")
         require(octets.size==4 && octets.all { it.toIntOrNull() in 0..255 && it.toInt().toString()==it })
         address = InetAddress.getByAddress(octets.map { it.toInt().toByte() }.toByteArray())
-        require(address.isSiteLocalAddress && port in 1024..65535)
+        require(transport=="tailscale" || transport=="lan")
+        require(if(transport=="tailscale") tailAddress(address) else address.isSiteLocalAddress)
+        require(expected==null || transport==expected)
+        require(port in 1024..65535)
         key = SecretKeySpec(Base64.getDecoder().decode(qr.getString("key")), "AES")
         require(key.encoded.size==32)
     }
-    fun send(body:String):Boolean = Socket().use { socket ->
-        socket.connect(InetSocketAddress(address, port), 5000)
-        exchange(body,socket)
+    fun send(body:String,context:android.content.Context):Boolean {
+        val factory=if(transport=="tailscale") {
+            val manager=context.getSystemService(android.net.ConnectivityManager::class.java)
+            // Never send a Tailscale ticket down the default cellular or LAN route.
+            val network=manager.activeNetwork ?: return false
+            if(manager.getNetworkCapabilities(network)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)!=true)
+                return false
+            val props=manager.getLinkProperties(network) ?: return false
+            if(props.linkAddresses.none { tailAddress(it.address) } ||
+                props.routes.none { it.matches(address) }) return false
+            network.socketFactory
+        } else javax.net.SocketFactory.getDefault()
+        return factory.createSocket().use { socket ->
+            socket.connect(InetSocketAddress(address, port), 5000)
+            exchange(body,socket)
+        }
     }
     internal fun exchange(body:String, socket:Socket):Boolean {
       val cipher = Cipher.getInstance("AES/GCM/NoPadding")

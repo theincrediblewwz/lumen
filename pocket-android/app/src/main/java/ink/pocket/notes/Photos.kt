@@ -146,7 +146,7 @@ class Photos(context:Context) {
                     BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)
                     require(opts.outWidth in 1..2048 && opts.outHeight in 1..2048)
                     opts.inJustDecodeBounds=false
-                    if(!large) while(max(opts.outWidth,opts.outHeight)/opts.inSampleSize>480) opts.inSampleSize*=2
+                    if(!large) while(max(opts.outWidth,opts.outHeight)/opts.inSampleSize>960) opts.inSampleSize*=2
                     BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)
                 }.getOrNull()
                 if(decoded!=null && !large) thumbs.put(key,decoded)
@@ -164,6 +164,35 @@ class Photos(context:Context) {
     }
 }
 
+/** Keep the full image visible and reserve its last measured aspect ratio on cold start. */
+fun Context.picture(key:String,onBoard:Boolean=false):ImageView {
+    val sizes=getSharedPreferences("picture-aspect",Context.MODE_PRIVATE)
+    return object:ImageView(this) {
+        var ratio=sizes.getFloat(key,1f)
+        override fun setImageBitmap(b:Bitmap?) {
+            if(b!=null && b.width>0) {
+                val next=b.height.toFloat()/b.width
+                if(kotlin.math.abs(next-ratio)>.002f) {
+                    ratio=next
+                    sizes.edit().putFloat(key,next).apply()
+                    requestLayout()
+                }
+            }
+            super.setImageBitmap(b)
+        }
+        override fun onMeasure(w:Int,h:Int) {
+            val width=MeasureSpec.getSize(w)
+            val height=(width*ratio).toInt().coerceIn(context.dp(60),context.dp(if(onBoard)344 else 228))
+            setMeasuredDimension(width,resolveSize(height,h))
+        }
+    }.apply {
+        scaleType=ImageView.ScaleType.FIT_CENTER
+        background=round(fog,13)
+        clipToOutline=true
+        Photos.show(this,key)
+        setOnClickListener { previewPhoto(key) }
+    }
+}
 fun Context.thumb(radius:Int=13)=ImageView(this).apply {
     scaleType=ImageView.ScaleType.CENTER_CROP
     background=round(fog,radius)
