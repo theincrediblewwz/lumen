@@ -31,6 +31,15 @@ class CanvasBoard(
     private var pinched=false
     private var longPressed=false
     private var initialized=false
+    private var highlight:Node?=null
+    private var anchor:Spot?=null
+    private var halo=0f
+    private var effect:ValueAnimator?=null
+    private var popup:PopupWindow?=null
+    private var dots=FloatArray(0)
+    private val backgroundDot=Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeCap=Paint.Cap.ROUND;strokeWidth=density*1.7f;color=0xffc6d8cf.toInt()
+    }
     private val emptyHint=c.txt("长按空白处，记一笔、添加待办或贴图",15,muted).apply {
         gravity=Gravity.CENTER; pad(16,10); background=c.round(white,24)
     }
@@ -52,13 +61,13 @@ class CanvasBoard(
                 pivotX=0f; pivotY=0f
                 elevation=density*2
                 minimumHeight=context.dp(74)
-                pad(10,10)
+                pad(if(item.task)7 else 10,10)
                 touch(white,17) { edit(item) }
                 addView(View(context).apply {
                     background=context.round(if(item.task) 0xffe3a354.toInt() else 0xff65af95.toInt(),3)
                 },context.dp(4),context.dp(37))
                 if(item.task) {
-                    cell(mark,36,44)
+                    cell(mark,44,48)
                     mark.contentDescription=if(item.done)"取消完成" else "完成待办"
                     mark.touch { check(item) }
                 } else gap(12)
@@ -75,7 +84,7 @@ class CanvasBoard(
             }
         }
         fun place() {
-            card.scaleX=zoom; card.scaleY=zoom
+            if(card.scaleX!=zoom) { card.scaleX=zoom;card.scaleY=zoom }
             card.translationX=tx+position.x*size
             card.translationY=ty+position.y*size
         }
@@ -137,25 +146,69 @@ class CanvasBoard(
         val centerY=if(!animate && ratio<.61f) top+height/(2*density*scale)-20 else (top+bottom)/2
         fly(Camera((left+right)/2,centerY,scale),animate)
     }
-    fun reveal(id:String) {
+    fun reveal(id:String,created:Boolean=false) {
         val node=cells[id] ?: return
+        if(width==0 || height==0) { post { if(isAttachedToWindow && height>0) reveal(id,created) }; return }
         val p=node.position
         val h=max(76f,node.card.height/density)
-        if(zoom<.6f || tx+p.x*size<0 || tx+(p.x+212)*size>width || ty+p.y*size<0 || ty+(p.y+h)*size>height)
-            fly(Camera(p.x+106,p.y+h/2,zoom.coerceIn(.8f,1f)),true)
+        val pad=density*14
+        if(zoom<.82f || tx+p.x*size<pad || tx+(p.x+212)*size>width-pad ||
+            ty+p.y*size<pad || ty+(p.y+h)*size>height-pad)
+            fly(Camera(p.x+106,p.y+h/2,zoom.coerceIn(1f,1.15f)),true)
+        glow(node)
+        if(created && motion()>0) {
+            node.card.alpha=.1f
+            node.card.translationZ=density*6
+            node.card.animate().alpha(1f).translationZ(0f).setDuration(motion(255)).setInterpolator(easing).start()
+        }
+    }
+    private fun glow(n:Node?,spot:Spot?=null,hold:Boolean=false) {
+        effect?.cancel()
+        highlight=n
+        anchor=spot
+        halo=1f
+        invalidate()
+        if(!hold) effect=ValueAnimator.ofFloat(1f,0f).apply {
+            startDelay=motion(900);duration=motion(420)
+            addUpdateListener { halo=it.animatedValue as Float;invalidate() }
+            start()
+        }
+    }
+    override fun dispatchDraw(canvas:Canvas) {
+        super.dispatchDraw(canvas)
+        if(halo<=0f) return
+        paint.color=green
+        paint.alpha=(230*halo).toInt()
+        val v=highlight?.card
+        if(v!=null) {
+            paint.style=Paint.Style.STROKE
+            paint.strokeWidth=2.25f*density
+            val r=17*size
+            canvas.drawRoundRect(v.x,v.y,v.x+v.width*zoom,v.y+v.height*zoom,r,r,paint)
+        } else anchor?.let {
+            val x=tx+it.x*size
+            val y=ty+it.y*size
+            paint.style=Paint.Style.FILL
+            canvas.drawCircle(x,y,4*density,paint)
+            paint.style=Paint.Style.STROKE
+            paint.strokeWidth=density*1.5f
+            canvas.drawCircle(x,y,9*density,paint)
+        }
     }
     override fun onDraw(canvas:Canvas) {
         super.onDraw(canvas)
         var spacing=26*size
         while(spacing<density*15) spacing*=2
-        paint.style=Paint.Style.FILL
-        paint.color=0xffc8d9cf.toInt()
+        val needed=((width/spacing).toInt()+3)*((height/spacing).toInt()+3)*2
+        if(dots.size<needed) dots=FloatArray(needed)
+        var i=0
         var x=tx%spacing
         while(x<width) {
             var y=ty%spacing
-            while(y<height) { canvas.drawCircle(x,y,density*.92f,paint); y+=spacing }
+            while(y<height) { dots[i++]=x; dots[i++]=y; y+=spacing }
             x+=spacing
         }
+        canvas.drawPoints(dots,0,i,backgroundDot)
         paths.rewind()
         for(node in cells.values) {
             val parent=cells[node.item.parentId] ?: continue
@@ -181,11 +234,19 @@ class CanvasBoard(
     private fun choice(x:Float,y:Float,n:Node?) {
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         val at=if(n==null) Spot((x-tx)/size-106,(y-ty)/size-37) else Spot(n.position.x+258,n.position.y)
-        val row=context.panel(true).apply { pad(6); background=context.round(white,24) }
+        val marker=if(n==null) Spot((x-tx)/size,(y-ty)/size) else null
+        popup?.dismiss()
+        glow(n,marker,true)
+        val row=context.panel(true).apply { pad(6); background=context.round(white,28) }
         val menu=PopupWindow(row,-2,-2,true).apply {
             elevation=context.dp(8).toFloat()
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
             isOutsideTouchable=true
+        }
+        popup=menu
+        menu.setOnDismissListener {
+            popup=null
+            if(isAttachedToWindow) glow(n,marker)
         }
         fun option(text:String,task:Boolean)=context.pill(text,!task) {
             menu.dismiss()
@@ -198,14 +259,24 @@ class CanvasBoard(
         if(n==null) {
             row.addView(context.pill("贴图",false) { menu.dismiss(); addPhoto(at.copy(y=at.y-22)) })
         } else {
-            if(n.image!=null) row.cell(context.action(Mark.Logo,"编辑图文",green,21) { menu.dismiss(); edit(n.item) },42)
-            row.cell(context.action(Mark.Trash,"删除记录",danger,21) { menu.dismiss(); remove(n.item) },46)
+            row.cell(context.action(Mark.More,"卡片操作",green,21) {
+                menu.dismiss()
+                Sheet(context as android.app.Activity,"卡片操作").apply {
+                    item(Mark.Logo,if(n.item.task)"编辑待办" else "编辑记录") { edit(n.item) }
+                    n.item.photo?.let { key-> item(Mark.Photo,"查看配图") { host.previewPhoto(key) } }
+                    item(Mark.Trash,"删除记录",destructive=true) { remove(n.item) }
+                }.show()
+            },48)
         }
         row.measure(MeasureSpec.UNSPECIFIED,MeasureSpec.UNSPECIFIED)
         val pos=IntArray(2)
         getLocationInWindow(pos)
         val left=(x.toInt()-row.measuredWidth/2).coerceIn(0,max(0,width-row.measuredWidth))
-        val top=(y.toInt()-row.measuredHeight-context.dp(9)).coerceIn(0,max(0,height-row.measuredHeight))
+        val gap=context.dp(13)
+        val above=(n?.card?.y ?: y).toInt()-row.measuredHeight-gap
+        val below=if(n==null)y.toInt()+gap else (n.card.y+n.card.height*zoom).toInt()+gap
+        val top=(if(above>=0 || below+row.measuredHeight>height) above else below)
+            .coerceIn(0,max(0,height-row.measuredHeight))
         menu.showAtLocation(this,Gravity.TOP or Gravity.LEFT,pos[0]+left,pos[1]+top)
         row.appear()
     }
@@ -233,7 +304,11 @@ class CanvasBoard(
         override fun onSingleTapUp(e:MotionEvent):Boolean {
             val n=down ?: return true
             if(!pinched) {
-                if(n.item.task && e.x-n.card.x<=size*53) n.mark.performClick()
+                if(zoom<.82f) { reveal(n.item.uid);return true }
+                if(n.item.task && e.x-n.card.x<=size*58) {
+                    if(zoom<.98f) { fly(Camera(n.position.x+106,n.position.y+n.card.height/(density*2),1f),true);glow(n) }
+                    else n.mark.performClick()
+                }
                 else if(n.image!=null && e.y-n.card.y<=size*110 && e.x-n.card.x>=size*18) n.image.performClick()
                 else n.card.performClick()
             }
@@ -296,6 +371,8 @@ class CanvasBoard(
     }
     override fun onDetachedFromWindow() {
         tween?.cancel()
+        popup?.dismiss()
+        effect?.cancel()
         super.onDetachedFromWindow()
     }
 }

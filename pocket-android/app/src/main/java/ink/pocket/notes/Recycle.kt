@@ -94,10 +94,12 @@ fun Book.purge(group:JSONObject) {
     val ids=group.binRows.map { it.uid }.toMutableList()
     if(group.trashedBoard) ids.add(group.getJSONObject("board").uid)
     take(group)
+    removePurgedDrafts(group)
     val receipts=data.getJSONObject("ack")
     for(scope in receipts.keys()) ids.forEach { receipts.optJSONObject(scope)?.remove(it) }
 }
 fun Book.allPhotos():Set<String> = buildSet {
+    data.optJSONArray("drafts")?.rows()?.mapNotNullTo(this) { it.photo }
     for(b in boards.rows()) b.entries.mapNotNullTo(this) { it.photo }
     for(group in data.optJSONArray("trash")?.rows().orEmpty()) group.binRows.mapNotNullTo(this) { it.photo }
 }

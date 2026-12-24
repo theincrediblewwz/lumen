@@ -16,7 +16,7 @@ import androidx.core.graphics.PathParser
 import kotlin.math.roundToInt
 
 val ink=0xff1c332f.toInt()
-val muted=0xff61756e.toInt()
+val muted=0xff566b64.toInt()
 val green=0xff126959.toInt()
 val mint=0xffdcefe6.toInt()
 val danger=0xffb33830.toInt()
@@ -62,7 +62,7 @@ fun LinearLayout.gap(n:Int) {
     if(orientation==LinearLayout.HORIZONTAL) addView(Space(context),context.dp(n),1)
     else addView(Space(context),1,context.dp(n))
 }
-fun LinearLayout.cell(v:View,w:Int=46,h:Int=w) { addView(v,context.dp(w),context.dp(h)) }
+fun LinearLayout.cell(v:View,w:Int=48,h:Int=w) { addView(v,context.dp(w),context.dp(h)) }
 
 enum class Mark(val d:String) {
     Photo("M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3Z M3 17L9 11L14 16L17 13L21 17 M16 7A1.5 1.5 0 1 1 15.99 7"),

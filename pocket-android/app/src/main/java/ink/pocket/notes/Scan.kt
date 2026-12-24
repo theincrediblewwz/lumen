@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.Gravity
 import android.widget.*
 import androidx.activity.ComponentActivity
+import androidx.core.view.*
 import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -27,16 +28,29 @@ class Scan: ComponentActivity() {
         val preview = PreviewView(this)
         val frame = FrameLayout(this)
         frame.addView(preview)
-        val hint = TextView(this).apply {
-            text = "对准电脑上的同步二维码  ·  点此取消"
-            textSize = 17f
-            setTextColor(-1)
-            setBackgroundColor(0xbb112822.toInt())
-            gravity = Gravity.CENTER
-            setPadding(24,60,24,100)
-            setOnClickListener { finish() }
+        WindowCompat.setDecorFitsSystemWindows(window,false)
+        val back=action(Mark.Back,"返回",white,24,0xb51b332f.toInt()) { finish() }
+        val hint=txt("对准 Mac 的同步二维码",17,white,true).apply {
+            gravity=Gravity.CENTER
         }
-        frame.addView(hint, FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+        val help=panel().apply {
+            gravity=Gravity.CENTER
+            background=round(0xe01a302d.toInt(),22)
+            pad(15,15)
+            addView(hint)
+            addView(txt("Mac 菜单 → 随手记收件箱",14,0xffd3ede2.toInt()).apply {
+                pad(2,4);gravity=Gravity.CENTER
+            })
+        }
+        val overlay=FrameLayout(this)
+        overlay.addView(back,FrameLayout.LayoutParams(dp(48),dp(48),Gravity.TOP or Gravity.START))
+        overlay.addView(help,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+        frame.addView(overlay)
+        ViewCompat.setOnApplyWindowInsetsListener(overlay) { v,insets ->
+            val bars=insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(bars.left+dp(18),bars.top+dp(12),bars.right+dp(18),bars.bottom+dp(20))
+            insets
+        }
         setContentView(frame)
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
@@ -66,7 +80,7 @@ class Scan: ComponentActivity() {
                 val lens = if(camera.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA))
                     CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
                 camera.bindToLifecycle(this,lens,view,analysis)
-            } catch (_:Exception) { hint.text = "相机不可用，点此返回" }
+            } catch (_:Exception) { hint.text = "相机不可用，请点左上角返回" }
         },ContextCompat.getMainExecutor(this))
     }
     override fun onDestroy() { super.onDestroy(); worker.shutdown() }
