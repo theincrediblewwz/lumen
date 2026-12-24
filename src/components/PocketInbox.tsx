@@ -72,7 +72,7 @@ export function PocketInbox({
         style={{ padding: 22, textAlign: 'center', width: 400, overflow: 'auto' }}
       >
         <h2>随手记收件箱</h2>
-        <p>手机与电脑连接同一局域网，在随手记首页点「扫码同步」。</p>
+        <p>手机与电脑连接同一局域网，在随手记首页点「扫码同步」。支持文字、待办和配图。</p>
         {image && <img style={{ alignSelf: 'center' }} src={image} width="252" alt="一次性配对码" />}
         <p role="status">{message}</p>
         <p>同步至项目首页 › 临时白板。两边都改过的内容会分别保留。</p>

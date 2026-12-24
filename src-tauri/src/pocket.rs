@@ -35,6 +35,9 @@ struct Item {
     x: f64,
     y: f64,
     rev: u64,
+    // Absent for legacy peers. A blank value detaches just the phone-managed reference.
+    #[serde(default)]
+    image: Option<String>,
 }
 fn err(e: impl ToString) -> String {
     e.to_string()
@@ -42,6 +45,33 @@ fn err(e: impl ToString) -> String {
 fn bytes(v: &impl serde::Serialize) -> Result<Vec<u8>, String> {
     serde_json::to_vec_pretty(v).map_err(err)
 }
+fn photo(
+    root: &Path,
+    pid: &str,
+    bid: &str,
+    encoded: &str,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<st::DocRef, String> {
+    let data = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|_| "贴图编码无效")?;
+    if data.len() > 2 * 1024 * 1024 {
+        return Err("随手记单张贴图最多 2 MiB".into());
+    }
+    let prepared = crate::documents::prepare_image(data, "随手记贴图".into())?;
+    for (path, bytes) in prepared.files {
+        let dest = crate::documents::doc_path(root, pid, bid, &path)?;
+        if dest.exists() {
+            if std::fs::read(dest).map_err(err)? != bytes {
+                return Err("已有贴图校验失败，未覆盖".into());
+            }
+        } else {
+            files.insert(format!("{pid}/{bid}/{path}"), bytes);
+        }
+    }
+    Ok(prepared.reference)
+}
+
 fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
     let Packet { boards } = serde_json::from_slice(data).map_err(err)?;
     if boards.is_empty() || boards.len() > 256 {
@@ -118,7 +148,8 @@ fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
             changed = true;
         }
         for n in sheet.items {
-            if n.text.trim().is_empty()
+            let has_photo = n.image.as_ref().is_some_and(|data| !data.is_empty());
+            if (n.text.trim().is_empty() && !has_photo)
                 || n.text.len() > 65536
                 || !seen.insert(n.id.clone())
                 || st::safe_id(&n.id).is_err()
@@ -146,13 +177,25 @@ fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
                 {
                     continue;
                 }
-                if old.extra.get("pocketText") == Some(&json!(old.title)) {
+                let photo_intact = old
+                    .extra
+                    .get("pocketPhoto")
+                    .and_then(Value::as_str)
+                    .is_none_or(|p| old.docs.iter().any(|d| d.path == p));
+                if photo_intact && old.extra.get("pocketText") == Some(&json!(old.title)) {
                     replace = Some(i)
                 } else {
                     conflicts += 1;
                     pos = (old.x + old.w + 32., old.y);
                 }
             }
+            let attachment = n
+                .image
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|s| photo(root, &pid, &board.id, s, &mut files))
+                .transpose()?;
+            let standalone = has_photo && !n.check && n.text.trim().is_empty();
             let title = if n.check {
                 format!("{} {}", if n.done { "☑" } else { "☐" }, n.text)
             } else {
@@ -184,6 +227,28 @@ fn ingest(root: &Path, data: &[u8]) -> Result<String, String> {
                 });
                 board.nodes.last_mut().unwrap()
             };
+            if n.image.is_some() {
+                // Preserve all unrelated desktop attachments and never delete immutable assets.
+                if let Some(Value::String(previous)) = node.extra.remove("pocketPhoto") {
+                    if attachment.as_ref().is_some_and(|d| d.path == previous) {
+                        node.extra.insert("pocketPhoto".into(), json!(previous));
+                    } else {
+                        node.docs.retain(|d| d.path != previous);
+                    }
+                }
+                if let Some(doc) = attachment {
+                    if !node.docs.iter().any(|d| d.path == doc.path) {
+                        node.extra.insert("pocketPhoto".into(), json!(doc.path));
+                        node.docs.insert(0, doc);
+                    }
+                }
+                if standalone {
+                    node.extra.insert("sticker".into(), json!(true));
+                    node.extra.insert("pocketSticker".into(), json!(true));
+                } else if node.extra.remove("pocketSticker").is_some() {
+                    node.extra.remove("sticker");
+                }
+            }
             node.title = title;
             node.updated_at = now.clone();
             node.extra.insert("pocketText".into(), json!(node.title));
@@ -307,7 +372,7 @@ pub fn pocket_start(scope: String, address: Option<Ipv4Addr>) -> Result<Value, S
     SystemRandom::new().fill(&mut secret).map_err(err)?;
     let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &secret).map_err(err)?);
     let id = st::new_id("pair");
-    let ticket = json!({"id":id,"qr":{"v":"lumen1","host":ip,"port":port,"key":STANDARD.encode(secret),"scope":scope}});
+    let ticket = json!({"id":id,"qr":{"v":"lumen1","images":1,"host":ip,"port":port,"key":STANDARD.encode(secret),"scope":scope}});
     *SESSION.lock().map_err(err)? = (id.clone(), String::new());
     std::thread::spawn(move || {
         let start = Instant::now();
@@ -423,5 +488,57 @@ fn encrypted_inbox_socket() {
     .unwrap();
     client.join().unwrap();
     assert_eq!(st::read_index(&root).unwrap().projects[0].name, "临时白板");
+    std::fs::remove_dir_all(root).unwrap()
+}
+
+#[test]
+fn pocket_photos_are_transactional_and_idempotent() {
+    let root = std::env::temp_dir().join(st::new_id("photo"));
+    std::fs::create_dir_all(&root).unwrap();
+    let codec = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let png = include_bytes!("../icons/32x32.png");
+    let mut packet = json!({"boards":[{"id":"board","rev":1,"title":"相册","items":[
+        {"id":"note","text":"窗边","check":false,"done":false,"x":0.1,"y":15,"rev":1,"image":codec.encode(png)},
+        {"id":"sticker","text":"","check":false,"done":false,"x":0.8,"y":300,"rev":1,"image":codec.encode(png)}
+    ]}]});
+    let send = |v: &Value| ingest(&root, &bytes(v).unwrap());
+    send(&packet).unwrap();
+    send(&packet).unwrap();
+    let pid = &st::read_index(&root).unwrap().projects[0].id;
+    let bid = &st::read_project(&root, pid).unwrap().boards[0].id;
+    let get = || st::load_board(&root, pid, bid).unwrap();
+    let mut b = get();
+    assert_eq!(b.nodes.len(), 2);
+    assert_eq!(b.nodes[1].extra["sticker"], true);
+    assert_eq!(b.nodes[0].docs.len(), 1);
+    let path = &b.nodes[0].docs[0].path;
+    assert_eq!(path, &b.nodes[1].docs[0].path);
+    let read = crate::documents::read_payload(&root, pid, bid, path).unwrap();
+    let attachment = read.attachment.unwrap();
+    assert_eq!(
+        crate::documents::verified_asset(
+            &root,
+            pid,
+            bid,
+            attachment.images.values().next().unwrap()
+        )
+        .unwrap(),
+        png
+    );
+    let mut local = b.nodes[0].docs[0].clone();
+    local.path = "docs/local.md".into();
+    b.nodes[0].docs.push(local);
+    st::save_board(&root, &b).unwrap();
+    let n = &mut packet["boards"][0]["items"][0];
+    n["rev"] = json!(2);
+    n["image"] = json!(codec.encode(b"broken"));
+    assert!(send(&packet).is_err());
+    assert_eq!(get().nodes[0].extra["pocketRev"], 1);
+    packet["boards"][0]["items"][0]["image"] = json!("");
+    send(&packet).unwrap();
+    let after = get();
+    assert_eq!(after.nodes[0].docs.len(), 1);
+    assert_eq!(after.nodes[0].docs[0].path, "docs/local.md");
+    assert_eq!(after.nodes[1].docs.len(), 1);
     std::fs::remove_dir_all(root).unwrap()
 }
