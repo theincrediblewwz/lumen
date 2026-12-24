@@ -256,17 +256,17 @@ class CanvasBoard(
         val centerX=if(!animate && ratio<readable) left+width/(2*density*scale)-15 else (left+right)/2
         fly(Camera(centerX,centerY,scale),animate)
     }
-    fun reveal(id:String,created:Boolean=false) {
+    fun reveal(id:String,created:Boolean=false,locate:Boolean=false) {
         val node=cells[id] ?: return
-        if(width==0 || height==0) { post { if(isAttachedToWindow && height>0) reveal(id,created) }; return }
+        if(width==0 || height==0) { post { if(isAttachedToWindow && height>0) reveal(id,created,locate) }; return }
         val p=node.position
         val h=max(64f,node.worldHeight)
         val w=node.worldWidth
         val pad=density*14
-        if(zoom<.82f || tx+p.x*size<pad || tx+(p.x+w)*size>width-pad ||
+        if(locate || zoom<.82f || tx+p.x*size<pad || tx+(p.x+w)*size>width-pad ||
             ty+p.y*size<pad || ty+(p.y+h)*size>height-pad)
         {
-            val target=min(zoom.coerceIn(1f,1.15f),(width/density-20)/w).coerceAtLeast(.84f)
+            val target=min(if(locate)1.06f else zoom.coerceIn(1f,1.15f),(width/density-20)/w).coerceAtLeast(if(locate).38f else .84f)
             val top=min(h/2,height/(2*density*target)-16f)
             fly(Camera(p.x+w/2,p.y+top,target),true)
         }

@@ -65,6 +65,8 @@ fun LinearLayout.gap(n:Int) {
 fun LinearLayout.cell(v:View,w:Int=48,h:Int=w) { addView(v,context.dp(w),context.dp(h)) }
 
 enum class Mark(val d:String) {
+    Locate("M12 2V6 M12 18V22 M2 12H6 M18 12H22 M12 4A8 8 0 1 1 11.99 4 M12 10A2 2 0 1 1 11.99 10Z"),
+    Sync("M3 10A9 9 0 0 1 18 6L21 9 M21 4V9H16 M21 14A9 9 0 0 1 6 18L3 15 M3 20V15H8"),
     Bell("M5 10C5 1 19 1 19 10V13L21 17H3L5 13Z M9 20Q12 23 15 20 M12 2V3"),
     Clock("M12 2A10 10 0 1 1 11.99 2 M12 6V12L16 14"),
     Calendar("M5 5H19Q21 5 21 7V19Q21 21 19 21H5Q3 21 3 19V7Q3 5 5 5Z M7 3V7 M17 3V7 M3 10H21 M8 15H12"),

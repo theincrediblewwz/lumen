@@ -173,14 +173,36 @@ internal class DeviceSync(private val app:Application,private val store:LocalSto
     }
     private var preparing=false
     private val requests=linkedSetOf<String>()
-    fun syncNow(id:String) {
-        requests.add(id)
-        wake()
+    fun request(id:String,direct:Boolean) {
+        val target=book.targetFor(id) ?: return
+        val peer=peers.getJSONObject(target.tag)
+        val link=target.link(peer) ?: return
+        if(link.phase.isNotEmpty() || book.syncPaused(id) || peer.optBoolean("requests")==direct)return
+        setting {
+            link.beginTransfer(if(direct)"direct" else "send")
+            requests.add(id)
+        }
+    }
+    fun answer(question:SyncQuestion,allow:Boolean) {
+        if(!question.current(book))return
+        val peer=peers.getJSONObject(question.target.tag)
+        val link=question.target.link(peer) ?: return
+        setting {
+            if(question.legacy) {
+                if(allow)link.beginTransfer("direct")
+                else {
+                    link.put("laterHead",question.id.toLong())
+                    link.endTransfer("稍后同步")
+                }
+            } else link.getJSONObject("transfer").put("phase",if(allow)"yes" else "no")
+            requests.add(question.local)
+        }
     }
     fun detach(target:BoardTarget,id:String) {
         val peer=peers.optJSONObject(target.tag) ?: return
         if(target.link(peer)?.optString("local")!=id)return
         setting {
+            target.link(peer)?.remove("transfer")
             target.park(peer,id)
             book.rememberReplica(id)
             requests.remove(id)
@@ -279,17 +301,27 @@ internal class DeviceSync(private val app:Application,private val store:LocalSto
         if(peer.optJSONObject("intents")?.has(current.optString("localId"))==true)return
         setting {
             val links=peer.obj("links")
-            if(!links.has(offer.uid))links.put(offer.uid,newReplica(current)
-                .put("seq",current.getLong("seq")).put("resumeAck",current.getLong("ack")))
+            if(!links.has(offer.uid)) {
+                val copy=newReplica(current).put("seq",current.getLong("seq")).put("resumeAck",current.getLong("ack"))
+                copy.beginTransfer("bind")
+                links.put(offer.uid,copy)
+            } else {
+                // A 0.9 download may have stopped before its first local save.
+                val previous=links.getJSONObject(offer.uid)
+                if(!previous.has("base") && previous.phase.isEmpty() &&
+                    previous.getString("grant")==current.getString("grant") &&
+                    book.localBoard(previous.getString("local"))==null)previous.beginTransfer("bind")
+            }
         }
     }
     private fun updateOffers(tag:String,hello:JSONObject,version:Int) {
         val available=hello.getJSONArray("boards")
         val offers=available.rows()
         val site=hello.authorizedSite()
+        val supports=hello.supportsRequests()
         val changed=ui {
             val p=peers.getJSONObject(tag)
-            p.has("pending") || p.optJSONObject("creation")?.toString()!=site?.toString() || p.optJSONArray("offers")?.toString()!=available.toString()
+            p.has("pending") || (supports && !p.optBoolean("requests")) || p.optJSONObject("creation")?.toString()!=site?.toString() || p.optJSONArray("offers")?.toString()!=available.toString()
         }
         if(!changed)return
         persist(version) {
@@ -307,6 +339,7 @@ internal class DeviceSync(private val app:Application,private val store:LocalSto
                 }
             }
             val paired=peer.has("pending")
+            if(supports)peer.put("requests",true)
             peer.put("offers",available).put("creation",site)
             peer.remove("pending");codes.remove(tag)
             if(paired)scheduleJob()
@@ -314,7 +347,7 @@ internal class DeviceSync(private val app:Application,private val store:LocalSto
         }
     }
 
-    private fun syncBoard(tag:String,offer:JSONObject,client:DeviceApi,version:Int) {
+    private fun syncBoard(tag:String,offer:JSONObject,client:DeviceApi,version:Int,hello:JSONObject) {
         fun live()=peers.getJSONObject(tag).getJSONObject("links").getJSONObject(offer.uid)
         fun board(id:String)=book.boards.rows().find { it.uid==id }
         fun editing(id:String)=blocked?.invoke(id)==true || book.drafts(id).any { it.draft.id.isNotEmpty() }
@@ -322,14 +355,39 @@ internal class DeviceSync(private val app:Application,private val store:LocalSto
             val link=peers.getJSONObject(tag).obj("links").optJSONObject(offer.uid) ?: return@ui null
             val id=link.getString("local")
             if(link.optBoolean("paused") || !offer.getBoolean("available") || editing(id))return@ui null
+            // Idle request-capable peers need no deep serialization of the board.
+            if(link.phase.isEmpty() && hello.supportsRequests() && hello.getJSONArray("syncRequests").rows().none {
+                it.optString("board")==offer.uid && it.optString("grant")==link.getString("grant") &&
+                    it.optString("from")=="mac" && it.optString("state")=="pending"
+            })return@ui null
             val local=board(id)
             if(local==null && link.has("base"))return@ui null
-            link.toString() to local?.toString()
+            Triple(link.toString(),local?.toString(),peers.getJSONObject(tag).optBoolean("requests"))
         } ?: return
         val link=JSONObject(source.first)
         val local=source.second?.let { JSONObject(it) }
         val id=link.getString("local")
+        val gate=SyncGate(link,client)
+        fun checkpoint() {
+            val safe=link.copyJson()
+            persist(version) {
+                check(live().getString("grant")==safe.getString("grant"))
+                peers.getJSONObject(tag).obj("links").put(offer.uid,safe)
+                onState?.invoke()
+            }
+        }
         val round=DeviceRound(link,files,client)
+        if(link.phase=="finish") {
+            if(offer.getLong("ack")<link.getLong("cursor"))round.acknowledge()
+            gate.finish()
+            checkpoint()
+            return
+        }
+        // Before sending a decision, ensure it survives a process restart.
+        if(link.phase in setOf("send","yes","no","direct","bind"))persist(version) { check(live().phase==link.phase) }
+        val proceed=gate.ready(hello,source.third,ui { version==epoch && foreground })
+        if(link.toString()!=source.first)checkpoint()
+        if(!proceed)return
         val result=round.exchange(offer,local) { snapshot->
             val safe=snapshot.copyJson()
             persist(version) {
@@ -337,6 +395,7 @@ internal class DeviceSync(private val app:Application,private val store:LocalSto
                 peers.getJSONObject(tag).obj("links").put(offer.uid,safe)
             }
         }
+        gate.markCommitted()
         if(result!=null) {
             persist(version) {
                 check(live().getString("grant")==link.getString("grant") && board(id)?.toString()==source.second && !editing(id))
@@ -352,19 +411,17 @@ internal class DeviceSync(private val app:Application,private val store:LocalSto
                 book.rememberReplica(id)
                 if(idx<0)book.boards.put(result.board) else book.boards.put(idx,result.board)
                 book.markEdited(id)
-                peers.getJSONObject(tag).obj("links").put(offer.uid,link)
+                peers.getJSONObject(tag).obj("links").put(offer.uid,link.copyJson())
                 runCatching { reconcileDeviceEvents(app,local,result.board,book) }
                 onBoard?.invoke(id)
                 onState?.invoke()
             }
-        }
+        } else checkpoint()
         // A previous ack might have been lost after committing the local transaction.
         if(result!=null || offer.getLong("ack")<link.getLong("cursor"))round.acknowledge()
-        ui { if(version==epoch) {
-            val l=live()
-            l.put("last",System.currentTimeMillis())
-            l.remove("error")
-        } }
+        // The in-memory book must not alias the worker's mutable copy.
+        gate.finish()
+        checkpoint()
     }
 
     private fun runCycle() {
@@ -378,7 +435,7 @@ internal class DeviceSync(private val app:Application,private val store:LocalSto
         val tickets=active.map { DeviceTicket.read(it) }
         val version=epoch
         busy=true;rerun=false
-        if(focus!=null || status!="已连接")signal("正在同步…")
+        if(focus!=null || status!="已连接")signal(if(focus!=null)"正在同步…" else "正在连接…")
         worker.execute {
             var error=""
             var pending=false
@@ -404,7 +461,7 @@ internal class DeviceSync(private val app:Application,private val store:LocalSto
                             if(focus!=null && !ui {
                                 peers.optJSONObject(tag)?.optJSONObject("links")?.optJSONObject(o.uid)?.optString("local")==focus
                             })continue
-                            try { syncBoard(tag,o,client,version) }
+                            try { syncBoard(tag,o,client,version,hello) }
                             catch(e:Exception) {
                                 if(epoch!=version)throw e
                                 issue=problem(e)

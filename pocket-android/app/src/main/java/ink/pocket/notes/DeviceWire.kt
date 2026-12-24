@@ -104,7 +104,7 @@ internal class DeviceWire(private val id:String,private val secret:ByteArray,
 }
 internal fun DeviceApi.hello()=greeting().getJSONArray("boards").rows()
 internal fun DeviceApi.greeting():JSONObject {
-    val result=call(deviceRequest("hello"))
+    val result=call(deviceRequest("hello").put("features",JSONArray().put(REQUEST_CAP)))
     require(result.getInt("v")==2)
     checkCaps(result)
     result.getJSONArray("boards").rows().also { list->

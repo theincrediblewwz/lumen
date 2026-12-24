@@ -19,6 +19,7 @@ class BoardBindingTest {
     private val calls=mutableListOf<String>()
     private var head=2
     private var doc=false
+    private var hasMacContent=false
     private val server=DeviceApi { q->
         val op=q.getString("op")
         calls.add(op)
@@ -34,8 +35,11 @@ class BoardBindingTest {
                 if(q.getLong("after")<head) {
                     if(doc)rows.put(row("document","mac",head,JSONObject("""{"name":"正文","text":"# 标题"}""")))
                     else {
+                        if(!hasMacContent)rows.put(row("board","mac",head,JSONObject("""{"name":"同名","order":[]}""")))
+                        else {
                         if(q.getLong("after")==0L)rows.put(row("board","mac",1,JSONObject("""{"name":"同名","order":["a"]}""")))
                         rows.put(row("node","a",head,JSONObject("""{"title":"同一标题","x":40,"y":80,"w":300,"check":false,"done":false}""")))
+                        }
                     }
                 }
                 JSONObject().put("cursor",head).put("head",head).put("rows",rows)
@@ -52,6 +56,7 @@ class BoardBindingTest {
         book.devices.put(ticket.tag,peer)
     }
     @Test fun previewNeverPublishesOrMutatesThePhone() {
+        hasMacContent=true
         val before=phone.toString()
         val plan=preview()
         assertEquals(listOf("hello","accept","pull"),calls)
@@ -60,11 +65,24 @@ class BoardBindingTest {
         assertNull(book.activeLink(phone.uid))
         assertEquals("手机本子",plan.result.title)
         assertEquals("同名",plan.mac.title)
-        assertEquals(2,plan.result.entries.size)
-        assertEquals(2,plan.result.entries.map { it.uid }.distinct().size)
-        assertTrue(plan.moved)
-        assertEquals(40f,plan.result.entries.first().spot.x)
-        assertTrue(plan.result.entries.last().spot.x>340f)
+        assertTrue(plan.bothFull)
+        assertFalse(plan.snapshot.has("flight"))
+        assertThrows(DeviceError::class.java) { plan.verify(server) }
+        assertThrows(DeviceError::class.java) { plan.install(book) }
+        assertEquals(before,phone.toString())
+        assertNull(book.activeLink(phone.uid))
+        assertTrue(calls.none { it=="push" || it=="ack" })
+    }
+    @Test fun emptyPhoneReceivesWithoutSendingItsOwnCopy() {
+        phone.put("items",JSONArray())
+        hasMacContent=true
+        val plan=preview()
+        assertFalse(plan.bothFull)
+        plan.verify(server)
+        plan.install(book)
+        assertEquals("同一标题",book.localBoard(phone.uid)!!.entries.single().caption)
+        assertFalse(book.activeLink(phone.uid)!!.has("flight"))
+        assertEquals(1,book.boards.length())
     }
     @Test fun bindKeepsOriginalLocalIdAndOnlySendsLocalAdditions() {
         val parent=phone.entries.single()
@@ -75,7 +93,7 @@ class BoardBindingTest {
         val link=book.activeLink(phone.uid)!!
         assertEquals(target,book.targetFor(phone.uid))
         assertEquals(1,book.boards.length())
-        assertEquals(3,book.localBoard(phone.uid)!!.entries.size)
+        assertEquals(2,book.localBoard(phone.uid)!!.entries.size)
         val changes=DeviceProjection(link,files,server).changes(plan.result)
         assertEquals(3,changes.size)
         assertTrue(changes.none { it.uid=="a" || it.optBoolean("delete") || it.getLong("base")!=0L })
@@ -120,7 +138,7 @@ class BoardBindingTest {
         resume.install(book)
         val live=book.activeLink(b.uid)!!
         assertEquals(3L,live.getLong("seq"))
-        assertEquals(2,book.localBoard(b.uid)!!.entries.size)
+        assertEquals(1,book.localBoard(b.uid)!!.entries.size)
         assertEquals("断开后的手机修改",book.localBoard(b.uid)!!.entries.last().caption)
         assertEquals(state.getJSONObject("ids").toString(),live.getJSONObject("ids").toString())
         assertNull(target.parked(peer,b.uid))
@@ -192,7 +210,7 @@ class BoardBindingTest {
         echo.restoreFlow(plan.result)
         val moved=echo.entries.single { it.uid==mobile.uid }
         assertFalse(moved.optBoolean("pinned"))
-        assertTrue(echo.entries.single { it.uid!=mobile.uid }.optBoolean("pinned"))
+        assertTrue(echo.entries.size==1)
         moved.move(Spot(400f,500f))
         moved.put("pinned",true)
         echo.restoreFlow(plan.result)

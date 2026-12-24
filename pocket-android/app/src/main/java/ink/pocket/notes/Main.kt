@@ -197,7 +197,11 @@ class Main:ComponentActivity() {
             if(key==null) message("图片无法读取，请选择有效图片，原记录未改动")
         }
         store.deliver()
-        store.sync.onState={ if(live) { showSyncState();hub.refresh() } }
+        store.sync.onState={ if(live) {
+            showSyncState();hub.refresh()
+            if(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+                !composer.hasDraft && listEditor==null && !immersive)hub.offerPrompt(hasWindowFocus())
+        } }
         store.sync.blocked={ id->id==board.uid && (composer.hasDraft || listEditor!=null || immersive ||
             (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) && !hasWindowFocus() && !hub.shown)) }
         store.sync.onBoard={ id->
@@ -293,7 +297,7 @@ class Main:ComponentActivity() {
             if(titleView.maxWidth!=max) titleView.maxWidth=max
         }
         head.addView(name,stretch(dp(56)))
-        syncIcon=action(Mark.Scan,"设备同步",ink,23) { composer.allow { hub.show() } }
+        syncIcon=action(Mark.Sync,"同步与绑定",green,23) { composer.allow { hub.home(board.uid) } }
         head.cell(syncIcon,48)
         pausedChip=txt("已暂停",13,0xff754713.toInt(),true).apply {
             gravity=Gravity.CENTER
@@ -322,6 +326,7 @@ class Main:ComponentActivity() {
         info=txt("",13,muted).short().apply { gravity=Gravity.END or Gravity.CENTER_VERTICAL }
         modeBar.gap(6)
         modeBar.addView(info,stretch())
+        modeBar.cell(action(Mark.Locate,"定位节点",green,21) { composer.allow { findNode() } },48)
         gestureMode=txt("",14,green,true).apply {
             gravity=Gravity.CENTER
             minimumHeight=dp(48)
@@ -416,6 +421,13 @@ class Main:ComponentActivity() {
     private fun showSyncState() {
         if(!::syncIcon.isInitialized || !::pausedChip.isInitialized || !::composer.isInitialized)return
         val paused=book.syncPaused(board.uid)
+        val paired=book.devices.valuesList().any { !it.has("pending") }
+        val answer=book.activeLink(board.uid)?.needsAnswer==true
+        syncIcon.mark=if(paired)Mark.Sync else Mark.Scan
+        syncIcon.tint=if(answer)0xff794511.toInt() else if(paired)green else ink
+        syncIcon.contentDescription=when { !paired->"配对 Mac";answer->"待确认的同步请求";else->"同步与绑定" }
+        syncIcon.background=round(if(answer)honey else android.graphics.Color.TRANSPARENT,24)
+        syncIcon.invalidate()
         syncIcon.visibility=if(paused)View.GONE else View.VISIBLE
         pausedChip.visibility=if(paused)View.VISIBLE else View.GONE
         composer.syncPaused=paused
@@ -696,10 +708,34 @@ class Main:ComponentActivity() {
             }.start()
         },5500)
     }
+    private fun locateNode(id:String) {
+        if(board.entries.none { it.uid==id }) { message("这条记录已移动或删除");return }
+        if(!canvasMode) {
+            saveTrail()
+            returnLevel=level
+            canvasMode=true
+            prefs.edit().putBoolean("canvas",true).apply()
+            render(switching=true)
+        }
+        val target=canvas ?: return
+        target.endSelection()
+        target.doOnPreDraw { if(canvas===target)target.reveal(id,locate=true) }
+        target.invalidate()
+    }
+
+    private fun findNode() {
+        if(board.entries.isEmpty()) { message("这块白板还没有记录");return }
+        val source=board.uid
+        NodeFinder(this,board,if(canvasMode)({ canvas?.endSelection();canvas?.fit() }) else null) { id->
+            if(board.uid==source)locateNode(id)
+        }.show()
+    }
+
     private fun rowActions(n:JSONObject) {
         composer.allow {
             Sheet(this,if(n.hasList)"清单操作" else if(n.task)"待办操作" else "记录操作").apply {
                 item(Mark.Copy,"复制") { host.copyNode(n) }
+                if(!canvasMode)item(Mark.Locate,"在白板定位") { locateNode(n.uid) }
                 if(!board.docBoard)item(Mark.Style,"节点样式","字体、字号、背景和标签") { changeAppearance(n) }
                 if(board.has("connections") && board.entries.size>1)
                     item(Mark.Branch,"排序与连线") { graphActions(n) }
@@ -893,7 +929,7 @@ class Main:ComponentActivity() {
                     dismiss()
                     Sheet(host,b.title).apply {
                         val paired=book.activeLink(b.uid)!=null
-                        item(Mark.Layers,"同步设置",if(paired)"已绑定 · 管理本板同步" else "仅在手机 · 绑定 Mac 白板") { hub.board(b.uid) }
+                        item(Mark.Sync,if(paired)"同步" else "绑定白板") { hub.board(b.uid) }
                         if(!paired)item(Mark.Logo,"重命名白板") { nameBoard(true,i) }
                         item(Mark.Trash,"删除白板",destructive=true) { removeBoard(i) }
                     }.show()
@@ -949,8 +985,7 @@ class Main:ComponentActivity() {
                     binding.offer(peer)?.let { "Mac · "+peer.boardLabel(it) } ?: "已绑定 Mac"
                 }
             }
-            item(Mark.Board,"本板同步设置",board.title+" · "+info) { hub.board(board.uid) }
-            item(Mark.Scan,"配对与授权","管理 Mac 设备和同步范围") { hub.show() }
+            item(Mark.Sync,"同步与绑定",info) { hub.home(board.uid) }
             item(Mark.Bell,"我的提醒",reminders.summary()) { reminders.hub() }
             item(Mark.Restore,"回收站",if(book.bin.length()>0)"${book.bin.length()} 项可恢复" else "暂时为空") { recycleBin() }
             val last=prefs.getLong("exportedAt",0L)
@@ -964,7 +999,7 @@ class Main:ComponentActivity() {
                     explain("输入\n直接写一笔，或点待办，每行一项。写新记录时点左侧图标切换类型。收起输入会保留未完成的草稿，点「…」可放弃。")
                     explain("图片\n点输入栏图片键，每条可配一张。点输入栏缩略图可预览、换图或移除。长按白板空白处还可直接贴图。")
                     explain("删除\n长按记录，或打开编辑栏「…」。点左上白板名称，再点各板的「…」可改名或删除。删除后可撤销或从回收站恢复。")
-                    explain("设备同步\n扫描 Mac「设备同步」的二维码，在电脑核对六位数字并授权白板，再在手机确认接收。原白板的节点修改和删除会双向同步。扫描「随手记收件箱」仍是单次投递。")
+                    explain("设备同步\n配对后，选择一块空白板接收内容。以后点同步交换两端改动，包含删除。长按列表记录可在白板定位。")
                 }.show()
             }
         }.show()

@@ -54,14 +54,18 @@ internal fun Book.requireFree(local:String,target:BoardTarget):JSONObject {
 
 internal class BoardPlan(
     val target:BoardTarget,val original:String,val phone:JSONObject,val mac:JSONObject,
-    val snapshot:JSONObject,val previous:JSONObject?,val result:JSONObject,
-    val moved:Boolean
+    val snapshot:JSONObject,val previous:JSONObject?,val result:JSONObject
 ) {
     val local get()=phone.uid
     val resume get()=previous!=null
+    val bothFull get()=!resume && phone.entries.isNotEmpty() && mac.entries.isNotEmpty()
+    private fun checkDirection() {
+        if(bothFull)throw DeviceError("两边都有内容。请选择一块空白板，避免重复导入")
+    }
     val deleted get()=previous?.optJSONObject("base")?.entries.orEmpty().map { it.uid }.toSet()
         .minus(phone.entries.map { it.uid }.toSet()).size
     fun verify(api:DeviceApi) {
+        checkDirection()
         val o=target.liveOffer(api)
         if(!o.getBoolean("accepted") || o.getLong("seq")!=snapshot.getLong("seq"))
             throw DeviceError("绑定状态已变化，请重新预览")
@@ -71,6 +75,7 @@ internal class BoardPlan(
             throw DeviceError("Mac 内容已变化，请重新预览")
     }
     fun install(book:Book) {
+        checkDirection()
         val peer=book.requireFree(local,target)
         val pos=book.boards.rows().indexOfFirst { it.uid==local }
         if(pos<0 || book.boards.getJSONObject(pos).toString()!=original ||
@@ -84,6 +89,7 @@ internal class BoardPlan(
         }
         link.put("localTitle",phone.title).put("paused",false)
         link.remove("last")
+        link.beginTransfer("bind")
         if(previous==null && phone.entries.isNotEmpty())book.keepOriginal(phone)
         target.attach(peer,link)
         peer.optJSONObject("intents")?.remove(local)
@@ -116,17 +122,16 @@ internal fun BoardTarget.preview(phone:JSONObject,original:String,previous:JSONO
         if(link.getLong("seq")<seq || previous.getLong("cursor")>link.getLong("cursor") ||
             previous.has("flight") && link.getLong("seq")>seq+1)
             throw DeviceError("原绑定进度已变化，请在 Mac 核对后重试")
-        return BoardPlan(this,original,phone,mac,link,previous,phone,false)
+        return BoardPlan(this,original,phone,mac,link,previous,phone)
     }
+    // Package imports get independent phone IDs. Even a perfect text match
+    // does not prove common lineage. Only a saved ledger may resume in place.
+    if(phone.entries.isNotEmpty() && mac.entries.isNotEmpty())
+        return BoardPlan(this,original,phone,mac,link,null,phone)
     if(phone.entries.any { it.lockedList || it.photoKeys.size+it.documents.size>64 })
         throw DeviceError("本板有只读清单或单条附件超过 64 份，请先在本地整理")
     val joint=mac.copyJson().put("title",phone.title)
-    val desktop=joint.entries
     val mobile=phone.copyJson().entries.let { if(phone.has("connections"))it else it.asReversed() }
-    val right=desktop.maxOfOrNull { it.spot.x+(it.manualWidth ?: 330) }
-    val left=mobile.minOfOrNull { it.spot.x }
-    val shift=if(right!=null && left!=null && left<right+64)right+64-left else 0f
-    if(mobile.any { it.spot.x+shift>2000000f })throw DeviceError("白板范围过大，请先调整节点位置")
     val ids=link.obj("ids")
     val rows=link.obj("rows")
     fun assign(local:String,edge:Boolean) {
@@ -137,7 +142,6 @@ internal fun BoardTarget.preview(phone:JSONObject,original:String,previous:JSONO
     }
     for(n in mobile) {
         assign(n.uid,false)
-        n.move(Spot(n.spot.x+shift,n.spot.y))
         // Device-owned document identities are scoped to the original grant.
         n.remove("managedImage")
         joint.array("items").put(n)
@@ -153,7 +157,7 @@ internal fun BoardTarget.preview(phone:JSONObject,original:String,previous:JSONO
     // Pin the first, additive-only flight together with the union. Edits made
     // before the first network round are carried into the following delta.
     DeviceRound(link,files,api).prepareAdditions(joint)
-    return BoardPlan(this,original,phone,mac,link,null,joint,shift!=0f)
+    return BoardPlan(this,original,phone,mac,link,null,joint)
 }
 /** A restorable, independent copy. No transport state or live alarm registration. */
 private fun Book.keepOriginal(src:JSONObject) {

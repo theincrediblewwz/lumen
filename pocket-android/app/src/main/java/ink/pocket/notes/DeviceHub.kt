@@ -7,9 +7,6 @@ import android.view.WindowManager
 import android.widget.EditText
 import android.widget.Toast
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 internal class DeviceHub(private val host:Activity,private val store:LocalStore,
     private val scan:()->Unit,private val image:(String)->Unit,private val open:(String)->Unit) {
@@ -17,9 +14,72 @@ internal class DeviceHub(private val host:Activity,private val store:LocalStore,
     private val book get()=requireNotNull(store.data)
     private var sheet:Sheet?=null
     private var revision=""
-    private val boards=BoardHub(host,store,::show,open)
-    val shown get()=sheet?.isShowing==true || boards.shown
-    fun close() { sheet?.dismiss();sheet=null;boards.close() }
+    private val boards=BoardHub(host,store,::show,open,{ id->requestFor(id) },::receive)
+    private var question:SyncQuestion?=null
+    private var prompt:Sheet?=null
+    private val seen=mutableSetOf<SyncQuestion>()
+    private var pendingOpen=""
+    fun home(id:String) {
+        if(book.devices.valuesList().none { !it.has("pending") })show()
+        else board(id)
+    }
+    fun offerPrompt(free:Boolean) {
+        val current=question
+        if(current!=null && !current.current(book))prompt?.dismiss()
+        if(prompt?.isShowing==true || !free && !boards.atHome && sheet?.isShowing!=true)return
+        val q=book.questions().firstOrNull { it !in seen } ?: return
+        if(sheet?.isShowing==true && sync.codes.isNotEmpty())return
+        display(q)
+    }
+    private fun requestFor(id:String) {
+        val q=book.questions().firstOrNull { it.local==id }
+        if(q!=null)display(q) else board(id)
+    }
+    private fun display(q:SyncQuestion) {
+        if(!q.current(book))return
+        val peer=book.devices.getJSONObject(q.target.tag)
+        val mac=peer.boardLabel(q.target.offer(peer) ?: return)
+        val phone=book.localBoard(q.local) ?: return
+        close()
+        seen.add(q)
+        question=q
+        val popup=Sheet(host,if(q.legacy)"Mac 有更新" else "Mac 请求同步")
+        prompt=popup
+        popup.setOnDismissListener { if(prompt===popup) { prompt=null;question=null } }
+        with(popup) {
+            body.addView(host.panel().apply {
+                background=host.round(mint,20);pad(16,13)
+                addView(host.txt("手机  ·  "+phone.title,16,ink,true))
+                gap(4)
+                addView(host.txt("Mac   ·  "+mac,16,ink,true))
+                gap(4)
+                addView(host.txt(peer.connectionName(),13,muted))
+            })
+            explain(if(q.legacy)"直接交换两端改动，包含删除。Mac 不会再弹窗。" else "本次交换两端改动，包含删除。")
+            confirm("同步") {
+                if(q.current(book)) { sync.answer(q,true);board(q.local) }
+                else notice("请求已失效")
+            }
+            item(Mark.Clock,"稍后") { if(q.legacy)sync.answer(q,false) }
+            if(!q.legacy)item(Mark.Close,"拒绝") { sync.answer(q,false) }
+        }
+        popup.show()
+    }
+    private fun receive(target:BoardTarget) {
+        val peer=book.devices.optJSONObject(target.tag) ?: return
+        val o=target.offer(peer) ?: return notice("授权已改变")
+        if(peer.optBoolean("paused") || target.link(peer)!=null)return notice("请检查绑定状态")
+        Sheet(host,"导入并绑定？").apply {
+            explain(peer.boardLabel(o)+" → 手机新空白板")
+            confirm("导入并绑定") {
+                sync.accept(target.tag,o)
+                pendingOpen=target.link(peer)?.optString("local").orEmpty()
+                this@DeviceHub.show()
+            }
+        }.show()
+    }
+    val shown get()=sheet?.isShowing==true || boards.shown || prompt?.isShowing==true
+    fun close() { sheet?.dismiss();sheet=null;boards.close();prompt?.dismiss();prompt=null;question=null }
     fun board(id:String) { close();boards.settings(id) }
     fun show() {
         close()
@@ -31,6 +91,10 @@ internal class DeviceHub(private val host:Activity,private val store:LocalStore,
     }
     private fun notice(text:String)=Toast.makeText(host,text,Toast.LENGTH_LONG).show()
     fun refresh() {
+        if(pendingOpen.isNotEmpty() && book.localBoard(pendingOpen)!=null) {
+            val id=pendingOpen;pendingOpen=""
+            if(sheet?.isShowing==true) { close();open(id);return }
+        }
         boards.refresh()
         if(boards.shown)return
         val view=sheet ?: return
@@ -41,7 +105,7 @@ internal class DeviceHub(private val host:Activity,private val store:LocalStore,
                 append(p.uid);append(p.optLong("last")/60000);append(p.optBoolean("paused"));append(p.opt("pending"))
                 append(p.opt("offers"));append(p.optJSONArray("retired")?.length())
                 for(l in p.obj("links").valuesList()) {
-                    append(l.optString("local"));append(l.has("base"));append(l.optBoolean("paused"))
+                    append(l.phase);append(l.opt("error"));append(l.optString("local"));append(l.has("base"));append(l.optBoolean("paused"))
                     append(l.optLong("cursor"));append(l.optLong("seq"));append(l.has("conflictIds"));append(l.has("flight"))
                 }
             }
@@ -70,32 +134,29 @@ internal class DeviceHub(private val host:Activity,private val store:LocalStore,
             if(peers.length()==0) {
                 body.addView(host.panel().apply {
                     background=host.round(mint,22);pad(17,16)
-                    addView(host.txt("在手机和 Mac 之间同步",18,green,true))
+                    addView(host.txt("连接 Mac",18,green,true))
                     gap(5)
-                    addView(host.txt("在 Mac 打开「设备同步」，扫码配对后，选择要在手机上使用的白板。",15,ink))
+                    addView(host.txt("扫描 Mac「设备同步」里的配对码。",15,ink))
                     gap(14)
                     addView(host.pill("扫码配对",true) { dismiss();scan() })
                 })
                 if(sync.lastError.isNotBlank())explain(sync.lastError)
-                explain("首次配对后自动同步。Tailscale 和局域网都可用，请在两端选择相同方式。")
+
             } else {
-                val paused=peers.valuesList().all { it.optBoolean("paused") }
-                val status=if(paused)"已暂停" else sync.status
-                body.addView(host.panel().apply {
-                    background=host.round(if(sync.lastError.isNotEmpty())honey else mint,20);pad(14)
-                    addView(host.txt(status,17,ink,true))
-                    gap(4)
-                    addView(host.txt("前台自动同步，后台由系统定期安排。",13,muted))
-                    if(!paused) {
-                        gap(11)
-                        addView(host.pill("立即同步",true) { sync.wake();notice("已请求同步") })
-                    }
-                })
+                val id=host.getPreferences(0).getString("activeBoard",null) ?: book.boards.rows().first().uid
+                val current=book.localBoard(id)
+                if(current!=null && peers.valuesList().any { !it.has("pending") }) {
+                    val bound=book.activeLink(id)!=null
+                    body.addView(host.pill(if(bound)"同步 · "+current.title else "绑定 · "+current.title,true) {
+                        board(id)
+                    })
+                    body.gap(6)
+                }
+                explain(sync.status)
                 for(peer in peers.valuesList()) {
                     val tag=DeviceTicket.read(peer).tag
-                    val at=peer.optLong("last")
-                    val last=if(at==0L)"等待首次同步" else "上次同步 "+SimpleDateFormat("MM/dd HH:mm",Locale.CHINA).format(Date(at))
-                    item(Mark.Layers,peer.connectionName(),if(peer.optBoolean("paused"))"已暂停 · 点此管理" else last+" · 管理") { settings(tag) }
+                    val last="设备管理"
+                    item(Mark.Layers,peer.connectionName(),if(peer.optBoolean("paused"))"已暂停 · 点此管理" else last) { settings(tag) }
                     sync.notices[tag]?.let { explain(it) }
                     if((peer.optJSONArray("retired")?.length() ?: 0)>0)explain("有旧授权已撤回，原手机内容已保留。")
                     val offers=peer.optJSONArray("offers")?.rows().orEmpty()
@@ -106,27 +167,33 @@ internal class DeviceHub(private val host:Activity,private val store:LocalStore,
                         val title=if(available)peer.boardLabel(o) else "原白板不可用"
                         val hint=when {
                             !available->"暂时不可用，保留手机内容"
-                            l==null->"待确认 · 查看接收范围"
+                            l==null->"可绑定"
                             l.optBoolean("paused") || peer.optBoolean("paused")->"暂停中"
+                            l.needsAnswer->"待确认"
+                            l.has("error")->l.optString("error")
                             !l.has("base")->"等待接收"
                             book.boards.rows().none { it.uid==l.optString("local") }->"本机回收站 · 恢复后继续"
                             l.has("conflictIds")->"请在电脑核对 · 手机稿在回收站"
                             book.drafts(l.getString("local")).any { it.draft.id.isNotEmpty() }->"有编辑草稿，保存或放弃后同步"
                             book.hasLocalEdit(l)->"手机有改动待同步"
-                            else->"双向同步"
+                            else->"已绑定"
                         }
                         item(Mark.Board,title,hint) { manageBoard(tag,o) }
                     }
                 }
                 item(Mark.Scan,"添加设备") { scan() }
             }
-            item(Mark.Import,"从图片识别二维码","只在本机读取所选图片") {
+            item(Mark.Import,"从图片扫码") {
                 Sheet(host,"选择连接方式").apply {
                     item(Mark.Layers,"Tailscale") { image("tailscale") }
                     item(Mark.Board,"局域网") { image("lan") }
                 }.show()
             }
-            item(Mark.Up,"单次投递","扫描 Mac 随手记收件箱的旧版二维码") { scan() }
+            item(Mark.More,"其他方式") {
+                Sheet(host,"其他方式").apply {
+                    item(Mark.Up,"单次投递","扫描旧版随手记收件箱") { scan() }
+                }.show()
+            }
         }
     }
     private fun manageBoard(tag:String,o:JSONObject) {
@@ -138,18 +205,17 @@ internal class DeviceHub(private val host:Activity,private val store:LocalStore,
                 val target=BoardTarget(tag,o.uid,o.getString("grant"))
                 val id=o.optString("localId")
                 if(peer.optJSONObject("intents")?.has(id)==true) {
-                    explain("这是手机刚创建的白板，请回到原板确认合并。")
+                    explain("请回到手机原板确认绑定。")
                     item(Mark.Board,"继续关联原板") { board(id) }
                     return@apply
                 }
-                explain("可以绑定已有手机白板，也可接收为独立白板。确认后，两端的编辑、附件、关联提醒和节点删除会同步。")
                 if(o.getBoolean("available")) {
-                    item(Mark.Branch,"绑定手机已有白板","选择本机白板，预览后合并") { boards.pickPhone(target) }
-                    body.addView(host.pill("接收为新白板并同步",true) {
-                        dismiss();sync.accept(tag,o);this@DeviceHub.show()
-                    })
+                    item(Mark.Import,"导入到手机","选择空白板或新建") { boards.pickPhone(target) }
+                    val idNow=host.getPreferences(0).getString("activeBoard",null)
+                    val current=idNow?.let { book.localBoard(it) }
+                    if(current!=null && book.activeLink(current.uid)==null && !current.docBoard)
+                        item(Mark.Board,"绑定当前白板",current.title) { boards.read(current.uid,target) }
                 }
-                item(Mark.Close,"暂不接收") { this@DeviceHub.show() }
             } else {
                 val local=l.getString("local")
                 if(book.boards.rows().any { it.uid==local }) {
@@ -157,6 +223,12 @@ internal class DeviceHub(private val host:Activity,private val store:LocalStore,
                     item(Mark.Layers,"本板同步设置","查看绑定、单独同步或解除绑定") { board(local) }
                 }
                 else if(l.has("base"))explain("白板已从手机移除。请先从本机回收站恢复，电脑原件不受影响。")
+                else if(l.phase.isEmpty() && !l.optBoolean("paused") && !peer.optBoolean("paused") && o.getBoolean("available")) {
+                    item(Mark.Import,"继续接收") {
+                        sync.accept(tag,o)
+                        this@DeviceHub.show()
+                    }
+                }
                 item(Mark.Clock,if(l.optBoolean("paused"))"恢复此白板同步" else "暂停此白板同步") {
                     sync.setting { peer.obj("links").optJSONObject(o.uid)?.let { it.put("paused",!it.optBoolean("paused")) } }
                     this@DeviceHub.show()
@@ -175,7 +247,7 @@ internal class DeviceHub(private val host:Activity,private val store:LocalStore,
         val peer=book.devices.optJSONObject(tag) ?: return
         Sheet(host,peer.connectionName()).apply {
             val paused=peer.optBoolean("paused")
-            item(Mark.Clock,if(paused)"恢复自动同步" else "暂停自动同步") {
+            item(Mark.Clock,if(paused)"恢复设备" else "暂停设备") {
                 sync.setting { peer.put("paused",!paused) };this@DeviceHub.show()
             }
             item(Mark.Layers,"更新电脑地址","更换网络后，按 Mac 显示的地址修改") {
