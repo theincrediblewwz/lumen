@@ -10,6 +10,8 @@ export function useModalFocus(onClose: () => void) {
     const previous = document.activeElement as HTMLElement | null;
     card.current?.querySelector<HTMLButtonElement>('.settings-close')?.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
+      // A native modal dialog owns keyboard focus above a portal-based panel.
+      if (event.target instanceof Element && event.target.closest('dialog[open]') && !card.current?.contains(event.target)) return;
       if (event.key === 'Escape' && !event.isComposing) {
         event.preventDefault();
         event.stopImmediatePropagation();

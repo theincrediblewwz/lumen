@@ -1,4 +1,5 @@
 import {DeviceCenter, startDeviceSync} from './components/DeviceCenter';
+import {DeviceRequests} from './components/DeviceRequests';
 import {PocketInbox} from './components/PocketInbox';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
@@ -1434,6 +1435,7 @@ export default function App() {
         onClose={() => setSnapshotOpen(false)}
         onRestored={(board) => {pendingBoards.current.delete(board.id);setActiveBoard(board);setBoardGeneration(n=>n+1);}}
       />
+      {phase==='ready'&&canvasScope&&<DeviceRequests key={canvasScope} scope={canvasScope} flush={flushBoards}/>}
       {deviceView==='center'&&<DeviceCenter key={'device-center-'+canvasScope} scope={canvasScope} close={()=>setDeviceView(null)} inbox={()=>setDeviceView('inbox')}/>}
       {deviceView==='inbox'&&<PocketInbox scope={canvasScope} close={()=>setDeviceView(null)} refresh={async()=>{
         const catalog=await readCatalog();acceptCatalog(catalog)

@@ -1,12 +1,11 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, type RefObject } from 'react';
 
 const focusable = '[tabindex], a[href], button, input, textarea, select, [contenteditable="true"]';
 
 // Observe the committed world, including rapid crossings where the card set
 // can change between two zoom frames. Avoid inherited inert/visibility here:
 // they force WebKit to restyle every retained KaTeX glyph.
-export function useDetailLayer() {
-  const ref = useRef<HTMLDivElement>(null);
+export function useDetailLayer(ref: RefObject<HTMLDivElement>) {
   useLayoutEffect(() => {
     const layer = ref.current;
     if (!layer) return;
@@ -55,6 +54,5 @@ export function useDetailLayer() {
       world.disconnect();
       if (hidden) restore();
     };
-  }, []);
-  return ref;
+  }, [ref]);
 }

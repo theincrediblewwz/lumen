@@ -1,4 +1,4 @@
-//! Creating an empty native board is the only extension to the wire protocol.
+//! Creating an empty native board is an optional extension to the wire protocol.
 //! The destination is configured locally. Content still goes through accept/pull/push.
 use super::*;
 

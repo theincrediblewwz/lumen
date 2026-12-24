@@ -39,6 +39,35 @@ function rememberPreview(source: string, html: string) {
   }
 }
 
+function cleanMarkdown(value: string, preserveLines: boolean, references?: LinkReferences, foldHeadings = false) {
+  return DOMPurify.sanitize(renderMarkdown(value, undefined, { guessMath: true, references, foldHeadings, preserveLines }).html,
+      { FORBID_TAGS: ['img', 'iframe', 'style', 'script', 'input', 'form'], FORBID_ATTR: ['style'] });
+}
+
+function renderFormulas(formulas: NodeListOf<HTMLElement>) {
+  formulas.forEach(el => {
+    try {
+      katex.render(el.dataset.tex ?? '', el, {
+        displayMode: el.classList.contains('math-block'), throwOnError: false, trust: false, strict: false,
+      });
+    } catch { el.textContent = el.dataset.tex ?? ''; }
+    el.setAttribute('data-done', '1');
+  });
+}
+
+// Only prepare small math titles near the viewport. Use the same sanitizer,
+// KaTeX options and bounded cache as a mounted card, with no layout reads.
+export function prepareMathTitle(value: string) {
+  const key = 'title:' + value;
+  if (preparedTitles.has(key)) return;
+  const el = document.createElement('div');
+  el.innerHTML = cleanMarkdown(value, true);
+  const formulas = el.querySelectorAll<HTMLElement>('.math[data-tex]:not([data-done])');
+  if (formulas.length > 4) return;
+  renderFormulas(formulas);
+  rememberPreview(key, el.innerHTML);
+}
+
 /** Shared, offline Markdown for titles, question documents and live previews. */
 export const MarkdownView = memo(function MarkdownView({value, className='', inline=false, references, foldHeadings=false, boardPreview=false, boardTitle=false, preserveLines=false}: {
   value:string; className?:string; inline?:boolean; references?:LinkReferences; foldHeadings?:boolean; boardPreview?:boolean; boardTitle?:boolean; preserveLines?:boolean;
@@ -48,8 +77,7 @@ export const MarkdownView = memo(function MarkdownView({value, className='', inl
   const canReusePreview = (boardPreview || boardTitle) && !references && !foldHeadings;
   const cacheKey = canReusePreview ? boardTitle ? 'title:' + value : (preserveLines ? 'lines:' : 'md:') + value : '';
   const html = useMemo(() => (canReusePreview ? (boardTitle ? preparedTitles : preparedPreviews).get(cacheKey) : undefined) ??
-    DOMPurify.sanitize(renderMarkdown(value, undefined, { guessMath: true, references, foldHeadings, preserveLines }).html,
-      { FORBID_TAGS: ['img', 'iframe', 'style', 'script', 'input', 'form'], FORBID_ATTR: ['style'] }),
+    cleanMarkdown(value, preserveLines, references, foldHeadings),
   [value, references, foldHeadings, canReusePreview, boardTitle, cacheKey, preserveLines]);
   useLayoutEffect(() => {
     const element = ref.current;
@@ -88,10 +116,7 @@ export const MarkdownView = memo(function MarkdownView({value, className='', inl
       void job.done.then(() => { if (active && boardTitle && cacheKey) rememberPreview(cacheKey, element.innerHTML); });
       return () => { active = false; job.cancel(); };
     }
-    formulas.forEach(el=>{
-      try { katex.render(el.dataset.tex??'',el,{displayMode:el.classList.contains('math-block'),throwOnError:false,trust:false,strict:false}); el.setAttribute('data-done','1'); }
-      catch { el.textContent=el.dataset.tex??''; el.setAttribute('data-done','1'); }
-    });
+    renderFormulas(formulas);
     if (boardTitle && cacheKey && !preparedTitles.has(cacheKey)) rememberPreview(cacheKey, formulas.length ? element.innerHTML : html);
   },[html, canReusePreview, cacheKey, boardTitle]);
   return <div ref={ref} className={`markdown-body markdown-live${preserveLines?' keep-lines':''}${inline?' is-inline':''} ${className}`} dangerouslySetInnerHTML={{__html:html}} onClick={e=>{

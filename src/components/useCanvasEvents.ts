@@ -1,8 +1,8 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
 
-// Pan and zoom change the board's handlers each frame. Keep memoized cards
-// independent of the camera, but send events to the last committed render.
-export function useCardEvents<T extends Record<string, (...args: never[]) => unknown>>(events: T): T {
+// Keep memoized cards, heat regions and connections independent of camera
+// movement, but send their events to the last committed render.
+export function useCanvasEvents<T extends Record<string, (...args: never[]) => unknown>>(events: T): T {
   const latest = useRef(events);
   useLayoutEffect(() => { latest.current = events; });
   return useMemo(() => Object.fromEntries(Object.keys(events).map(key =>

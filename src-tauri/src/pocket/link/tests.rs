@@ -1,4 +1,6 @@
 use super::*;
+#[path = "request_tests.rs"]
+mod request_tests;
 pub(super) struct Library {
     pub(super) root: std::path::PathBuf,
     b: String,
@@ -31,6 +33,7 @@ impl Library {
                 name: "手机".into(),
                 channel: Channel::Lan,
                 paused: false,
+                requests: false,
                 destination: None,
                 created: Map::new(),
                 last: 0,

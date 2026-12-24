@@ -1,4 +1,6 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import { PAN_STEP, screenTranslation, type HeatLayers } from './useCanvasPan';
+import { useCanvasEvents } from './useCanvasEvents';
 import { createPortal } from 'react-dom';
 import { visibleWorldRect, type Size, type Viewport } from '../canvas/CanvasEngine';
 import { edgeGeometry, segmentHitsBox, type Box } from '../canvas/geometry';
@@ -44,7 +46,8 @@ function layoutHeatArrows(cells: HeatCell[], relations: HeatRelation[], zoom: nu
   });
 }
 
-function HeatArrows({ cells, relations, viewport, size }: {
+function HeatArrows({ layers, cells, relations, viewport, size }: {
+  layers: HeatLayers;
   cells: HeatCell[]; relations: HeatRelation[]; viewport: Viewport; size: Size;
 }) {
   const marker = useId().replace(/:/g, '');
@@ -53,14 +56,14 @@ function HeatArrows({ cells, relations, viewport, size }: {
   // Every endpoint stays anchored to its region, including regions outside the current viewport.
   const paths = useMemo(() => layoutHeatArrows(cells, relations, zoom, maxLabelWidth), [cells, relations, zoom, maxLabelWidth]);
   const view = { x: -x, y: -y, w: size.width, h: size.height };
-  const visible = paths.filter(({ geometry }) => segmentHitsBox(geometry.start, geometry.end, view, 12));
+  const visible = paths.filter(({ geometry }) => segmentHitsBox(geometry.start, geometry.end, view, PAN_STEP + 12));
   if (!visible.length) return null;
 
   return <svg className="heat-arrows" aria-label="热力区域连线" role="img">
     <defs><marker id={marker} viewBox="0 0 10 10" refX="9.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
       <path d="M0 0L10 5L0 10z" fill="currentColor" />
     </marker></defs>
-    <g transform={'translate(' + x + ',' + y + ')'}>
+    <g ref={layers.arrows} transform={'translate(' + x + ',' + y + ')'}>
       {visible.map(({ id, name, geometry }) => <path key={id} d={geometry.d} markerEnd={'url(#' + marker + ')'}>
         <title>{name}</title>
       </path>)}
@@ -68,8 +71,8 @@ function HeatArrows({ cells, relations, viewport, size }: {
   </svg>;
 }
 
-export function HeatOverview({ cells, relations, level, viewport, size, description, onExpand, onLocate, onEdit }: {
-  cells: HeatCell[]; relations: HeatRelation[]; level: number; viewport: Viewport; size: Size; description: string;
+export function HeatOverview({ layers, cells, relations, level, viewport, size, description, onExpand, onLocate, onEdit }: {
+  layers: HeatLayers; cells: HeatCell[]; relations: HeatRelation[]; level: number; viewport: Viewport; size: Size; description: string;
   onExpand: (cell: HeatCell) => void;
   onLocate: (nodeId: string, grouped: boolean) => void;
   onEdit?: (cell: HeatCell, event: MouseEvent) => void;
@@ -122,64 +125,31 @@ export function HeatOverview({ cells, relations, level, viewport, size, descript
       if (!list.current?.contains(target) && !popup.trigger.contains(target)) setPopup(null);
     };
     const close = () => setPopup(null);
+    const dragged = (event: PointerEvent) => {
+      if (event.buttons & 1) outside(event);
+    };
     window.addEventListener('pointerdown', outside, true);
+    window.addEventListener('pointermove', dragged, true);
     window.addEventListener('blur', close);
     window.addEventListener('resize', close);
     return () => {
       window.removeEventListener('pointerdown', outside, true);
+      window.removeEventListener('pointermove', dragged, true);
       window.removeEventListener('blur', close);
       window.removeEventListener('resize', close);
     };
   }, [popup]);
 
+  const { edit, ...actions } = useCanvasEvents({
+    open, closeSoon, close: () => setPopup(null), onExpand, onLocate,
+    edit: (cell: HeatCell, event: MouseEvent) => onEdit?.(cell, event),
+  });
   return <>
     <div className="heat-layer" aria-label={description} data-level={level}>
-      {relations.length > 0 && <HeatArrows cells={cells} relations={relations} viewport={viewport} size={size} />}
-      <div className="heat-pan" style={{ transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0)` }}>
-      {visibleCells.map(cell => {
-        const single = cell.labels.length === 1 ? cell.labels[0] : undefined;
-        const named = cell.labels.length > 0;
-        const active = popup?.cellId === cell.id && cell.labels.length > 1;
-        const counts = `${cell.count} 个节点${cell.flowCount ? ` · ${cell.flowCount} 个含子流程` : ''}`;
-        return <div className={`heat-region${active ? ' is-active' : ''}`} key={cell.id}
-          style={{ left: cell.x * viewport.zoom, top: cell.y * viewport.zoom, width: Math.max(8, cell.w * viewport.zoom), height: Math.max(8, cell.h * viewport.zoom) }}
-          onDoubleClick={event => event.stopPropagation()}
-          onContextMenu={event => {
-            event.preventDefault(); event.stopPropagation(); setPopup(null); onEdit?.(cell, event);
-          }}>
-          <button type="button" className={`heat-cell${cell.flowCount ? ' has-flow' : ''}${named ? ' has-heat-name' : ''}`}
-            data-canvas-pan=""
-            data-count={cell.count} data-flow-count={cell.flowCount} title={`${counts} · 点击逐级放大`}
-            aria-label={`放大包含 ${counts} 的热力区域`} style={{
-              opacity: cell.flowCount ? 1 : Math.min(.95, .45 + Math.log2(cell.count + 1) * .08),
-              '--heat-color': cell.color || 'var(--accent)', '--flow-glow': flowHighlight(cell.flowColor),
-            } as CSSProperties} onClick={event => { event.stopPropagation(); onExpand(cell); }}
-            onKeyDown={event => {
-              if (onEdit && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
-                event.preventDefault();
-                const box = event.currentTarget.getBoundingClientRect();
-                event.currentTarget.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 }));
-              }
-            }}>
-            {cell.count > 1 && <span className="heat-cell-count">{cell.count}</span>}
-          </button>
-          {single && <button type="button" className="heat-label-anchor" data-heat-node={single.nodeId} data-canvas-pan=""
-            title={`定位到 ${single.name}`} style={{ left: (single.x - cell.x) * viewport.zoom, top: (single.y - cell.y) * viewport.zoom }}
-            onClick={event => { event.stopPropagation(); onLocate(single.nodeId, false); }}>
-            <HeatLabelText label={single}/>
-          </button>}
-          {cell.labels.length > 1 && <button type="button" className="heat-label-anchor heat-label-summary" data-canvas-pan=""
-            aria-haspopup="dialog" aria-expanded={active} aria-controls={active ? id : undefined}
-            onPointerEnter={event => open(cell.id, event.currentTarget, event.clientX)} onPointerLeave={closeSoon}
-            onClick={event => {
-              event.stopPropagation();
-              const box = event.currentTarget.getBoundingClientRect();
-              open(cell.id, event.currentTarget, event.detail ? event.clientX : box.left + box.width / 2, !event.detail);
-            }} onKeyDown={event => { if (event.key === 'Escape' && active) { event.stopPropagation(); setPopup(null); } }}>
-            <HeatLabelText label={cell.labels[0]} size={16}>{cell.labels.length} 个重要节点</HeatLabelText>
-          </button>}
-        </div>;
-      })}
+      {relations.length > 0 && <HeatArrows layers={layers} cells={cells} relations={relations} viewport={viewport} size={size} />}
+      <div ref={layers.heat} className="heat-pan" style={{ transform: screenTranslation(viewport) }}>
+        {visibleCells.map(cell => <HeatRegion key={cell.id} id={id} cell={cell} zoom={viewport.zoom}
+          active={popup?.cellId === cell.id && cell.labels.length > 1} {...actions} onEdit={onEdit && edit} />)}
       </div>
     </div>
     {popup && members && members.length > 1 && createPortal(<div id={id} ref={list}
@@ -197,3 +167,54 @@ export function HeatOverview({ cells, relations, level, viewport, size, descript
     </div>, document.body)}
   </>;
 }
+
+const HeatRegion = memo(function HeatRegion({ cell, zoom, id, active, open, close, closeSoon, onExpand, onLocate, onEdit }: {
+  cell: HeatCell; zoom: number; id: string; active: boolean;
+  open: (cellId: string, trigger: HTMLButtonElement, x: number, focus?: boolean) => void;
+  close: () => void; closeSoon: () => void;
+  onExpand: (cell: HeatCell) => void;
+  onLocate: (nodeId: string, grouped: boolean) => void;
+  onEdit?: (cell: HeatCell, event: MouseEvent) => void;
+}) {
+  const single = cell.labels.length === 1 ? cell.labels[0] : undefined;
+  const named = cell.labels.length > 0;
+  const counts = `${cell.count} 个节点${cell.flowCount ? ` · ${cell.flowCount} 个含子流程` : ''}`;
+  return <div className={`heat-region${active ? ' is-active' : ''}`}
+    style={{ left: cell.x * zoom, top: cell.y * zoom, width: Math.max(8, cell.w * zoom), height: Math.max(8, cell.h * zoom) }}
+    onDoubleClick={event => event.stopPropagation()}
+    onContextMenu={event => {
+      event.preventDefault(); event.stopPropagation(); close(); onEdit?.(cell, event);
+    }}>
+    <button type="button" className={`heat-cell${cell.flowCount ? ' has-flow' : ''}${named ? ' has-heat-name' : ''}`}
+      data-canvas-pan=""
+      data-count={cell.count} data-flow-count={cell.flowCount} title={`${counts} · 点击逐级放大`}
+      aria-label={`放大包含 ${counts} 的热力区域`} style={{
+        opacity: cell.flowCount ? 1 : Math.min(.95, .45 + Math.log2(cell.count + 1) * .08),
+        '--heat-color': cell.color || 'var(--accent)', '--flow-glow': flowHighlight(cell.flowColor),
+      } as CSSProperties} onClick={event => { event.stopPropagation(); onExpand(cell); }}
+      onKeyDown={event => {
+        if (onEdit && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
+          event.preventDefault();
+          const box = event.currentTarget.getBoundingClientRect();
+          event.currentTarget.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 }));
+        }
+      }}>
+      {cell.count > 1 && <span className="heat-cell-count">{cell.count}</span>}
+    </button>
+    {single && <button type="button" className="heat-label-anchor" data-heat-node={single.nodeId} data-canvas-pan=""
+      title={`定位到 ${single.name}`} style={{ left: (single.x - cell.x) * zoom, top: (single.y - cell.y) * zoom }}
+      onClick={event => { event.stopPropagation(); onLocate(single.nodeId, false); }}>
+      <HeatLabelText label={single}/>
+    </button>}
+    {cell.labels.length > 1 && <button type="button" className="heat-label-anchor heat-label-summary" data-canvas-pan=""
+      aria-haspopup="dialog" aria-expanded={active} aria-controls={active ? id : undefined}
+      onPointerEnter={event => open(cell.id, event.currentTarget, event.clientX)} onPointerLeave={closeSoon}
+      onClick={event => {
+        event.stopPropagation();
+        const box = event.currentTarget.getBoundingClientRect();
+        open(cell.id, event.currentTarget, event.detail ? event.clientX : box.left + box.width / 2, !event.detail);
+      }} onKeyDown={event => { if (event.key === 'Escape' && active) { event.stopPropagation(); close(); } }}>
+      <HeatLabelText label={cell.labels[0]} size={16}>{cell.labels.length} 个重要节点</HeatLabelText>
+    </button>}
+  </div>;
+});

@@ -11,6 +11,7 @@ import { aggregateHeat, heatLevel, intersects, isolatedHeatLabelZoom, MIN_BOARD_
 import { matchShortcut, shortcut } from '../canvas/shortcuts';
 import { EdgeLabel } from './EdgeLabel';
 import { NodeCard } from './NodeCard';
+import { PAN_STEP, screenTranslation, useCanvasPan } from './useCanvasPan';
 import { HeatLabelText, HeatOverview } from './HeatOverview';
 import { copyPreviewMemory } from './NodePreview';
 
@@ -56,6 +57,7 @@ export function BranchFocusView({ rootId, nodes, edges, projectId, boardId, docV
   const layout = useMemo(() => branch && layoutFocusBranch(branch, sizes, size.width), [branch, sizes, size.width]);
   const scene = useMemo(() => layout && offsetFocusBranch(layout, offsets), [layout, offsets]);
   const viewport = camera ?? (scene ? startViewport(scene, size) : { x: 0, y: 0, zoom: 1 });
+  const { layers, move: panTo, finish: finishPan } = useCanvasPan(viewport, setCamera);
   const latest = useRef(viewport);
   latest.current = viewport;
   const paintCamera = useCallback((next: Viewport) => {
@@ -85,7 +87,7 @@ export function BranchFocusView({ rootId, nodes, edges, projectId, boardId, docV
   }, [scene, detailLevel, boxes, zoom]);
   const edgeView = { x: -viewport.x, y: -viewport.y, w: size.width, h: size.height };
   const laid = edgeLayout.filter(({ edge, bounds }) =>
-    intersects(bounds, edgeView, edge.label ? Math.max(100, EDGE_LABEL_MAX_WIDTH * zoom / 2) : 100));
+    intersects(bounds, edgeView, edge.label ? Math.max(100, EDGE_LABEL_MAX_WIDTH * zoom / 2 + PAN_STEP) : 100));
 
   useEffect(() => {
     const el = host.current;
@@ -124,6 +126,7 @@ export function BranchFocusView({ rootId, nodes, edges, projectId, boardId, docV
   const finishDrag = useCallback((cancelled: boolean) => {
     const d = drag.current;
     if (!d) return;
+    if (!d.nodeId) finishPan();
     drag.current = undefined;
     suppressClick.current = d.moved || cancelled;
     setDragging(false);
@@ -132,7 +135,7 @@ export function BranchFocusView({ rootId, nodes, edges, projectId, boardId, docV
       const capture = host.current?.hasPointerCapture(d.pointer) ? host.current : d.capture;
       if (capture.hasPointerCapture(d.pointer)) capture.releasePointerCapture(d.pointer);
     }
-  }, [moveCard]);
+  }, [finishPan, moveCard]);
   useEffect(() => {
     const interrupt = () => finishDrag(true);
     const onHidden = () => { if (document.hidden) interrupt(); };
@@ -197,7 +200,7 @@ export function BranchFocusView({ rootId, nodes, edges, projectId, boardId, docV
       const zoom = d.viewport.zoom;
       moveCard(d.nodeId, { x: d.offset.x + dx / zoom, y: d.offset.y + dy / zoom });
     } else {
-      paintCamera({ ...d.viewport, x: d.viewport.x + dx, y: d.viewport.y + dy });
+      panTo({ ...d.viewport, x: d.viewport.x + dx, y: d.viewport.y + dy });
     }
   };
   const endDrag = (event: PointerEvent) => {
@@ -260,20 +263,20 @@ export function BranchFocusView({ rootId, nodes, edges, projectId, boardId, docV
           <path d="M0 0L10 5L0 10z" fill="var(--focus-flow-ink)"/>
         </marker>
       </defs>
-      <g transform={`translate(${viewport.x},${viewport.y})`}>
+      <g ref={layers.edges} transform={`translate(${viewport.x},${viewport.y})`}>
         {laid.map(({ edge, geo, step }) => <path key={edge.id} className={`edge-line${step ? ' focus-step-line' : ''}`} fill="none" d={geo.d}
           data-from={edge.from} data-to={edge.to} markerEnd={edge.directed ? `url(#${marker}-${step ? 'step' : 'arrow'})` : undefined} />)}
       </g>
     </svg>
-    <div className="edge-label-layer is-detail">{laid.map(({ edge, geo }) => edge.label &&
-      <EdgeLabel key={edge.id} label={edge.label} x={geo.labelPoint.x + viewport.x} y={geo.labelPoint.y + viewport.y} zoom={zoom} />)}</div>
-    {detailLevel > 0 && <HeatOverview key={detailLevel} cells={heat}
+    <div ref={layers.captions} className="edge-label-layer is-detail" style={{ transform: screenTranslation(viewport) }}>{laid.map(({ edge, geo }) => edge.label &&
+      <EdgeLabel key={edge.id} label={edge.label} x={geo.labelPoint.x} y={geo.labelPoint.y} zoom={zoom} />)}</div>
+    {detailLevel > 0 && <HeatOverview layers={layers} key={detailLevel} cells={heat}
       relations={heatRelations} level={detailLevel} viewport={viewport} size={size} description="专注分支概览" onLocate={locate}
       onExpand={cell => travel(recenter(cell, size, Math.min(1, (cameraMotion.current?.target.zoom ?? zoom) * 2)))} />}
     {locatedAt && locatedName && <div className="heat-label-destination" style={{ left: locatedAt.x, top: locatedAt.y }}>
       <HeatLabelText label={locatedName}/>
     </div>}
-    <div className="canvas-world" style={{ transform: viewportToTransform(viewport), transformOrigin: '0 0', ['--image-pager-scale' as string]: 1 / Math.min(zoom, 1) }}>
+    <div ref={layers.world} className="canvas-world" style={{ transform: viewportToTransform(viewport), transformOrigin: '0 0', ['--image-pager-scale' as string]: 1 / Math.min(zoom, 1) }}>
       {cards.map(({ node, box, step }) => <div key={node.id} className={`branch-focus-card${step ? ' is-flow-step' : ''}`}
         data-focus-step={step || undefined} style={{ left: box.x, top: box.y, width: box.w, height: box.h }} onDoubleClickCapture={event => {
           if (!(event.target as HTMLElement).closest('button')) readCard(node.id);

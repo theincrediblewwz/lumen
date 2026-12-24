@@ -347,7 +347,17 @@ fn handle(app: &tauri::AppHandle, mut socket: TcpStream, scope: &str, mode: Chan
         }
     };
     let payload = match run() {
-        Ok(data) => json!({"ok":true,"result":data}),
+        Ok(data) => {
+            // Notify only after a durable change. The window retrieves the
+            // latest scoped requests, never trusts event data as an answer.
+            if matches!(
+                request["op"].as_str(),
+                Some("request_sync" | "answer_sync" | "finish_sync" | "ack" | "create_board")
+            ) {
+                let _ = app.emit_to("main", "lumen://device-requests", scope);
+            }
+            json!({"ok":true,"result":data})
+        }
         Err(e) => json!({"ok":false,"error":e}),
     };
     write_frame(
@@ -416,6 +426,7 @@ pub(super) fn listen(
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::Library;
     use super::*;
     #[test]
     fn frame_roundtrip_and_wrong_direction_rejected() {
@@ -441,26 +452,122 @@ mod tests {
         let Ok(cp) = std::env::var("LUMEN_JVM_PROBE_CP") else {
             return;
         };
-        let t = super::super::tests::Library::new();
+        run_probe(&cp, "DeviceProtocolProbeKt", |_, _| {});
+    }
+
+    #[test]
+    #[ignore = "requires Android 0.10 Kotlin sources and scripts/SyncRequestProbe.kt"]
+    fn jvm_request_probe() {
+        let cp = std::env::var("LUMEN_JVM_PROBE_CP").unwrap();
+        let t = run_probe(&cp, "SyncRequestProbeKt", |t, q| {
+            let action = |op: &str, key: &str, accept: bool| {
+                let query = json!({"op":op,"board":q["board"],"grant":q["grant"],"requestId":key,"accept":accept});
+                requests::control(
+                    &t.root,
+                    &mut State::load(&t.root).unwrap(),
+                    &Catalog::read(&t.root).unwrap(),
+                    "phone",
+                    &query,
+                    true,
+                )
+                .unwrap();
+            };
+            match (q["op"].as_str(), q["requestId"].as_str()) {
+                (Some("request_sync"), Some("phone-decline")) => {
+                    action("later_sync", "phone-decline", false);
+                    action("answer_sync", "phone-decline", false);
+                }
+                (Some("request_sync"), Some("phone-ok")) => {
+                    let mut b = t.board();
+                    let mut node = b.nodes[0].clone();
+                    node.id = "mac-added".into();
+                    node.title = "电脑新增".into();
+                    b.nodes.push(node);
+                    st::save_board(&t.root, &b).unwrap();
+                    action("answer_sync", "phone-ok", true);
+                }
+                (Some("finish_sync"), Some("phone-ok")) => {
+                    action("request_sync", "mac-decline", false)
+                }
+                (Some("answer_sync"), Some("mac-decline")) => {
+                    let mut b = t.board();
+                    b.nodes
+                        .iter_mut()
+                        .find(|n| n.id == "mac-added")
+                        .unwrap()
+                        .title = "电脑更新".into();
+                    st::save_board(&t.root, &b).unwrap();
+                    action("request_sync", "mac-ok", false);
+                }
+                (Some("finish_sync"), Some("mac-ok")) => {
+                    let original = t.board();
+                    let blank =
+                        st::create_board(&t.root, &original.project_id, &original.name).unwrap();
+                    let catalog = Catalog::read(&t.root).unwrap();
+                    let mut s = State::load(&t.root).unwrap();
+                    let choices = center::choices(&t.root, &s, &catalog, "phone").unwrap();
+                    let destination = &choices["boards"][0];
+                    assert_eq!(destination["id"], blank.id);
+                    center::bind(
+                        &t.root,
+                        &mut s,
+                        &catalog,
+                        &json!({"device":"phone","board":blank.id,
+                        "revision":destination["revision"],"toMac":true}),
+                    )
+                    .unwrap();
+                }
+                _ => {}
+            }
+        });
+        let board = t.board();
+        assert_eq!(board.nodes.len(), 3);
+        let photo = board.nodes.iter().find(|n| n.title == "手机图片").unwrap();
+        assert_eq!(photo.x, 118.0);
+        assert_eq!(photo.docs.len(), 1);
+        let state = State::load(&t.root).unwrap();
+        assert_eq!(state.devices["phone"].boards[&board.id].seq, 2);
+        let (added, g) = state.devices["phone"]
+            .boards
+            .iter()
+            .find(|(k, _)| **k != board.id)
+            .unwrap();
+        assert!(g.bound());
+        assert_eq!(g.seq, 1);
+        let target = Catalog::read(&t.root)
+            .unwrap()
+            .load(&t.root, added)
+            .unwrap();
+        assert_eq!(target.nodes.len(), 1);
+        assert_eq!(target.nodes[0].title, "手机首发");
+        assert!(state.conflicts.is_empty());
+    }
+
+    fn run_probe(cp: &str, class: &str, after: impl Fn(&Library, &Value)) -> Library {
+        let t = Library::new();
         let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         server.set_nonblocking(true).unwrap();
         let mut qr = invite("probe", Channel::Lan, Ipv4Addr::LOCALHOST).unwrap();
         qr["port"] = json!(server.local_addr().unwrap().port());
         let id = qr["id"].as_str().unwrap().to_owned();
         let mut child = std::process::Command::new("java")
-            .args(["-cp", &cp, "DeviceProtocolProbeKt"])
+            .args(["-cp", cp, class])
             .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         writeln!(child.stdin.take().unwrap(), "{qr}").unwrap();
         let start = std::time::Instant::now();
         let mut key = key32(qr["key"].as_str().unwrap()).unwrap();
-        for n in 0..8 {
+        'client: for n in 0..128 {
             let mut sock = loop {
                 if let Ok((sock, _)) = server.accept() {
                     break sock;
                 }
-                assert!(start.elapsed() < Duration::from_secs(16));
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(status.success());
+                    break 'client;
+                }
+                assert!(start.elapsed() < Duration::from_secs(30));
                 std::thread::sleep(Duration::from_millis(10));
             };
             sock.set_nonblocking(false).unwrap();
@@ -481,6 +588,7 @@ mod tests {
                 exchange(&t.root, "phone", &q)
             }
             .unwrap();
+            after(&t, &q);
             write_frame(
                 &mut sock,
                 &cipher(key.as_slice(), &salt, &id, "response").unwrap(),
@@ -495,6 +603,7 @@ mod tests {
             }
         }
         assert!(child.wait().unwrap().success());
-        assert_eq!(t.board().nodes[0].title, "JVM 修改");
+        assert!(t.board().nodes.iter().any(|n| n.title == "JVM 修改"));
+        t
     }
 }

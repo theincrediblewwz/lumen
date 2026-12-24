@@ -1,4 +1,4 @@
-//! Phone-initiated, scoped sync of explicitly approved desktop boards.
+//! Phone-initiated connection, bidirectional requests on approved desktop boards.
 //! No WebDAV credentials, chat history or native paths enter the wire projection.
 use super::{err, look, st, Channel};
 use crate::{board_operations as ops, commands, documents as docs, markdown_board, sync};
@@ -15,6 +15,7 @@ mod assets;
 pub(crate) mod center;
 mod changes;
 mod creation;
+mod requests;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -68,6 +69,8 @@ struct Grant {
     seq: u64,
     hash: String,
     receipt: Value,
+    #[serde(default)]
+    transfers: requests::Transfers,
 }
 impl Grant {
     fn new() -> Res<Self> {
@@ -79,6 +82,7 @@ impl Grant {
             seq: 0,
             hash: String::new(),
             receipt: Value::Null,
+            transfers: Default::default(),
         })
     }
 }
@@ -87,6 +91,8 @@ struct Device {
     name: String,
     channel: Channel,
     paused: bool,
+    #[serde(default)]
+    requests: bool,
     boards: Map<String, Grant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     destination: Option<creation::Destination>,
@@ -230,10 +236,13 @@ fn exchange_on(root: &Path, device: &str, q: &Value, mode: Option<Channel>) -> R
     }
     let catalog = Catalog::read(root)?;
     if op == "hello" {
-        return Ok(creation::hello(peer, &catalog));
+        return requests::hello(root, &mut s, &catalog, device, q);
     }
     if op == "create_board" {
         return creation::create(root, &mut s, &catalog, device, q);
+    }
+    if matches!(op, "request_sync" | "answer_sync" | "finish_sync") {
+        return requests::control(root, &mut s, &catalog, device, q, false);
     }
     let b = id(q, "board")?;
     let grant = s.grant(device, b, q)?;
@@ -242,6 +251,9 @@ fn exchange_on(root: &Path, device: &str, q: &Value, mode: Option<Channel>) -> R
     }
     if !catalog.0.contains_key(b) {
         return Err("原白板不可用".into());
+    }
+    if peer.requests {
+        grant.allow_packet(op, q, now())?;
     }
     if op == "put" {
         return assets::put(root, device, &grant.token, q);
@@ -320,11 +332,16 @@ fn exchange_on(root: &Path, device: &str, q: &Value, mode: Option<Channel>) -> R
             if cursor > grant.offered {
                 return Err("不能确认尚未发送的内容".into());
             }
-            if cursor <= grant.ack && now() - peer.last < 60 {
+            if peer.requests {
+                if grant.acknowledge(cursor, now()) {
+                    peer.last = now();
+                }
+            } else if cursor <= grant.ack && now() - peer.last < 60 {
                 return Ok(json!({"ack":grant.ack}));
+            } else {
+                grant.ack = grant.ack.max(cursor);
+                peer.last = now();
             }
-            grant.ack = grant.ack.max(cursor);
-            peer.last = now();
             json!({"ack":grant.ack})
         }
         "push" => {
@@ -335,6 +352,27 @@ fn exchange_on(root: &Path, device: &str, q: &Value, mode: Option<Channel>) -> R
             let changes: Vec<Change> = serde_json::from_value(q["changes"].clone()).map_err(err)?;
             if changes.is_empty() || changes.len() > 256 {
                 return Err("一次只能提交 1 至 256 条变更".into());
+            }
+            if peer.requests && !grant.bound() {
+                // Android 0.10 freezes the first upload as additions only, after
+                // previewing an empty Mac board. A later edit invalidates that plan.
+                if (grant.seq == 0
+                    && (!board.nodes.is_empty()
+                        || !board.edges.is_empty()
+                        || grant.offered != ledger.head
+                        || markdown_board::kind(&board).is_some()))
+                    || (grant.seq > 0 && grant.receipt["head"] != ledger.head)
+                    || changes.iter().any(|c| {
+                        c.base != 0
+                            || c.delete
+                            || !matches!(c.kind.as_str(), "node" | "edge")
+                            || ledger.rows.contains_key(&c.key())
+                    })
+                {
+                    return Err(
+                        "首次绑定只能向预览过的空白板添加内容，请核对原板，避免重复导入".into(),
+                    );
+                }
             }
             let mut ids = Set::new();
             let mut conflicts = vec![];
@@ -380,7 +418,9 @@ fn exchange_on(root: &Path, device: &str, q: &Value, mode: Option<Channel>) -> R
             }
             grant.seq = seq;
             grant.hash = hash;
-            peer.last = now();
+            if !peer.requests {
+                peer.last = now();
+            }
             grant.receipt = json!({"seq":seq,"head":ledger.head,"conflicts":conflicts});
             grant.receipt.clone()
         }

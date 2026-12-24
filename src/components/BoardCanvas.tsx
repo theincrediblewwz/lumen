@@ -2,8 +2,9 @@ import { BoardTools } from './BoardTools';
 import { legacyTask } from '../canvas/pocketTask';
 import { ConfirmAction } from './ConfirmAction';
 import { retainedCards } from '../canvas/detailRetention';
+import { PAN_STEP, screenTranslation, useCanvasPan } from './useCanvasPan';
 import { useDetailLayer } from './useDetailLayer';
-import { useCardEvents } from './useCardEvents';
+import { useCanvasEvents } from './useCanvasEvents';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Focus, Move, X } from 'lucide-react';
@@ -46,10 +47,11 @@ import { fitsTitle, measureTitle, pastedTextWidth, resizedTitle, type TitleMeasu
 import { readNodeAppearance, type NodeAppearance } from '../canvas/nodeAppearance';
 import {measureListGrip, resizeChecklist, type ListGrip} from '../canvas/checklistSizing';
 import {blankList,listWidth,type Update} from './Checklist';
+import { prepareMathTitle } from './MarkdownView';
 import { NodeCard, type PreviewImage } from './NodeCard';
 import { NodePanel } from './NodePanel';
 import { NodeTooltip } from './NodeTooltip';
-import { EdgeLabel } from './EdgeLabel';
+import { BoardCaption, BoardLink } from './BoardLinks';
 import { FlowPanel } from './FlowPanel';
 import { BranchFocusView } from './BranchFocusView';
 import { HeatLabelText, HeatOverview } from './HeatOverview';
@@ -162,6 +164,8 @@ export function BoardCanvas({
   engineRef.current = engine;
   const [, force] = useState(0);
   const rerender = useCallback(() => force((n) => n + 1), []);
+  const vp = engine.viewport;
+  const { layers, move: panTo, finish: finishPan } = useCanvasPan(vp, rerender);
   const [locatedHeatId, setLocatedHeatId] = useState<string | null>(null);
   const { active: cameraMotion, animate: animateCamera, cancel: cancelCamera } = useCameraMotion(engine);
   const travel = useCallback((target: Viewport, arrived?: () => void) => {
@@ -1007,8 +1011,10 @@ export function BoardCanvas({
     d.moved = true;
     const viewport = engine.viewport;
     if (viewport.x === d.vx + dx && viewport.y === d.vy + dy) return;
-    engine.setViewport({ ...viewport, x: d.vx + dx, y: d.vy + dy });
-    scheduleViewportPaint();
+    const next = { ...viewport, x: d.vx + dx, y: d.vy + dy };
+    engine.setViewport(next);
+    // The flow panel and edge editor are anchored in screen space outside the moving layers.
+    panTo(next, !!flowOwnerId || !!editingEdge);
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
@@ -1060,7 +1066,7 @@ export function BoardCanvas({
     if (active.kind === 'pan') {
       drag.current = null;
       blankClicks.current = [];
-      if (active.moved) onViewportChange(engine.viewport);
+      if (active.moved) { finishPan(); onViewportChange(engine.viewport); }
       if (active.control) {
         suppressHeatClick.current = true;
         if (active.control.hasPointerCapture(active.pointerId)) active.control.releasePointerCapture(active.pointerId);
@@ -1073,7 +1079,7 @@ export function BoardCanvas({
     }
     const canvas = wrapRef.current;
     if (canvas?.hasPointerCapture(active.pointerId)) canvas.releasePointerCapture(active.pointerId);
-  }, [cancelNodeDrag, engine, onViewportChange, finishNodeMovement, syncMutationLock]);
+  }, [cancelNodeDrag, engine, finishPan, onViewportChange, finishNodeMovement, syncMutationLock]);
   useEffect(() => {
     const onHidden = () => { if (document.hidden) finishInterruptedDrag(); };
     window.addEventListener('blur', finishInterruptedDrag);
@@ -1093,7 +1099,7 @@ export function BoardCanvas({
     if (d.kind === 'pan') {
       if (e.type === 'pointerup') previewPan(d, e);
       if (d.control && (d.moved || e.type === 'pointercancel')) suppressHeatClick.current = true;
-      if (d.moved) onViewportChange(engine.viewport);
+      if (d.moved) { finishPan(); onViewportChange(engine.viewport); }
       // Pointer capture can retarget a click to the canvas after the mouse has
       // moved off it. A creation gesture needs two releases over actual blank space.
       if (!d.moved && d.allowsNewNode && e.type === 'pointerup'
@@ -1619,9 +1625,9 @@ export function BoardCanvas({
   };
 
   /* ── 缩放越小、节点热力光越明显 ── */
-  const zoom = engine.viewport.zoom;
+  const zoom = vp.zoom;
   const level = heatLevel(zoom), heatMode = level > 0;
-  const detailLayer = useDetailLayer();
+  useDetailLayer(layers.world);
   const heatRelations = useMemo(() => heatMode ? namedHeatRelations(mainNodes, mainEdges) : [],
     [heatMode, mainNodes, mainEdges]);
   // A changing inherited property forces WebKit to restyle every KaTeX
@@ -1662,7 +1668,6 @@ export function BoardCanvas({
     [engine],
   );
 
-  const vp = engine.viewport;
   const vpSig = `${vp.x},${vp.y},${vp.zoom}`;
 
   const heatCache = useMemo(() => new Map<number, HeatCell[]>(), [mainNodes, sizesVer]);
@@ -1677,7 +1682,7 @@ export function BoardCanvas({
     heatCache.set(tier, cells);
     return cells;
   }, [heatCache, mainNodes]);
-  const cardEvents = useCardEvents({
+  const cardEvents = useCanvasEvents({
     onPointerDown: onNodePointerDown, onAnchorPointerDown, onResizeStart,
     onOpen: openPanel, onContextMenu: onNodeContextMenu, onChecklistTool: openNodeTool,
     onEndMark: endMark, removeMark, updateContent, onCommit: commitNode,
@@ -1744,6 +1749,34 @@ export function BoardCanvas({
     if (previewFrame.current !== null) cancelAnimationFrame(previewFrame.current);
     previewFrame.current = null;
   }, [board.id]);
+  // Populate the existing HTML cache for nearby formula titles while idle.
+  // No card, attachment or observer is mounted outside the normal viewport.
+  useEffect(() => {
+    if (heatMode || mainNodes.length <= visibleNodes.length) return;
+    let frame = 0;
+    const idle = window.setTimeout(() => {
+      if (drag.current || cameraMotion.current || document.hidden) return;
+      const nearby: string[] = [];
+      for (const node of mainNodes) {
+        if (node.sticker || node.title.length > 512 || !/[$\\]/.test(node.title)) continue;
+        const box = boxOf(node);
+        if (!intersects(box, visibleBox, 480 / zoom) || intersects(box, visibleBox, 100 / zoom)) continue;
+        nearby.push(node.title);
+        if (nearby.length === 144) break;
+      }
+      const prepare = () => {
+        if (drag.current || cameraMotion.current || document.hidden) return;
+        const deadline = performance.now() + 2;
+        for (let count = 0; count < 6 && nearby.length && performance.now() < deadline; count++) {
+          prepareMathTitle(nearby.pop()!);
+        }
+        if (nearby.length) frame = requestAnimationFrame(prepare);
+      };
+      if (nearby.length) frame = requestAnimationFrame(prepare);
+    }, 200);
+    return () => { clearTimeout(idle); cancelAnimationFrame(frame); };
+  }, [heatMode, vpSig, mainNodes, boxOf, canvasSize.width, canvasSize.height, cameraMotion]);
+
   // After the camera settles near the detail threshold, prepare title-only
   // cards in the next viewport. Keep the current paper previews untouched.
   useEffect(() => {
@@ -1834,7 +1867,7 @@ export function BoardCanvas({
   },[edgeLayout,nodeById,boxOf,zoom,selectedEdge])
   const edgeView = { x: -vp.x, y: -vp.y, w: canvasSize.width, h: canvasSize.height };
   const laidEdges = edgeLayout.filter(({ edge, bounds }) =>
-    intersects(bounds, edgeView, edge.label ? Math.max(100, EDGE_LABEL_MAX_WIDTH * zoom / 2) : 100));
+    intersects(bounds, edgeView, edge.label ? Math.max(100, EDGE_LABEL_MAX_WIDTH * zoom / 2 + PAN_STEP) : 100));
   const edgePan = `translate(${vp.x},${vp.y})`;
 
   // Opening a flow brings its owner into view. Resizing the window keeps the current camera.
@@ -1875,7 +1908,7 @@ export function BoardCanvas({
     }
     return [...bins.values()];
   }, [mainEdges, nodeById, level]);
-  const hintMargin = 48 / zoom;
+  const hintMargin = (48 + PAN_STEP) / zoom;
   const visibleHints = overviewLabels.filter(({ x, y }) => x >= visibleBox.x - hintMargin && y >= visibleBox.y - hintMargin
     && x <= visibleBox.x + visibleBox.w + hintMargin && y <= visibleBox.y + visibleBox.h + hintMargin);
   const revealEdgeLabel = (hint: { id: string; x: number; y: number }) => {
@@ -1914,21 +1947,11 @@ export function BoardCanvas({
   useEffect(()=>()=>edgeRouteCleanup.current?.(),[]);
   const raisedEdge = laidEdges.find(({ edge }) => edge.id === selectedEdge);
   const edgeEditor = laidEdges.find(({ edge }) => edge.id === editingEdge);
+  const linkEvents = useCanvasEvents({ onEdgeClick, startEdgeLabel, onEdgeContextMenu, beginEdgeRoute });
+  const captionEvents = useCanvasEvents({ selectEdge, revealEdgeLabel });
   function renderEdge({ edge, geo }: (typeof laidEdges)[number], raised = false) {
-    const hidden = edge.id === selectedEdge && !raised;
-    const arrow = edge.inkColor ? 'lm-ink-' + edge.inkColor.slice(1) : raised ? 'lm-arrow-sel' : 'lm-arrow';
-    return <g key={edge.id} className={`edge${raised ? ' is-selected' : hidden ? ' is-lifted' : ''}`}>
-      {!raised && <path className="edge-hit" d={geo.d} fill="none" stroke="transparent" strokeWidth={18}
-        onClick={event => onEdgeClick(event, edge.id)}
-        onDoubleClick={event => { event.stopPropagation(); startEdgeLabel(edge.id); }}
-        onContextMenu={event => onEdgeContextMenu(event, edge.id)}
-        onPointerDown={event => event.stopPropagation()} />}
-      <path className="edge-line" d={geo.d} fill="none" pathLength={1}
-        style={edge.inkColor ? {stroke:edge.inkColor, strokeWidth:raised ? 2.5 : 2, animation:'none'} : undefined}
-        markerEnd={edge.directed ? `url(#${arrow})` : undefined} />
-      {raised && <circle className="edge-route-handle" cx={geo.mid.x} cy={geo.mid.y} r={8} role="button"
-        aria-label="拖动调整连线弯折" onPointerDown={event => beginEdgeRoute(event, edge.id)} />}
-    </g>;
+    return <BoardLink key={edge.id} id={edge.id} path={geo.d} directed={edge.directed} inkColor={edge.inkColor}
+      midX={geo.mid.x} midY={geo.mid.y} hidden={edge.id === selectedEdge && !raised} raised={raised} {...linkEvents} />;
   }
 
   const onDocumentSaved=useCallback((bytes:number)=>{
@@ -1977,11 +2000,11 @@ export function BoardCanvas({
       {/* 连线层：覆盖整块画布的全尺寸 SVG，用屏幕坐标绘制（避免 0×0 世界层不渲染）。
           置于节点层之下（DOM 顺序在前 + CSS 定位），指针默认穿透、仅命中区可点。 */}
       <button className="canvas-zoom-label" title="点击恢复100% · 滚轮或快捷键缩放" aria-label={`当前缩放 ${zoom<0.01?(zoom*100).toFixed(1):Math.round(zoom*100)}%，点击重置为100%`} onPointerDown={e=>e.stopPropagation()} onClick={zoomReset}>{zoom<0.01?(zoom*100).toFixed(1):Math.round(zoom*100)}%</button>
-      {heatMode && <HeatOverview key={level} cells={heatCells} relations={heatRelations} level={level} viewport={vp} size={canvasSize}
+      {heatMode && <HeatOverview layers={layers} key={level} cells={heatCells} relations={heatRelations} level={level} viewport={vp} size={canvasSize}
         description={`热力概览，共 ${mainNodes.length} 个节点`} onEdit={onHeatContextMenu} onLocate={locateHeatName}
         onExpand={cell => travelToBox(cell, Math.min(1, (cameraMotion.current?.target.zoom ?? zoom) * 2))} />}
-      {heatSelection && selectionBox && <div className="heat-selection" data-heat-node={heatSelection.id}
-        style={{ left: selectionBox.x, top: selectionBox.y, width: selectionBox.w, height: selectionBox.h }}
+      {heatSelection && selectionBox && <div ref={layers.selection} className="heat-selection" data-heat-node={heatSelection.id}
+        style={{ left: selectionBox.x - vp.x, top: selectionBox.y - vp.y, transform: screenTranslation(vp), width: selectionBox.w, height: selectionBox.h }}
         title="拖动已选节点，单击放大" onPointerDown={event => onNodePointerDown(event, heatSelection.id, true)}
         onClick={event => {
           event.stopPropagation();
@@ -2011,7 +2034,7 @@ export function BoardCanvas({
           </marker>
         </defs>
 
-        <g transform={edgePan}>{laidEdges.map(edge => renderEdge(edge))}</g>
+        <g ref={heatMode ? undefined : layers.edges} transform={edgePan}>{laidEdges.map(edge => renderEdge(edge))}</g>
 
         {/* 拖拽预览 */}
         {connectPreview && !connectPreview.color && (
@@ -2019,17 +2042,20 @@ export function BoardCanvas({
         )}
       </svg>
       {connectPreview?.color && <svg className="edge-layer is-raised"><path d={connectPreview.d} stroke={connectPreview.color} strokeWidth="2" strokeLinecap="round" fill="none"/></svg>}
-      {raisedEdge && <svg className="edge-layer is-raised"><g transform={edgePan}>{renderEdge(raisedEdge, true)}</g></svg>}
+      {raisedEdge && <svg className="edge-layer is-raised"><g ref={layers.raised} transform={edgePan}>{renderEdge(raisedEdge, true)}</g></svg>}
 
-      {heatMode ? <div className="edge-label-layer" style={{ transform: `translate3d(${vp.x}px, ${vp.y}px, 0)` }}>
-        {visibleHints.map(hint => <EdgeLabel key={hint.id} label={hint.count > 1 ? `${hint.count}条连线含说明；${hint.label}` : hint.label}
-          x={hint.x * zoom} y={hint.y * zoom} zoom={zoom} panOnDrag onSelect={() => revealEdgeLabel(hint)} onEdit={() => revealEdgeLabel(hint)} />)}
-      </div> : <div className="edge-label-layer is-detail">{laidEdges.map(({ edge, geo }) => edge.label && editingEdge !== edge.id &&
-        <EdgeLabel key={edge.id} label={edge.label} x={geo.labelPoint.x + vp.x}
-          y={geo.labelPoint.y + vp.y - (selectedEdge === edge.id && geo.labelPoint === geo.mid ? 24 : 0)} zoom={zoom}
-          selected={selectedEdge === edge.id} onSelect={() => selectEdge(edge.id)} onEdit={() => startEdgeLabel(edge.id)} />)}</div>}
+      {heatMode ? <div ref={layers.captions} className="edge-label-layer" style={{ transform: screenTranslation(vp) }}>
+        {visibleHints.map(hint => <BoardCaption key={hint.id} label={hint.count > 1 ? `${hint.count}条连线含说明；${hint.label}` : hint.label}
+          x={hint.x * zoom} y={hint.y * zoom} zoom={zoom} hint={hint} onReveal={captionEvents.revealEdgeLabel} />)}
+      </div> : <div ref={layers.captions} className={`edge-label-layer is-detail${selectedEdge ? ' has-raised' : ''}`}
+        style={selectedEdge ? { left: vp.x, top: vp.y } : { transform: screenTranslation(vp) }}>
+        {laidEdges.map(({ edge, geo }) => edge.label && editingEdge !== edge.id &&
+          <BoardCaption key={edge.id} id={edge.id} label={edge.label} x={geo.labelPoint.x}
+            y={geo.labelPoint.y - (selectedEdge === edge.id && geo.labelPoint === geo.mid ? 24 : 0)} zoom={zoom}
+            selected={selectedEdge === edge.id} onSelect={captionEvents.selectEdge} onEdit={linkEvents.startEdgeLabel} />)}
+      </div>}
       {/* 世界层：只改 transform（DESIGN §5.4） */}
-      <div ref={detailLayer} className={`canvas-world${arranging ? ' is-arranging' : ''}`} aria-hidden={heatMode || undefined}
+      <div ref={layers.world} className={`canvas-world${arranging ? ' is-arranging' : ''}`} aria-hidden={heatMode || undefined}
         style={{ transform: engine.transform, transformOrigin: '0 0', ...glowVars }}>
         {visibleNodes.map((n) => (
           <NodeCard

@@ -3,7 +3,7 @@ import { ArrowDown, ArrowRight, Hand, BookOpen, ChevronDown, ChevronRight, Exter
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { api, type MarkdownBridgeReview, type MarkdownBridgeStatus, type MarkdownBridgeTarget } from '../api';
-import { centerWorldPointAt, fitToBounds, screenToWorld, visibleWorldRect, worldToScreen, zoomByFactor, type Rect, type Vec2, type Viewport } from '../canvas/CanvasEngine';
+import { centerWorldPointAt, fitToBounds, screenToWorld, viewportToTransform, visibleWorldRect, worldToScreen, zoomByFactor, type Rect, type Vec2, type Viewport } from '../canvas/CanvasEngine';
 import { useCameraMotion } from '../canvas/cameraMotion';
 import { namedHeatRelations } from '../canvas/heatRelations';
 import { aggregateHeat, heatLevel, isolatedHeatLabelZoom, type HeatCell, type HeatLabel } from '../canvas/presentation';
@@ -17,6 +17,7 @@ import type { LinkReferences } from '../reader/engine';
 import { ConfirmAction } from './ConfirmAction';
 import { ContextMenu, type ContextMenuState } from './ContextMenu';
 import { HeatLabelEditor } from './HeatLabelEditor';
+import { useCanvasPan } from './useCanvasPan';
 import { HeatLabelText, HeatOverview } from './HeatOverview';
 import { MarkdownSectionEditor } from './MarkdownSectionEditor';
 import { MarkdownDraftReview } from './MarkdownDraftReview';
@@ -104,6 +105,7 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
   });
   const [view, setView] = useState(initial.view);
   const viewport = useRef(view);
+  const { layers, move: panTo, finish: finishPan } = useCanvasPan(view, setView);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [details, setDetails] = useState(initial.details);
   const [vertical, setVertical] = useState(initial.vertical);
@@ -558,6 +560,23 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
     moveTo(card, true);
   }
 
+  const finishGesture = useCallback(() => {
+    const gesture = drag.current;
+    if (!gesture) return;
+    drag.current = undefined;
+    suppressClick.current = gesture.moved;
+    if (!gesture.section) finishPan();
+  }, [finishPan]);
+  useEffect(() => {
+    const hidden = () => { if (document.hidden) finishGesture(); };
+    window.addEventListener('blur', finishGesture);
+    document.addEventListener('visibilitychange', hidden);
+    return () => {
+      window.removeEventListener('blur', finishGesture);
+      document.removeEventListener('visibilitychange', hidden);
+    };
+  }, [finishGesture]);
+
   function pointerDown(event: PointerEvent<HTMLDivElement>) {
     if (drag.current || !event.isPrimary || event.button !== 0 && event.button !== 1) return;
     suppressClick.current = false;
@@ -581,18 +600,24 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
     if (!event.buttons && event.type === 'pointermove') { pointerEnd(event); return; }
     const x = event.clientX - gesture.start.x, y = event.clientY - gesture.start.y;
     if (!gesture.moved && Math.hypot(x, y) < 5) return;
+    if (!gesture.moved && !gesture.section) {
+      setLocatedHeatId(undefined);
+      if (event.type === 'pointermove') event.currentTarget.setPointerCapture(event.pointerId);
+    }
     gesture.moved = true;
     if (gesture.section) {
       setOffsets(old => ({ ...old, [gesture.section!]: { x: (gesture.offset?.x ?? 0) + x / gesture.view.zoom, y: (gesture.offset?.y ?? 0) + y / gesture.view.zoom } }));
-    } else paint({ ...gesture.view, x: gesture.view.x + x, y: gesture.view.y + y });
+    } else {
+      viewport.current = { ...gesture.view, x: gesture.view.x + x, y: gesture.view.y + y };
+      panTo(viewport.current);
+    }
   }
 
   function pointerEnd(event: PointerEvent<HTMLDivElement>) {
     if (drag.current?.pointer !== event.pointerId) return;
     if (event.type === 'lostpointercapture' && event.currentTarget.hasPointerCapture(event.pointerId)) return;
     if (event.type === 'pointerup' && drag.current.moved) pointerMove(event);
-    suppressClick.current = drag.current.moved;
-    drag.current = undefined;
+    finishGesture();
   }
 
   const section = editing ? outline.byId.get(editing) : undefined;
@@ -620,12 +645,12 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
     }} onDoubleClickCapture={event => {
       if (suppressClick.current) event.stopPropagation();
     }}>
-    {heatMode && <HeatOverview key={level} cells={heatCells} relations={heatRelations} level={level} viewport={view} size={size}
+    {heatMode && <HeatOverview layers={layers} key={level} cells={heatCells} relations={heatRelations} level={level} viewport={view} size={size}
       description={`热力概览，共 ${cards.length} 个章节`} onExpand={expandHeatCell} onEdit={heatMenu} onLocate={locateHeatName} />}
     {locatedAt && locatedMark && <div className="heat-label-destination" style={{ left: locatedAt.x, top: locatedAt.y }}>
       <HeatLabelText label={locatedMark} />
     </div>}
-    {!heatMode && <div className="markdown-canvas-world canvas-world" style={{ transform: `translate3d(${view.x}px,${view.y}px,0) scale(${view.zoom})` }}>
+    {!heatMode && <div ref={layers.world} className="markdown-canvas-world canvas-world" style={{ transform: viewportToTransform(view) }}>
       <svg className="markdown-branch-arrows" aria-hidden="true">
         {connections.filter(connection => intersects(connection.bounds, visible)).map(connection => <path key={connection.id} d={connection.path} transform={vertical ? 'matrix(0 1 1 0 0 0)' : undefined} />)}
       </svg>

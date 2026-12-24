@@ -9,6 +9,78 @@ fn selections(q: &Value) -> Res<Set<String>> {
     }
     Ok(ids.into_iter().collect())
 }
+
+// The index has no node counts. Only inspect the board files when the user
+// opens the picker. Never load attachment bytes or send this list to a peer.
+#[derive(Deserialize)]
+struct BoardSummary {
+    id: String,
+    #[serde(rename = "projectId")]
+    project: String,
+    #[serde(default)]
+    nodes: Vec<serde::de::IgnoredAny>,
+    #[serde(default)]
+    edges: Vec<serde::de::IgnoredAny>,
+    #[serde(rename = "markdownDocument")]
+    document: Option<serde::de::IgnoredAny>,
+}
+
+fn choice(root: &Path, catalog: &Catalog, b: &str) -> Res<Value> {
+    let (project, folder, meta) = catalog.0.get(b).ok_or("原白板不可用")?;
+    let raw = fs::read(checked(root, &format!("{project}/{b}/board.json"))?).map_err(err)?;
+    let board: BoardSummary = serde_json::from_slice(&raw).map_err(err)?;
+    if board.id != b || &board.project != project {
+        return Err("白板标识有变化".into());
+    }
+    let markdown = meta.kind.is_some() || board.document.is_some();
+    Ok(
+        json!({"id":b,"name":meta.name,"folder":folder,"markdown":markdown,
+        "empty":!markdown && board.nodes.is_empty() && board.edges.is_empty(),
+        "nodes":board.nodes.len(),"revision":docs::hash(&raw)}),
+    )
+}
+
+pub(super) fn choices(root: &Path, s: &State, catalog: &Catalog, device: &str) -> Res<Value> {
+    let peer = s.device(device)?;
+    let mut options = Vec::new();
+    let mut unavailable = 0;
+    for b in catalog.0.keys().filter(|b| !peer.boards.contains_key(*b)) {
+        match choice(root, catalog, b) {
+            Ok(item) => options.push(item),
+            Err(_) => unavailable += 1,
+        }
+    }
+    Ok(json!({"boards":options,"unavailable":unavailable}))
+}
+
+// Add one grant; the picker must never silently revoke or reset other links.
+pub(super) fn bind(root: &Path, s: &mut State, catalog: &Catalog, q: &Value) -> Res<()> {
+    let device = id(q, "device")?;
+    let b = id(q, "board")?;
+    let peer = s.device(device)?;
+    if peer.boards.contains_key(b) {
+        return Err("已添加这块白板，请在手机上查看绑定".into());
+    }
+    if peer.boards.len() >= 256 {
+        return Err("同步范围已达 256 块白板".into());
+    }
+    let item = choice(root, catalog, b)?;
+    if item["revision"] != q["revision"] || item["empty"] != q["toMac"] {
+        return Err("白板内容已变化，请重新选择".into());
+    }
+    changes::capture(
+        root,
+        &catalog.load(root, b)?,
+        s.boards.entry(b.into()).or_default(),
+        &Files::new(),
+    )?;
+    s.devices
+        .get_mut(device)
+        .unwrap()
+        .boards
+        .insert(b.into(), Grant::new()?);
+    s.commit(root, Files::new())
+}
 pub(super) fn preview(root: &Path, catalog: &Catalog, ids: &Set<String>) -> Res<Value> {
     let mut boards = Vec::new();
     let mut revisions = Vec::new();
@@ -132,13 +204,16 @@ fn status(root: &Path, state: &mut State, catalog: &Catalog, rescan: bool) -> Re
             state.commit(root, Files::new())?;
         }
     }
+    let time = now();
     let devices=state.devices.iter().map(|(id,d)|{
         let count=d.boards.iter().map(|(b,g)|state.boards.get(b).map_or(0,|l|l.rows.values().filter(|r|r.revision>g.ack).count())).sum::<usize>();
+        let links=d.boards.iter().map(|(b,g)|g.status(b,time)).collect::<Vec<_>>();
         json!({"id":id,"name":d.name,"transport":d.channel,"paused":d.paused,"online":!d.paused&&wire::online(id),
+            "requests":d.requests,"links":links,
             "destination":d.destination.as_ref().map(|dest|&dest.project),
             "destinationName":creation::project_name(d,catalog),
             "boards":d.boards.keys().collect::<Vec<_>>(),"last":d.last,"pending":count,
-            "unaccepted":d.boards.values().filter(|g|!g.accepted).count()})
+            "unaccepted":d.boards.values().filter(|g|!g.bound()).count()})
     }).collect::<Vec<_>>();
     let boards = catalog
         .0
@@ -177,6 +252,12 @@ fn run(app: &AppHandle, scope: &str, q: &Value) -> Res<Value> {
         return listeners(app, scope);
     }
     let mut state = State::load(&root)?;
+    if op == "questions" {
+        if !state.devices.values().any(|d| d.requests && !d.paused) {
+            return Ok(json!([]));
+        }
+        return Ok(requests::questions(&state, &Catalog::read(&root)?));
+    }
     if op == "invite" {
         let m = mode()?;
         let addr = wire::listen(app, scope, m, true)?.ok_or("当前网络不可用")?;
@@ -192,6 +273,7 @@ fn run(app: &AppHandle, scope: &str, q: &Value) -> Res<Value> {
                 name,
                 channel,
                 paused: false,
+                requests: false,
                 destination: None,
                 created: Map::new(),
                 boards: Map::new(),
@@ -214,28 +296,49 @@ fn run(app: &AppHandle, scope: &str, q: &Value) -> Res<Value> {
             .get_mut(id(q, "device")?)
             .ok_or("配对已解除")?;
         if op == "pause" {
-            d.paused = q["paused"].as_bool().ok_or("无效开关")?
+            d.paused = q["paused"].as_bool().ok_or("无效开关")?;
+            if d.paused {
+                for g in d.boards.values_mut() {
+                    g.transfers.invalidate();
+                }
+            }
         } else {
-            d.channel = mode()?
+            let next = mode()?;
+            if next != d.channel {
+                for g in d.boards.values_mut() {
+                    g.transfers.invalidate();
+                }
+            }
+            d.channel = next;
         }
         state.commit(&root, Files::new())?;
         wire::wake();
     } else if !matches!(op, "start" | "poll" | "open") {
         let catalog = Catalog::read(&root)?;
         match op {
+            "binding_choices" => return choices(&root, &state, &catalog, id(q, "device")?),
+            "bind" => bind(&root, &mut state, &catalog, q)?,
             "destinations" => return creation::projects(&root, &catalog),
             "allow_create" => creation::authorize(&root, &mut state, &catalog, q)?,
             "preview" => return preview(&root, &catalog, &selections(q)?),
             "select" => select(&root, &mut state, &catalog, id(q, "device")?, q)?,
             "resolve" | "restore" => resolve(&root, &mut state, &catalog, q)?,
+            "request_sync" | "answer_sync" | "later_sync" | "resume_link" => {
+                requests::control(&root, &mut state, &catalog, id(q, "device")?, q, true)?;
+                if matches!(op, "answer_sync" | "later_sync") {
+                    return Ok(Value::Null);
+                }
+            }
             "sync" => {
-                if state.device(id(q, "device")?).is_err() {
-                    return Err("请先恢复同步".into());
+                if state.device(id(q, "device")?)?.requests {
+                    return Err("请选择一块已绑定的白板发起同步".into());
                 }
             }
             _ => return Err("未知操作".into()),
         }
-        wire::wake();
+        if !matches!(op, "request_sync" | "answer_sync" | "later_sync") {
+            wire::wake();
+        }
     }
     wire::authorize(scope, &state)?;
     let mut result = listeners(app, scope)?;
