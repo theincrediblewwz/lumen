@@ -1,0 +1,48 @@
+plugins {
+    id 'com.android.application' version '8.11.0'
+    id 'org.jetbrains.kotlin.android' version '2.1.20'
+}
+android {
+    namespace 'ink.pocket.notes'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'ink.pocket.notes'
+        minSdk 24
+        targetSdk 36
+        versionCode 3
+        versionName '0.3.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+        coreLibraryDesugaringEnabled true
+    }
+    signingConfigs {
+        local {
+            storeFile rootProject.file(System.getenv('POCKET_STORE_FILE') ?: '../signing/pocket.p12')
+            storePassword System.getenv('POCKET_PASS')
+            keyAlias 'pocket'
+            keyPassword System.getenv('POCKET_PASS')
+        }
+    }
+    buildTypes {
+        debug {
+            applicationIdSuffix '.debug'
+        }
+        release {
+            signingConfig signingConfigs.local
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+        }
+    }
+}
+dependencies {
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+    implementation 'androidx.activity:activity:1.10.0'
+    implementation 'androidx.exifinterface:exifinterface:1.4.1'
+    for (part in ['camera2','lifecycle','view']) implementation "androidx.camera:camera-$part:1.5.0"
+    implementation 'com.google.zxing:core:3.5.3'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}
