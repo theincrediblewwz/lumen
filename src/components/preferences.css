@@ -223,3 +223,49 @@
   .settings-page .settings-body { padding: 4px 14px 15px; }
   .settings-page .settings-head { padding: 12px 14px; }
 }
+
+.appearance-stage .node-appearance-sample[data-task-style] {
+  position: relative;
+  overflow: visible;
+  padding: 0;
+}
+.node-appearance-sample[data-task-style] .task-heading {
+  max-height: 114px;
+  overflow: auto;
+  padding: 12px 14px;
+}
+.node-appearance-sample .task-heading .node-title { font-size: inherit; }
+.node-appearance-sample .task-toggle { left: 14px; top: calc(.875em + 12px); opacity: 1; }
+.task-style-row { flex-wrap: wrap; }
+.task-choices {
+  display: flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 2px;
+  border-radius: 11px;
+  padding: 3px;
+  background: var(--well);
+}
+.task-choices button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: color var(--dur-fast), background var(--dur-fast);
+}
+.task-choices svg { color: var(--task-accent); }
+.task-choices button:hover { color: var(--text-primary); background: var(--wash); }
+.task-choices button[aria-pressed="true"] {
+  color: var(--text-primary);
+  background: var(--bg-node);
+  box-shadow: 0 1px 4px #0002;
+}
+.task-choices button:focus-visible { outline: 2px solid var(--task-accent); }

@@ -1,5 +1,5 @@
 import type { BoardNode, BoardFile } from '../api';
-import { readNodeAppearance } from '../canvas/nodeAppearance';
+import { isTaskStyle, readNodeAppearance, TASK_STYLES } from '../canvas/nodeAppearance';
 
 const text = { type: 'string' },
   flag = { type: 'boolean' };
@@ -31,6 +31,7 @@ export const nodeChange = {
       backgroundColor: { oneOf: [color, { const: '' }] },
       backgroundEffect: { enum: ['none', 'rim', 'water', 'sand'] },
       listStyle: integer(0, 3),
+      taskStyle: { enum: Object.keys(TASK_STYLES) },
       reset: flag,
     }),
     variant('heat_label', { name: { ...text, maxLength: 60 }, color, fontSize: integer(12, 32) }, ['name']),
@@ -83,7 +84,7 @@ export const nodeChange = {
 };
 
 export const NODE_INSTRUCTIONS =
-  '用 edit_node 的 change.kind 操作节点。新建请先 create_node 再引用批内标识。card 可改标题和尺寸。task 用 done 勾选或取消，enabled=false 转普通记录。create_list 初始化清单，rows 每行按列填齐，已有清单用 row、column、cell 局部改。同批勾选或标注新行时给 create_list 与 rows 一一对应的 rowKeys 如 ["@r1","@r2"]，随后 row、cell、annotate 可用 rowId:"@r2"。已有清单先查真实 rowId。列和下标从 0 起。cell.image 只可引用同板已有 PNG/JPEG 单图附件。annotate 指明原文 quote、来源及必要的行列或文档号，重复处须给 occurrence，wide=true 高亮，false 下划线。connectTo 从标注连向节点，label 为箭头文字，勿重复连线。mark 可凭 markId 修改。ink_stroke 仅用于明确给定的节点内归一化坐标。heat_label 设置热力名称（空名清除）。appearance 设置字体、背景、特效和 listStyle（0 薄荷、1 研究、2 时间、3 双栏）。移除或清空仅限用户明确要求。用户取消后停止该操作。';
+  '用 edit_node 的 change.kind 操作节点。新建请先 create_node 再引用批内标识。card 可改标题和尺寸。task 用 done 勾选或取消，enabled=false 转普通记录。create_list 初始化清单，rows 每行按列填齐，已有清单用 row、column、cell 局部改。同批勾选或标注新行时给 create_list 与 rows 一一对应的 rowKeys 如 ["@r1","@r2"]，随后 row、cell、annotate 可用 rowId:"@r2"。已有清单先查真实 rowId。列和下标从 0 起。cell.image 只可引用同板已有 PNG/JPEG 单图附件。annotate 指明原文 quote、来源及必要的行列或文档号，重复处须给 occurrence，wide=true 高亮，false 下划线。connectTo 从标注连向节点，label 为箭头文字，勿重复连线。mark 可凭 markId 修改。ink_stroke 仅用于明确给定的节点内归一化坐标。heat_label 设置热力名称（空名清除）。appearance 设置字体、背景、特效和 listStyle（0 薄荷、1 研究、2 时间、3 双栏）。独立待办可用 appearance.taskStyle（mint 薄荷光环、sky 晴蓝侧光为默认、amber 暖橙微光）。移除或清空仅限用户明确要求。用户取消后停止该操作。';
 
 export function readNodeDetails(n: BoardNode, args: Record<string, unknown>, cap = 16000): string {
   const offset = Number(args.offset ?? 0);
@@ -189,6 +190,7 @@ export function describeNodeEdits(board: BoardFile, operations: Record<string, u
         (c.backgroundColor ? ' · 背景 ' + String(c.backgroundColor) : '') +
         (c.fontFamily ? ' · ' + String(c.fontFamily) : '') +
         (c.backgroundEffect ? ' · ' + String(c.backgroundEffect) : '') +
+        (isTaskStyle(c.taskStyle) ? ' · ' + TASK_STYLES[c.taskStyle] : '') +
         (typeof c.listStyle === 'number'
           ? ' · ' + ['薄荷清单', '研究表格', '时间色带', '双栏看板'][c.listStyle]
           : '') +

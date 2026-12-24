@@ -201,7 +201,8 @@ it('round-trips per-node appearance and syncs a return to inherited settings', a
   const snapshot = fixture(), path = 'p1/b1/board.json';
   const read = (bytes: number[]) => JSON.parse(new TextDecoder().decode(new Uint8Array(bytes)));
   const board = read(snapshot.files[path]);
-  const appearance = { fontFamily: 'serif', fontSize: 27, backgroundColor: '#233c59', backgroundEffect: 'sand' };
+  const appearance = { fontFamily: 'serif', fontSize: 27, backgroundColor: '#233c59', backgroundEffect: 'sand', taskStyle: 'amber' };
+  board.nodes[0].check = true;
   board.nodes[0].appearance = appearance;
   snapshot.files[path] = fileBytes(board);
   const first = await captureDesktop(snapshot);

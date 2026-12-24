@@ -1212,7 +1212,8 @@ export function BoardCanvas({
     const node = graph.nodes.find(node => node.id === id);
     if (!node) return false;
     const previous = readNodeAppearance(node.appearance);
-    if (previous?.listStyle===appearance?.listStyle && previous?.fontFamily === appearance?.fontFamily && previous?.fontSize === appearance?.fontSize
+    if (previous?.taskStyle === appearance?.taskStyle && previous?.listStyle === appearance?.listStyle
+        && previous?.fontFamily === appearance?.fontFamily && previous?.fontSize === appearance?.fontSize
         && previous?.backgroundColor === appearance?.backgroundColor
         && previous?.backgroundEffect === appearance?.backgroundEffect) return true;
     const updated = { ...node, ...(node.checklist && (previous?.listStyle===3)!==(appearance?.listStyle===3) ? {w:listWidth(node.checklist,appearance?.listStyle)} : {}), appearance, updated_at: new Date().toISOString() };

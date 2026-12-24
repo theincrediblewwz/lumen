@@ -58,6 +58,44 @@ const sample = {version:1, id:'notes', projectId:'incoming', name:'随手记', p
     });
     assert(lines.gap>=3 && Math.abs(lines.inset)<=1 && Math.abs(lines.offset)<5,JSON.stringify(lines));
     assert.equal(await task.getAttribute('aria-checked'),'false');
+    const card=page.locator('[data-node-id="note"]').first();
+    const panel=page.getByRole('dialog',{name:'节点外观'});
+    const openStyle=async()=>{
+      await card.locator('.node-title').click({button:'right'});
+      await item('节点外观…').click();
+      await panel.waitFor();
+    };
+    const choose=async(style,name)=>{
+      await panel.getByRole('button',{name,exact:true}).click();
+      assert.equal(await panel.locator('.node-appearance-sample').getAttribute('data-task-style'),style);
+      assert.equal(await panel.locator('.task-choices [aria-pressed=true]').count(),1);
+    };
+    assert.equal(await card.getAttribute('data-task-style'),'sky');
+    assert.equal(await page.locator('[data-node-id="list"],[data-node-id="old"]').evaluateAll(els=>els.some(el=>el.hasAttribute('data-task-style'))),false);
+    await openStyle();
+    await choose('mint','薄荷光环');
+    await panel.getByRole('button',{name:'取消'}).click();
+    assert.equal(await card.getAttribute('data-task-style'),'sky');
+    await openStyle();
+    await choose('mint','薄荷光环');
+    await panel.getByRole('button',{name:'保存'}).click();
+    assert.equal(await card.getAttribute('data-task-style'),'mint');
+    await boardTool(page,'撤销');
+    assert.equal(await card.getAttribute('data-task-style'),'sky');
+    await boardTool(page,'重做');
+    assert.equal(await card.getAttribute('data-task-style'),'mint');
+    await openStyle();
+    await choose('amber','暖橙微光');
+    await snap('task-appearance');
+    await panel.getByRole('button',{name:'保存'}).click();
+    await page.waitForFunction(()=>JSON.parse(localStorage.getItem('lumen.fixture-navigation')).boards[0].nodes
+      .some(n=>n.id==='note' && n.appearance?.taskStyle==='amber'));
+    await page.reload(); await open();
+    assert.equal(await card.getAttribute('data-task-style'),'amber');
+    await openStyle();
+    await panel.getByRole('button',{name:'恢复默认'}).click();
+    await panel.getByRole('button',{name:'保存'}).click();
+    assert.equal(await card.getAttribute('data-task-style'),'sky');
     assert(await page.getByLabel('完成事项').isChecked());
     assert.equal(await page.locator('.cl-cell textarea').nth(1).inputValue(),'买花');
     await task.click();

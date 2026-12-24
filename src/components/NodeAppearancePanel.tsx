@@ -1,17 +1,19 @@
-import { ChevronDown, Minus, Plus, Pipette, RotateCcw, Check, ListChecks, Table2, GanttChart, Columns2 } from 'lucide-react';
+import { ChevronDown, Minus, Plus, Pipette, RotateCcw, Check, Circle, CircleCheck, ListChecks, Table2, GanttChart, Columns2 } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { BoardNode } from '../api';
-import { nodeAppearanceStyle, NODE_BACKGROUND_EFFECTS, NODE_FONT_SIZE, readNodeAppearance, type NodeAppearance } from '../canvas/nodeAppearance';
+import { DEFAULT_TASK_STYLE, TASK_STYLES, nodeAppearanceStyle, NODE_BACKGROUND_EFFECTS, NODE_FONT_SIZE, readNodeAppearance, type NodeAppearance, type TaskStyle } from '../canvas/nodeAppearance';
 import { FONT_FAMILIES, type BoardAppearance } from '../canvas/presentation';
 import { MarkdownView } from './MarkdownView';
 import { NodeBackground } from './NodeBackground';
+import { TaskHeading } from './TaskHeading';
 
 const FONT_NAMES: Record<BoardAppearance['fontFamily'], string> = {
   system: '系统字体', sans: '黑体', serif: '宋体', mono: '等宽字体',
 };
 const LIST_SKINS = ['薄荷清单', '研究表格', '时间色带', '双栏看板'];
 const LIST_ICONS = [ListChecks, Table2, GanttChart, Columns2];
+const TASK_CHOICES = Object.keys(TASK_STYLES) as TaskStyle[];
 const TINTS = ['#faf0dc', '#fbe3df', '#e0f3e7', '#ddecff', '#ece5fa'];
 const FONT_CHOICES = Object.entries(FONT_NAMES);
 
@@ -31,6 +33,7 @@ export function NodeAppearancePanel({ node, board, onSave, onClose }: {
   const step = (by: number) => setSize(String(Math.min(NODE_FONT_SIZE.max,
     Math.max(NODE_FONT_SIZE.min, (appearance?.fontSize ?? board.fontSize) + by))));
   const Skin = LIST_ICONS[draft.listStyle ?? 0];
+  const taskStyle = node.check && !node.checklist ? appearance?.taskStyle ?? DEFAULT_TASK_STYLE : undefined;
 
   useLayoutEffect(() => {
     const previous = document.activeElement;
@@ -67,15 +70,31 @@ export function NodeAppearancePanel({ node, board, onSave, onClose }: {
       <h2 id={title}>节点外观</h2>
       <div className="appearance-stage">
       <div className="node-appearance-sample" data-node-background={appearance?.backgroundColor} data-node-effect={appearance?.backgroundEffect}
+        data-task-style={taskStyle} data-task-done={taskStyle && !!node.done}
         style={{ ...nodeAppearanceStyle(appearance), fontFamily: FONT_FAMILIES[appearance?.fontFamily ?? board.fontFamily],
           fontSize: appearance?.fontSize ?? board.fontSize }}>
         {appearance?.backgroundEffect && <NodeBackground effect={appearance.backgroundEffect} />}
-        <MarkdownView inline value={node.title.trim() || '节点文字预览'} />
+        {taskStyle ? <TaskHeading done={!!node.done}>
+          <MarkdownView className="node-title" boardTitle preserveLines value={node.title.trim() || '待办文字预览'} />
+        </TaskHeading> : <MarkdownView inline value={node.title.trim() || '节点文字预览'} />}
         {node.checklist && <div className="cl-sample-row">
           {node.checklist.rows[0]?.cells.map(c=>c.text).filter(Boolean).join('　') || node.checklist.headers.join('　')}
         </div>}
       </div>
       </div>
+      {taskStyle && <div className="appearance-row task-style-row"><span>待办样式</span>
+        <div className="task-choices" role="group" aria-label="待办样式">
+          {TASK_CHOICES.map(style => {
+            const selected = taskStyle === style;
+            const Icon = selected ? CircleCheck : Circle;
+            return <button type="button" key={style} data-task-style={style} aria-pressed={selected}
+              title={TASK_STYLES[style] + (style === DEFAULT_TASK_STYLE ? '（默认）' : '')}
+              onClick={() => setDraft({ ...draft, taskStyle: style === DEFAULT_TASK_STYLE ? undefined : style })}>
+              <Icon size={15} strokeWidth={2.6} aria-hidden="true"/>{TASK_STYLES[style]}
+            </button>;
+          })}
+        </div>
+      </div>}
       {node.checklist && <label className="appearance-row">清单外观
         <span className="appearance-select with-icon"><Skin size={16} aria-hidden="true" />
           <select value={draft.listStyle ?? 0} onChange={e => setDraft({...draft, listStyle: +e.target.value})}>

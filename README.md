@@ -7,8 +7,10 @@
 
 | 应用 | 版本 | 入口 |
 | --- | --- | --- |
-| Lumen · Mac | 0.4.54 | main 根目录的 [界面](./src/) 和 [桌面后端](./src-tauri/) |
+| Lumen · Mac | 0.4.55 | main 根目录的 [界面](./src/) 和 [桌面后端](./src-tauri/) |
 | 原生随手记 · Android | 0.8.0 | [pocket-android-mac 开发分支](https://github.com/theincrediblewwz/lumen/tree/pocket-android-mac/pocket-android)，用 Android Studio 打开该分支的 pocket-android 目录 |
+
+Mac 0.4.55 为独立待办新增三款样式，默认使用「晴蓝侧光」。右键待办，打开「节点外观」，还可选择「薄荷光环」或「暖橙微光」。
 
 随手记 0.8.0 支持双向同步已授权的原白板。Mac 0.4.54 新增按设备授权的「手机新建白板」。手机主动新建和已有本地白板首次合并仍需安卓接入，详见[协议](./docs/DEVICE-SYNC-v2.md)和[安卓对接说明](./docs/POCKET-ANDROID-HANDOFF.md)。main 的手机目录保留 0.3.0，最新原生客户端请使用上表所列分支。旧设备仍可使用「随手记收件箱」。
 

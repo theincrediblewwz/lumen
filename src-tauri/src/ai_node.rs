@@ -53,6 +53,8 @@ pub enum Edit {
         background_color: Option<String>,
         background_effect: Option<String>,
         list_style: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        task_style: Option<String>,
         reset: Option<bool>,
     },
     HeatLabel {
@@ -676,6 +678,7 @@ pub fn apply(root: &Path, b: &mut BoardFile, id: &str, edit: &Edit) -> Res<&'sta
             background_color,
             background_effect,
             list_style,
+            task_style,
             reset,
         } => {
             valid(
@@ -684,7 +687,8 @@ pub fn apply(root: &Path, b: &mut BoardFile, id: &str, edit: &Edit) -> Res<&'sta
                     || font_size.is_some()
                     || background_color.is_some()
                     || background_effect.is_some()
-                    || list_style.is_some(),
+                    || list_style.is_some()
+                    || task_style.is_some(),
                 "请指定要调整的外观属性",
             )?;
             let mut a = n.extra.remove("appearance").unwrap_or(json!({}));
@@ -697,6 +701,7 @@ pub fn apply(root: &Path, b: &mut BoardFile, id: &str, edit: &Edit) -> Res<&'sta
                     "backgroundColor",
                     "backgroundEffect",
                     "listStyle",
+                    "taskStyle",
                 ] {
                     obj.remove(k);
                 }
@@ -736,6 +741,22 @@ pub fn apply(root: &Path, b: &mut BoardFile, id: &str, edit: &Edit) -> Res<&'sta
                     obj.remove("backgroundEffect");
                 } else {
                     obj.insert("backgroundEffect".into(), json!(v));
+                }
+            }
+            if let Some(style) = task_style {
+                valid(
+                    n.extra.get("check") == Some(&Value::Bool(true))
+                        && !n.extra.contains_key("checklist"),
+                    "只有独立待办可设置待办样式",
+                )?;
+                match style.as_str() {
+                    "mint" | "amber" => {
+                        obj.insert("taskStyle".into(), json!(style));
+                    }
+                    "sky" => {
+                        obj.remove("taskStyle");
+                    }
+                    _ => return Err("待办样式无效".into()),
                 }
             }
             if let Some(v) = list_style {
@@ -1015,7 +1036,13 @@ pub fn apply(root: &Path, b: &mut BoardFile, id: &str, edit: &Edit) -> Res<&'sta
 
 pub fn summary(n: &BoardNode) -> Value {
     let l = n.extra.get("checklist");
-    let a=n.extra.get("appearance").map(|v|json!({"fontSize":v["fontSize"],"fontFamily":v["fontFamily"],"backgroundColor":v["backgroundColor"],"backgroundEffect":v["backgroundEffect"],"listStyle":v["listStyle"]}));
+    let a = n.extra.get("appearance").map(|v| {
+        json!({
+            "fontSize":v["fontSize"], "fontFamily":v["fontFamily"],
+            "backgroundColor":v["backgroundColor"], "backgroundEffect":v["backgroundEffect"],
+            "listStyle":v["listStyle"], "taskStyle":v["taskStyle"]
+        })
+    });
     let h = n
         .extra
         .get("heatLabel")

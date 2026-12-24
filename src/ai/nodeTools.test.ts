@@ -83,3 +83,10 @@ it('区分已有节点与新节点，并列出受影响的行、列和删除动�
   expect(describeNodeEdits(board, [{ ...op, nodeId: 'new' }])).toEqual('');
   expect(describeNodeEdits(board, [op])).toMatch(/活动.*第 3 行.*第 1 列.*删除图片/);
 });
+
+it('两个 AI 入口使用相同的待办样式，并在确认时展示样式名称', () => {
+  const appearance = nodeChange.oneOf.find(v => (v.properties.kind as { const: string }).const === 'appearance');
+  expect(appearance?.properties.taskStyle).toEqual({ enum: ['mint', 'sky', 'amber'] });
+  const edit = { type: 'edit_node', nodeId: 'n', change: { kind: 'appearance', taskStyle: 'amber' } };
+  expect(describeNodeEdits(board, [edit])).toContain('暖橙微光');
+});

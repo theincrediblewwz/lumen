@@ -103,3 +103,13 @@ it('continues each ink ray from the measured tip through the card edge towards t
     }
   }
 });
+
+it('独立待办与清单外观互不干扰，不给旧节点写入默认值', () => {
+  expect(readNodeAppearance({})).toBeUndefined();
+  for (const taskStyle of ['sky', 'mint', 'amber']) {
+    expect(readNodeAppearance({ taskStyle, fontSize: 20 })).toEqual({ taskStyle, fontSize: 20 });
+  }
+  for (const taskStyle of [0, 1, 'other', 'constructor', '__proto__', null]) {
+    expect(readNodeAppearance({ taskStyle, listStyle: 1 })).toEqual({ listStyle: 1 });
+  }
+});

@@ -1,5 +1,5 @@
-// Only these properties belong to Pocket. Desktop effects and list styles never leave
-// this projection and are never removed by an Android reset.
+// Only these properties belong to Pocket. Android resets preserve desktop
+// effects and the appearance of tasks and checklists.
 use super::{st::BoardNode, Item};
 use serde_json::{json, Value};
 const KEYS: [&str; 3] = ["fontFamily", "fontSize", "backgroundColor"];
@@ -149,7 +149,7 @@ fn same_rev_style_backfill_preserves_local_changes_and_rejects_bad_packets() {
     n.title = "电脑改稿".into();
     n.extra.insert(
         "appearance".into(),
-        json!({"backgroundEffect":"water","listStyle":2}),
+        json!({"backgroundEffect":"water","listStyle":2,"taskStyle":"mint"}),
     );
     super::st::save_board(&root, &b).unwrap();
     let input = &mut packet["boards"][0]["items"][0];
@@ -180,7 +180,7 @@ fn same_rev_style_backfill_preserves_local_changes_and_rejects_bad_packets() {
     assert!(!b.nodes[0].extra.contains_key("heatLabel"));
     assert_eq!(
         b.nodes[0].extra["appearance"],
-        json!({"backgroundEffect":"water","listStyle":2})
+        json!({"backgroundEffect":"water","listStyle":2,"taskStyle":"mint"})
     );
     let mut b = read();
     b.nodes[0].w = 500.;

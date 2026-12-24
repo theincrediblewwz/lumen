@@ -8,11 +8,24 @@ export const NODE_BACKGROUND_EFFECTS = {
 } as const;
 export type NodeBackgroundEffect = keyof typeof NODE_BACKGROUND_EFFECTS;
 
+export const TASK_STYLES = {
+  mint: '薄荷光环',
+  sky: '晴蓝侧光',
+  amber: '暖橙微光',
+} as const;
+export type TaskStyle = keyof typeof TASK_STYLES;
+export const DEFAULT_TASK_STYLE: TaskStyle = 'sky';
+
+export function isTaskStyle(value: unknown): value is TaskStyle {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(TASK_STYLES, value);
+}
+
 export type NodeAppearance = {
   fontFamily?: BoardAppearance['fontFamily'];
   fontSize?: number;
   backgroundColor?: string;
   listStyle?: number;
+  taskStyle?: TaskStyle;
   backgroundEffect?: NodeBackgroundEffect;
 };
 
@@ -20,10 +33,12 @@ export const NODE_FONT_SIZE = { min: 12, max: 48 };
 
 export function readNodeAppearance(value: unknown): NodeAppearance | undefined {
   if (!value || typeof value !== 'object') return;
-  const { fontFamily, fontSize, backgroundColor, backgroundEffect } = value as Record<string, unknown>;
+  const { fontFamily, fontSize, backgroundColor, backgroundEffect, listStyle, taskStyle } = value as Record<string, unknown>;
   const appearance: NodeAppearance = {};
-  const style=(value as NodeAppearance).listStyle;
-  if(typeof style==='number'&&Number.isInteger(style)&&style>=0&&style<4)appearance.listStyle=style;
+  if (isTaskStyle(taskStyle)) appearance.taskStyle = taskStyle;
+  if (typeof listStyle === 'number' && Number.isInteger(listStyle) && listStyle >= 0 && listStyle < 4) {
+    appearance.listStyle = listStyle;
+  }
   if (typeof fontFamily === 'string' && Object.prototype.hasOwnProperty.call(FONT_FAMILIES, fontFamily)) {
     appearance.fontFamily = fontFamily as NodeAppearance['fontFamily'];
   }

@@ -1,8 +1,8 @@
 {
-  "source_commit": "60c00a5e93644cc0992ef5b4f74a9183bde3f48b",
+  "source_commit": "13eefc88e0eb1130afa18fc981134188d70c7e1d",
   "export_date": "2026-12-25",
   "versions": {
-    "desktop": "0.4.54",
+    "desktop": "0.4.55",
     "android": "2.1.0-preview.9",
     "android_version_code": 24,
     "pocket_android": "0.3.0",

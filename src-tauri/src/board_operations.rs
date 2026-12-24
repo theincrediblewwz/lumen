@@ -1483,6 +1483,80 @@ mod tests {
         fs::remove_dir_all(r).unwrap();fs::remove_dir_all(other).unwrap();
     }
     #[test]
+    fn task_styles_are_scoped_and_restore_independently_of_other_appearance() {
+        let (r, p, b) = setup();
+        let path = storage::board_file(&r, &p, &b);
+        let rev = || sync::board_revision(&r, &p, &b).unwrap();
+        let run = |request: &str, ops: Value| {
+            apply_at(
+                &r,
+                &p,
+                &b,
+                &rev(),
+                request,
+                serde_json::from_value(
+                    json!({"schema":"lumen.board-operations/v1","operations":ops}),
+                )
+                .unwrap(),
+                8,
+            )
+        };
+        let first = run("request_create_task", json!([
+            {"type":"create_node","reference":"t","title":"校对"},
+            {"type":"create_node","reference":"l","title":"事项"},
+            {"type":"edit_node","nodeId":"t","change":{"kind":"task","done":true}},
+            {"type":"edit_node","nodeId":"t","change":{"kind":"appearance","taskStyle":"mint","fontSize":22}},
+            {"type":"edit_node","nodeId":"l","change":{"kind":"create_list","rows":[["9:00","交稿","今天"]]}}
+        ])).unwrap();
+        let t = &first["nodes"]["t"];
+        let l = &first["nodes"]["l"];
+        assert_eq!(
+            first["board"]["nodes"][0]["appearance"]["taskStyle"],
+            "mint"
+        );
+        let initial = fs::read(&path).unwrap();
+        for (id, style) in [(l, "amber"), (t, "unknown")] {
+            assert!(run("request_bad_style", json!([
+                {"type":"edit_node","nodeId":id,"change":{"kind":"appearance","taskStyle":style}}
+            ])).is_err());
+            assert_eq!(fs::read(&path).unwrap(), initial);
+        }
+        let sky = run(
+            "request_sky",
+            json!([
+                {"type":"edit_node","nodeId":t,"change":{"kind":"appearance","taskStyle":"sky"}}
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            sky["board"]["nodes"][0]["appearance"],
+            json!({"fontSize":22})
+        );
+        let amber = run(
+            "request_amber",
+            json!([
+                {"type":"edit_node","nodeId":t,"change":{"kind":"appearance","taskStyle":"amber"}}
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            amber["board"]["nodes"][0]["appearance"]["taskStyle"],
+            "amber"
+        );
+        let reset = run(
+            "request_reset",
+            json!([
+                {"type":"edit_node","nodeId":t,"change":{"kind":"appearance","reset":true}}
+            ]),
+        )
+        .unwrap();
+        assert!(reset["board"]["nodes"][0]["appearance"].is_null());
+        restore_at(&r, &p, &b, sky["backup"].as_str().unwrap(), &rev(), 8).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), initial);
+        fs::remove_dir_all(r).unwrap();
+    }
+
+    #[test]
     fn node_edits_keep_ids_anchors_and_images_and_restore_bytes() {
         let (r, p, b) = setup();
         let path = storage::board_file(&r, &p, &b);
