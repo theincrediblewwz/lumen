@@ -28,7 +28,8 @@ fun JSONObject.look(parent:JSONObject?=null):NodeLook {
         ?: parent?.optString("fontFamily")?.takeIf { it in families } ?: "system"
     val base=parent?.optInt("fontSize",15)?.coerceIn(12,32) ?: if(hasList)18 else 17
     return NodeLook(family,(a?.optInt("fontSize",base) ?: base).coerceIn(12,48),
-        a?.optString("backgroundColor")?.takeIf { it.matches(hex) }.orEmpty(),
+        a?.optString("backgroundColor")?.takeIf { it.matches(hex) }
+            ?: optString("macColor").takeIf { it.matches(hex) }.orEmpty(),
         l?.optString("name").orEmpty(),l?.optString("color")?.takeIf { it.matches(hex) } ?: "#00ab70",
         (l?.optInt("fontSize",17) ?: 17).coerceIn(12,32))
 }

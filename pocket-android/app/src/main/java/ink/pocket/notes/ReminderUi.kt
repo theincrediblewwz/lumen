@@ -22,7 +22,7 @@ import org.json.JSONObject
 
 /** The editor is deliberately separate from board editing and from sync. */
 class ReminderUi(private val host:ComponentActivity,private val locate:(Event)->Unit,
-    private val refresh:()->Unit) {
+    private val refresh:()->Unit,private val changed:(String)->Unit={}) {
     val alarms=Alarms(host)
     private var sheet:Sheet?=null
     private var settingsOpen=false
@@ -262,7 +262,7 @@ class ReminderUi(private val host:ComponentActivity,private val locate:(Event)->
             footer.cell(host.action(Mark.Trash,"删除提醒",danger,20) {
                 Sheet(host,"删除这条提醒？").apply {
                     explain("关联的记录和清单会保留。")
-                    destructive("删除提醒") { alarms.remove(event);refresh();hub() }
+                    destructive("删除提醒") { alarms.remove(event);changed(event.record);refresh();hub() }
                 }.show()
             })
             footer.gap(8)
@@ -280,6 +280,7 @@ class ReminderUi(private val host:ComponentActivity,private val locate:(Event)->
                         return@pill
                     }
                     editor.dismiss()
+                    changed(saved.record)
                     refresh()
                     if(!alarms.allowed) {
                         if(Build.VERSION.SDK_INT>=33 && !host.getPreferences(0).getBoolean("askedForNotifications",false)) {

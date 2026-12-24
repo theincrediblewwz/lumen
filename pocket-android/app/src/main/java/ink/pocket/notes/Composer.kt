@@ -156,7 +156,7 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
             imeOptions=imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
             minLines=1
             maxLines=5
-            filters=arrayOf(InputFilter.LengthFilter(65536))
+            filters=arrayOf(InputFilter.LengthFilter(1024*1024))
             isVerticalScrollBarEnabled=true
             gravity=Gravity.CENTER_VERTICAL
             setOnFocusChangeListener { _,focus ->
@@ -189,8 +189,8 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
         row.addView(jumps)
         addView(row)
         send.touch(green,24) {
-            val value=field.text.toString().trim()
-            if(!pending && (value.isNotEmpty() || draft.photo!=null) && submit(draft,value)) close()
+            val value=field.text.toString().let { if(draft.id.isEmpty())it.trim() else it }
+            if(!pending && (value.isNotBlank() || draft.photo!=null) && submit(draft,value)) close()
         }
         type.setOnClickListener {
             if(compact && active) toggleExpanded()

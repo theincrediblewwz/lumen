@@ -57,7 +57,7 @@ class Scan: ComponentActivity() {
             addView(modes)
             gap(10)
             addView(hint)
-            addView(txt("Mac 菜单 → 随手记收件箱 · 选择相同方式",14,0xffd3ede2.toInt()).apply {
+            addView(txt("Mac 设备同步或收件箱 · 选择相同方式",14,0xffd3ede2.toInt()).apply {
                 pad(2,4);gravity=Gravity.CENTER
             })
         }
@@ -89,12 +89,16 @@ class Scan: ComponentActivity() {
                             found = true
                             runOnUiThread {
                                 if(isFinishing || isDestroyed) return@runOnUiThread
-                                val ticket=runCatching { Ticket(raw) }.getOrNull()
-                                if(ticket==null || ticket.transport!=transport) {
-                                    hint.text=when(ticket?.transport) {
+                                val channel=runCatching {
+                                    if(org.json.JSONObject(raw).optString("v")=="lumen2")DeviceTicket.scan(raw).let {
+                                        it.second.fill(0);it.first.transport
+                                    } else Ticket(raw).transport
+                                }.getOrNull()
+                                if(channel!=transport) {
+                                    hint.text=when(channel) {
                                         "lan" -> "这是局域网码，请切换到局域网"
                                         "tailscale" -> "这是 Tailscale 码，请切换到 Tailscale"
-                                        else -> "请扫描 Mac 随手记收件箱的二维码"
+                                        else -> "请扫描 Mac 设备同步或收件箱的二维码"
                                     }
                                     hint.postDelayed({ found=false },950)
                                 } else {
@@ -118,4 +122,25 @@ class Scan: ComponentActivity() {
         super.onSaveInstanceState(out)
     }
     override fun onDestroy() { super.onDestroy(); worker.shutdown() }
+}
+
+/** Decode a user-selected image locally. No raw code, filename or URI is persisted. */
+internal fun readDeviceQr(c:android.content.Context,uri:android.net.Uri):String {
+    require(uri.scheme=="content")
+    val opts=android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds=true }
+    fun decodeBitmap()=requireNotNull(c.contentResolver.openInputStream(uri)).use {
+        android.graphics.BitmapFactory.decodeStream(it,null,opts)
+    }
+    decodeBitmap()
+    require(opts.outWidth>0 && opts.outHeight>0)
+    opts.inJustDecodeBounds=false
+    opts.inSampleSize=1
+    while(maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize>2200)opts.inSampleSize*=2
+    val b=requireNotNull(decodeBitmap())
+    try {
+        val pixels=IntArray(b.width*b.height)
+        b.getPixels(pixels,0,b.width,0,0,b.width,b.height)
+        val source=RGBLuminanceSource(b.width,b.height,pixels)
+        return QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source))).text
+    } finally { b.recycle() }
 }

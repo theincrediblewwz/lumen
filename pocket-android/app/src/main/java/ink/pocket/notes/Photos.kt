@@ -58,6 +58,22 @@ class Photos(context:Context) {
             return normalize(tmp)
         } finally { tmp.delete() }
     }
+    // Reuse an already supported image byte for byte. This avoids encoding a
+    // phone JPEG again on each round trip and avoids racing promotion of the same key.
+    fun syncPhoto(tmp:File):String {
+        if(tmp.length() in 1..PhotoArchive.MAX_IMAGE.toLong()) {
+            val key=tmp.name
+            require(PhotoArchive.isKey(key))
+            val stored=file(dir,key)
+            if(stored.isFile && PhotoArchive.hash(stored.readBytes())==key)return key
+            val opts=bounds(tmp)
+            if(opts.outWidth<=2048 && opts.outHeight<=2048 && opts.outMimeType in setOf("image/jpeg","image/png")) {
+                stage(key,tmp.readBytes())
+                return key
+            }
+        }
+        return normalize(tmp)
+    }
     fun normalize(tmp:File):String {
             val options=bounds(tmp)
             while(max(options.outWidth,options.outHeight)/options.inSampleSize>3072) options.inSampleSize*=2

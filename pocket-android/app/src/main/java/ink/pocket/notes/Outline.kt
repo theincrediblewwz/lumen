@@ -15,6 +15,7 @@ class Outline(
     private val events:Map<String,List<Event>>,private val remind:(JSONObject,Event?)->Unit,
     val changed:(String)->Unit
 ):FrameLayout(c) {
+    private val keepOrder=board.has("connections")
     private val items=board.entries
     private val byId=items.associateBy { it.uid }
     private val children=items.groupBy { it.parentId }
@@ -106,7 +107,7 @@ class Outline(
         val host=context
         val outer=host.panel()
         val owner=byId[key]
-        val rows=children[key].orEmpty().asReversed()
+        val rows=children[key].orEmpty().let { if(keepOrder)it else it.asReversed() }
         if(owner!=null) {
             val crumb=host.panel(true)
             var depth=1

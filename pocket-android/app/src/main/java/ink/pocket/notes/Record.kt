@@ -74,7 +74,13 @@ object Backup {
         val format=if(book.boards.rows().any { b->b.entries.any { it.styled || it.has("documents") || it.has("morePhotos") } }) "ink.pocket.notes/4"
             else if(book.boards.rows().any { b->b.entries.any { it.hasList } }) "ink.pocket.notes/3"
             else if(withImages) "ink.pocket.notes/2" else FORMAT
-        val out=JSONObject().put("format",format).put("boards",book.boards).toString().toByteArray()
+        val export=if(book.data.has("deviceLinks")) JSONArray(book.boards.toString()).also { boards->
+            for(b in boards.rows())for(n in b.entries) {
+                n.remove("reminder")
+                n.remove("managedImage")
+            }
+        } else book.boards
+        val out=JSONObject().put("format",format).put("boards",export).toString().toByteArray()
         require(out.size<=LIMIT) { "文件超过 32 MiB" }
         return out
     }
@@ -142,7 +148,7 @@ object Backup {
                 if(n.hasList) n.verifyList()
                 n.verifyExtras()
                 if(n.has("photo")) require(n.get("photo") is String && PhotoArchive.isKey(n.getString("photo")))
-                require(n.get("text") is String && (n.caption.isNotBlank() || n.photoKeys.isNotEmpty() || n.documents.isNotEmpty()) && n.caption.toByteArray().size<=65536)
+                require(n.get("text") is String && (n.caption.isNotBlank() || n.photoKeys.isNotEmpty() || n.documents.isNotEmpty()) && n.caption.toByteArray().size<=1024*1024)
                 require(n.get("check") is Boolean && n.get("done") is Boolean && (!n.done || n.task))
                 require(!n.has("parent") || n.get("parent") is String)
                 require(n.has("top")==n.has("left"))

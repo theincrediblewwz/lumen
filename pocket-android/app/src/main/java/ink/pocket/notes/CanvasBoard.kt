@@ -24,6 +24,18 @@ class CanvasBoard(
 ):FrameLayout(c) {
     private val density=resources.displayMetrics.density
     private val cells=board.entries.associate { it.uid to Node(it) }
+    // Multiple incoming edges and cycles aren't outline parents. Keep those visible too.
+    private val extraEdges=board.connections.mapNotNull { e->
+        val a=cells[e.getString("from")] ?: return@mapNotNull null
+        val b=cells[e.getString("to")] ?: return@mapNotNull null
+        if(e.optBoolean("directed") && b.item.parentId==a.item.uid)null else a to b
+    }
+    private val labels=board.connections.mapNotNull { e->
+        if(e.isNull("label"))return@mapNotNull null
+        val a=cells[e.getString("from")] ?: return@mapNotNull null
+        val b=cells[e.getString("to")] ?: return@mapNotNull null
+        Triple(a,b,e.getString("label").take(80))
+    }
     private val paths=Path()
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap=Paint.Cap.ROUND }
     private var tx=0f
@@ -316,20 +328,42 @@ class CanvasBoard(
         paths.rewind()
         for(node in cells.values) {
             val parent=cells[node.item.parentId] ?: continue
-            val a=parent.card
-            val b=node.card
-            val x0=a.x+a.width*zoom
-            val y0=a.y+a.height*zoom/2
-            val x1=b.x
-            val y1=b.y+b.height*zoom/2
-            val bend=max(abs(x0-x1)*.48f,24*size)
-            paths.moveTo(x0,y0)
-            paths.cubicTo(x0+bend,y0,x1-bend,y1,x1,y1)
+            curve(parent.card,node.card)
         }
+        for((a,b) in extraEdges)curve(a.card,b.card)
         paint.style=Paint.Style.STROKE
         paint.color=0xff77a998.toInt()
         paint.strokeWidth=max(density,2*size)
         canvas.drawPath(paths,paint)
+        if(labels.isNotEmpty()) {
+            paint.style=Paint.Style.FILL
+            paint.textAlign=Paint.Align.CENTER
+            paint.textSize=13*size
+            paint.color=green
+            for((a,b,text) in labels) {
+                val x=(a.card.x+b.card.x+(a.card.width+b.card.width)*zoom/2)/2
+                val y=(a.card.y+b.card.y+(a.card.height+b.card.height)*zoom/2)/2
+                canvas.drawText(text,x,y-5*size,paint)
+            }
+        }
+    }
+    private fun curve(a:View,b:View) {
+        val l=a.x+a.width*zoom/2
+        val r=b.x+b.width*zoom/2
+        val top=a.y+a.height*zoom/2
+        val bottom=b.y+b.height*zoom/2
+        if(abs(l-r)<(a.width+b.width)*zoom/2 && abs(top-bottom)>(a.height+b.height)*zoom/2) {
+            val mid=(top+bottom)/2
+            paths.moveTo(l,top)
+            paths.cubicTo(l,mid,r,mid,r,bottom)
+        } else {
+            val dir=if(l<r)1 else -1
+            val x0=l+dir*a.width*zoom/2
+            val x1=r-dir*b.width*zoom/2
+            val bend=max(abs(x0-x1)*.48f,24*size)*dir
+            paths.moveTo(x0,top)
+            paths.cubicTo(x0+bend,top,x1-bend,bottom,x1,bottom)
+        }
     }
     private fun hit(x:Float,y:Float)=cells.values.lastOrNull {
         val v=it.card

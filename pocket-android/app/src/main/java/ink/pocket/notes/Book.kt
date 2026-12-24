@@ -20,7 +20,7 @@ class Book(val data:JSONObject = JSONObject().put("boards", JSONArray().put(shee
     private val ack get() = data.getJSONObject("ack")
     fun pending(scope:String,appearance:Boolean=false):List<JSONObject> {
         val seen=ack.optJSONObject(scope) ?: JSONObject()
-        return boards.rows().flatMap { b->b.entries.filter { it.getLong("rev")>seen.optLong(it.uid,0) ||
+        return boards.rows().filterNot { linked(it.uid) }.flatMap { b->b.entries.filter { it.getLong("rev")>seen.optLong(it.uid,0) ||
             (appearance && it.styled && it.getLong("rev")>seen.optLong("style:"+it.uid,0)) } }
     }
     fun batch(scope:String,load:((String)->ByteArray)?=null)=batch(scope,false,load)
@@ -31,6 +31,7 @@ class Book(val data:JSONObject = JSONObject().put("boards", JSONArray().put(shee
         val result = JSONArray()
         var left = 4194304-28-64
         for (b in boards.rows()) {
+            if(linked(b.uid))continue
             val pending = b.entries.filter { changed(it) || (appearance && it.styled && it.getLong("rev")>seen.optLong("style:"+it.uid,0)) }
             val items = pending.filter { it.supported(load!=null,lists) }
             if(items.isEmpty() && (!changed(b) || pending.isNotEmpty())) continue

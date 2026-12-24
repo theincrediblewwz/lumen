@@ -7,6 +7,7 @@
  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
  <uses-feature android:name="android.hardware.camera" android:required="false"/>
  <application android:label="随手记" android:icon="@mipmap/pocket" android:roundIcon="@mipmap/pocket" android:allowBackup="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+  <service android:name=".DeviceJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
   <receiver android:name=".AlarmReceiver" android:exported="false">
    <intent-filter>
     <action android:name="android.intent.action.BOOT_COMPLETED"/>

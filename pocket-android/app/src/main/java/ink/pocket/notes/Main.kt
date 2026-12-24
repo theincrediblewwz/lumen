@@ -13,7 +13,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.core.view.*
-import androidx.lifecycle.ViewModelProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -22,7 +21,7 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 class Main:ComponentActivity() {
-    private val store by lazy { ViewModelProvider(this)[LocalStore::class.java] }
+    private val store by lazy { LocalStore.shared(application) }
     private val prefs by lazy { getPreferences(0) }
     private val book get()=requireNotNull(store.data)
     private var index=0
@@ -61,6 +60,23 @@ class Main:ComponentActivity() {
     private var listEditor:ListEditor?=null
     private val live get()=!isFinishing && !isDestroyed
 
+    private var qrRoute="tailscale"
+    private val qrImage=registerForActivityResult(OpenDocument()) { uri ->
+        if(uri!=null)thread {
+            val result=runCatching { readDeviceQr(this,uri) }.getOrNull()
+            runOnUiThread {
+                if(live) {
+                    if(result==null)message("没有识别到完整的二维码") else sync(result,qrRoute)
+                }
+            }
+        }
+    }
+    private val hub by lazy {
+        DeviceHub(this,store,::scan,{ route->qrRoute=route;qrImage.launch(arrayOf("image/*")) }) { id->
+            val pos=book.boards.rows().indexOfFirst { it.uid==id }
+            if(pos>=0)choose(pos) else message("白板已移入回收站")
+        }
+    }
     private val scanner=registerForActivityResult(StartActivityForResult()) { result ->
         if(result.resultCode==RESULT_OK) result.data?.let { data ->
             data.getStringExtra("qr")?.let { sync(it,data.getStringExtra("transport") ?: "lan") }
@@ -102,7 +118,10 @@ class Main:ComponentActivity() {
     }
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
-        reminders=ReminderUi(this,::locateEvent,::refreshReminders)
+        reminders=ReminderUi(this,::locateEvent,::refreshReminders) { record->
+            if(book.recordRules(record,reminders.alarms)) store.save()
+        }
+        qrRoute=savedInstanceState?.getString("qrRoute") ?: "tailscale"
         val state=savedInstanceState
         WindowCompat.setDecorFitsSystemWindows(window,false)
         WindowCompat.getInsetsController(window,window.decorView).apply {
@@ -176,6 +195,18 @@ class Main:ComponentActivity() {
             if(key==null) message("图片无法读取，请选择有效图片，原记录未改动")
         }
         store.deliver()
+        store.sync.onState={ if(live)hub.refresh() }
+        store.sync.blocked={ id->id==board.uid && (composer.hasDraft || listEditor!=null || immersive ||
+            (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) && !hasWindowFocus() && !hub.shown)) }
+        store.sync.onBoard={ id->
+            if(live && board.uid==id) {
+                camera=canvas?.camera() ?: camera
+                if(board.entries.none { it.uid==level })level=""
+                if(board.entries.none { it.uid==returnLevel })returnLevel=""
+                render(false,keepScroll=true)
+            }
+        }
+        if(state?.getBoolean("showSync")==true)hub.show()
         if(intent.action!=Alarms.OPEN && state!=null) reminders.restoreUi(state)
         openNotification()
         onBackPressedDispatcher.addCallback(this,object:OnBackPressedCallback(true) {
@@ -260,7 +291,7 @@ class Main:ComponentActivity() {
             if(titleView.maxWidth!=max) titleView.maxWidth=max
         }
         head.addView(name,stretch(dp(56)))
-        head.cell(action(Mark.Scan,"扫码同步",ink,23) { composer.allow { scan() } },48)
+        head.cell(action(Mark.Scan,"设备同步",ink,23) { composer.allow { hub.show() } },48)
         head.cell(action(Mark.More,"更多",ink,23) { composer.allow { more() } },48)
         root.addView(head)
         modeBar=panel(true)
@@ -484,6 +515,7 @@ class Main:ComponentActivity() {
         }
     }
     private fun edit(n:JSONObject) {
+        if(n.lockedList) { message("此清单含复杂格式，请在 Mac 编辑");return }
         composer.allow {
             val saved=book.drafts(board.uid).firstOrNull { it.draft.id==n.uid }
             if(saved!=null) resumeDraft(saved)
@@ -499,6 +531,7 @@ class Main:ComponentActivity() {
         editor.show()
     }
     private fun tickLine(n:JSONObject,id:String) {
+        if(n.lockedList) { message("此清单请在 Mac 勾选");return }
         if(!n.toggleLine(id)) return
         val latest=n.listRows().first { it.id==id }
         val pending=book.drafts(board.uid).find { it.draft.id==n.uid }
@@ -521,7 +554,11 @@ class Main:ComponentActivity() {
         render(false,n.uid,keepScroll=true)
     }
     private fun submit(d:Draft,text:String):Boolean {
-        if(text.toByteArray().size>65536) { message("单条内容最多 64 KiB，请分开记录"); return false }
+        if(board.docBoard && (d.id.isEmpty() || d.photo!=null || d.lines!=null)) {
+            message("这是 Mac 文档白板，请点击正文编辑。新增节点请切换到普通白板");return false
+        }
+        val limit=if(board.docBoard || board.entries.any { it.uid==d.id && it.caption.toByteArray().size>65536 })1048576 else 65536
+        if(text.toByteArray().size>limit) { message("单条内容最多 "+(limit/1024)+" KiB，请分开记录"); return false }
         val edited=board.entries.find { it.uid==d.id }
         if(d.id.isNotEmpty() && edited==null || d.parentId.isNotEmpty() && board.entries.none { it.uid==d.parentId }) {
             message("找不到对应记录，内容仍保留在输入栏"); return false
@@ -646,7 +683,9 @@ class Main:ComponentActivity() {
         composer.allow {
             Sheet(this,if(n.hasList)"清单操作" else if(n.task)"待办操作" else "记录操作").apply {
                 item(Mark.Copy,"复制") { host.copyNode(n) }
-                item(Mark.Style,"节点样式","字体、字号、背景和标签") { changeAppearance(n) }
+                if(!board.docBoard)item(Mark.Style,"节点样式","字体、字号、背景和标签") { changeAppearance(n) }
+                if(board.has("connections") && board.entries.size>1)
+                    item(Mark.Branch,"排序与连线") { graphActions(n) }
                 item(Mark.Logo,if(n.hasList)"编辑清单" else if(n.task)"编辑待办" else "编辑记录") { edit(n) }
                 item(Mark.Bell,"设置提醒") { remind(n) }
                 item(Mark.Trash,if(n.hasList)"删除清单" else if(n.task)"删除待办" else "删除记录",destructive=true) {
@@ -655,11 +694,70 @@ class Main:ComponentActivity() {
             }.show()
         }
     }
+    private fun graphActions(n:JSONObject) {
+        val target=board
+        val rows=target.entries
+        val byId=rows.associateBy { it.uid }
+        val siblings=rows.filter { it.parentId==n.parentId }
+        val pos=siblings.indexOf(n)
+        fun save(change:()->Unit) {
+            if(target!==board || byId[n.uid]!==n) { message("白板已更新，请重试");return }
+            change()
+            target.bump()
+            book.markEdited(target.uid)
+            store.save()
+            render(keepScroll=true)
+        }
+        fun swap(delta:Int)=save {
+            val other=siblings[pos+delta]
+            val items=target.getJSONArray("items")
+            items.put(rows.indexOf(n),other)
+            items.put(rows.indexOf(other),n)
+        }
+        val links=target.connections
+        val joined=links.filter { it.getString("from")==n.uid || it.getString("to")==n.uid }
+        fun endpoint(e:JSONObject)=if(e.getString("from")==n.uid)e.getString("to") else e.getString("from")
+        val neighbours=joined.map(::endpoint).toSet()
+        val choices=rows.filter { it.uid!=n.uid && it.uid !in neighbours && it.parentId!=n.uid && n.parentId!=it.uid }
+        Sheet(this,"排序与连线").apply {
+            if(pos>0)item(Mark.ChevronUp,"向上移动一项") { swap(-1) }
+            if(pos>=0 && pos+1<siblings.size)item(Mark.ChevronDown,"向下移动一项") { swap(1) }
+            if(choices.isNotEmpty())item(Mark.Plus,"新建连线","连接本板另一条记录，保持当前层级") {
+                Sheet(host,"连接到").apply {
+                    for(t in choices)item(Mark.Note,t.display.take(68)) {
+                        save { target.array("connections").put(JSONObject().put("id",randomId())
+                            .put("from",n.uid).put("to",t.uid).put("directed",false).put("label",JSONObject.NULL)) }
+                    }
+                }.show()
+            }
+            if(joined.isNotEmpty())explain("当前连线")
+            for(e in joined) {
+                val other=byId[endpoint(e)] ?: continue
+                val from=e.getString("from")
+                val to=e.getString("to")
+                val hint=if(!e.isNull("label"))e.getString("label") else if(e.optBoolean("directed"))
+                    (if(from==n.uid)"指向" else "来自") else "双向连线"
+                item(Mark.Branch,other.display.take(48),hint+" · 管理连线") {
+                    Sheet(host,"断开此连线？").apply {
+                        explain("两条记录都会保留，层级会随连线更新。")
+                        destructive("断开连线") {
+                            save {
+                                target.put("connections",JSONArray(links.filterNot { it.uid==e.uid }))
+                                if(e.optBoolean("directed") && byId[to]?.parentId==from)byId[to]?.remove("parent")
+                                if(target.entries.none { it.parentId==level })level=""
+                            }
+                        }
+                    }.show()
+                }
+            }
+        }.show()
+    }
     private fun remind(n:JSONObject,e:Event?=null) { composer.allow { reminders.forRecord(n,e) } }
     private fun removeFromRow(n:JSONObject) {
         composer.allow { confirmRemove(n,false) }
     }
     private fun confirmRemove(n:JSONObject,editing:Boolean) {
+        if(board.docBoard) { message("请在 Mac 管理文档白板");return }
         val target=board
         val children=target.branch(n.uid).size-1
         fun move(whole:Boolean) {
@@ -676,7 +774,7 @@ class Main:ComponentActivity() {
         }
         Sheet(this,if(n.hasList)"删除清单？" else if(n.task)"删除待办？" else "删除记录？").apply {
             explain(n.display.take(80))
-            explain("可从本机回收站恢复。电脑上已接收的内容和相册原图不受影响。")
+            explain(if(book.activeLink(board.uid)!=null)"此删除会同步到 Mac。手机仍可从回收站找回，恢复同步需在电脑核对。" else "可从本机回收站恢复。电脑上已接收的内容和相册原图不受影响。")
             if(children>0) {
                 val confirm=this@Main.pill("移入回收站 · 1 条") {}
                 val branch=CheckBox(this@Main).apply {
@@ -768,7 +866,7 @@ class Main:ComponentActivity() {
                 val row=panel(true)
                 val labels=panel()
                 labels.addView(txt(b.title,16,if(i==index)green else ink,true).short())
-                val desc=(if(i==index)"当前 · " else "")+"${b.entries.size} 条记录$stamp"
+                val desc=(if(book.activeLink(b.uid)!=null) "同步 · " else "")+(if(i==index)"当前 · " else "")+"${b.entries.size} 条记录$stamp"
                 labels.addView(txt(desc,13,muted))
                 row.pad(8,5)
                 row.cell(icon(if(i==index)Mark.Check else Mark.Board,green,20),32,48)
@@ -777,7 +875,8 @@ class Main:ComponentActivity() {
                 row.cell(action(Mark.More,"管理白板 · "+b.title,if(i==index)green else muted,20) {
                     dismiss()
                     Sheet(host,b.title).apply {
-                        item(Mark.Logo,"重命名白板") { nameBoard(true,i) }
+                        if(book.activeLink(b.uid)!=null)item(Mark.Layers,"设备同步","同步白板请在 Mac 重命名") { hub.show() }
+                        else item(Mark.Logo,"重命名白板") { nameBoard(true,i) }
                         item(Mark.Trash,"删除白板",destructive=true) { removeBoard(i) }
                     }.show()
                 })
@@ -822,6 +921,7 @@ class Main:ComponentActivity() {
     }
     private fun more() {
         Sheet(this,"更多").apply {
+            item(Mark.Layers,"设备同步","配对 Mac、选择白板或立即同步") { hub.show() }
             item(Mark.Bell,"我的提醒",reminders.summary()) { reminders.hub() }
             item(Mark.Restore,"回收站",if(book.bin.length()>0)"${book.bin.length()} 项可恢复" else "暂时为空") { recycleBin() }
             val last=prefs.getLong("exportedAt",0L)
@@ -835,7 +935,7 @@ class Main:ComponentActivity() {
                     explain("输入\n直接写一笔，或点待办，每行一项。写新记录时点左侧图标切换类型。收起输入会保留未完成的草稿，点「…」可放弃。")
                     explain("图片\n点输入栏图片键，每条可配一张。点输入栏缩略图可预览、换图或移除。长按白板空白处还可直接贴图。")
                     explain("删除\n长按记录，或打开编辑栏「…」。点左上白板名称，再点各板的「…」可改名或删除。删除后可撤销或从回收站恢复。")
-                    explain("扫码同步\n新版 Mac 收件箱可接收配图。旧收件箱跳过带图记录。层级、布局和删除不传到电脑。")
+                    explain("设备同步\n扫描 Mac「设备同步」的二维码，在电脑核对六位数字并授权白板，再在手机确认接收。原白板的节点修改和删除会双向同步。扫描「随手记收件箱」仍是单次投递。")
                 }.show()
             }
         }.show()
@@ -916,6 +1016,19 @@ class Main:ComponentActivity() {
     }
     private fun sync(raw:String,mode:String) {
         if(store.data==null) { message("请等记录加载后重新扫码"); return }
+        if(runCatching { JSONObject(raw).optString("v") }.getOrNull()=="lumen2") {
+            val pair=runCatching { DeviceTicket.scan(raw,mode) }.getOrNull()
+            if(pair==null) { message("请核对二维码、连接方式和 Mac 版本");return }
+            val (target,key)=pair
+            Sheet(this,"与 Mac 配对").apply {
+                explain(if(mode=="lan")"局域网 · "+target.host else "Tailscale · "+target.host)
+                explain("请核对电脑地址。配对后还需在两端选择白板，手机其他内容不会自动发送。")
+                val host=this@Main
+                body.addView(host.pill("开始配对") { dismiss();store.sync.pair(target,key);hub.show() })
+                item(Mark.Close,"取消") { key.fill(0) }
+            }.show()
+            return
+        }
         val ticket=try { Ticket(raw,mode) } catch(_:Exception) { message("请确认同步方式与 Mac 收件箱一致，再扫描有效二维码"); return }
         val original=book.data.toString()
         val skipped=book.pending(ticket.scope,ticket.acceptsAppearance).count { !it.supported(ticket.acceptsImages,ticket.acceptsLists) }
@@ -1014,6 +1127,7 @@ class Main:ComponentActivity() {
     }
     override fun onResume() {
         super.onResume()
+        store.sync.start()
         if(::composer.isInitialized) reminders.alarms.sync(book)
         reminders.alarms.restore()
         reminders.resumed()
@@ -1021,6 +1135,7 @@ class Main:ComponentActivity() {
             refreshReminders()
     }
     override fun onPause() {
+        store.sync.stop()
         saveTrail()
         listEditor?.checkpoint()
         if(::composer.isInitialized) composer.checkpoint()
@@ -1028,6 +1143,8 @@ class Main:ComponentActivity() {
     }
     override fun onSaveInstanceState(outState:Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString("qrRoute",qrRoute)
+        outState.putBoolean("showSync",hub.shown)
         val out=outState
         if(!::composer.isInitialized) return
         composer.save(out)
@@ -1040,6 +1157,11 @@ class Main:ComponentActivity() {
     }
     override fun onDestroy() {
         if(::root.isInitialized) root.removeCallbacks(refreshAlarm)
+        hub.close()
+        store.sync.onBoard=null
+        store.sync.onState=null
+        store.sync.blocked=null
+        store.onLoad=null
         renderer.close()
         reminders.close()
         store.onPicked=null
