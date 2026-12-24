@@ -65,6 +65,9 @@ fun LinearLayout.gap(n:Int) {
 fun LinearLayout.cell(v:View,w:Int=48,h:Int=w) { addView(v,context.dp(w),context.dp(h)) }
 
 enum class Mark(val d:String) {
+    Bell("M5 10C5 1 19 1 19 10V13L21 17H3L5 13Z M9 20Q12 23 15 20 M12 2V3"),
+    Clock("M12 2A10 10 0 1 1 11.99 2 M12 6V12L16 14"),
+    Calendar("M5 5H19Q21 5 21 7V19Q21 21 19 21H5Q3 21 3 19V7Q3 5 5 5Z M7 3V7 M17 3V7 M3 10H21 M8 15H12"),
     Photo("M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3Z M3 17L9 11L14 16L17 13L21 17 M16 7A1.5 1.5 0 1 1 15.99 7"),
     Trash("M3 6H21 M9 6V3H15V6 M6 6L7 21H17L18 6 M10 10V17 M14 10V17"),
     Restore("M4 4V10H10 M4 10A8.5 8.5 0 1 1 5 17 M12 8V13L15 15"),
@@ -160,7 +163,7 @@ class Sheet(val host:Activity, title:String,footer:View?=null):Dialog(host) {
         row.cell(host.icon(mark,if(destructive)danger else green,21),30)
         row.gap(10)
         val labels=host.panel()
-        labels.addView(host.txt(title,16,if(destructive)danger else if(active)green else ink,true).short(2))
+        labels.addView(host.txt(title,16,if(destructive)danger else if(active)green else ink,true))
         if(subtitle.isNotEmpty()) labels.addView(host.txt(subtitle,13,muted))
         row.addView(labels,stretch())
         row.cell(host.icon(if(active)Mark.Check else Mark.Next,if(active)green else muted,17),26)

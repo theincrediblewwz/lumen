@@ -49,6 +49,12 @@ class Main:ComponentActivity() {
     private var trail=Trail()
     private var activeId=""
     private lateinit var gestureMode:TextView
+    private lateinit var reminders:ReminderUi
+    private var visibleEvents=emptyMap<String,List<Event>>()
+    private val refreshAlarm=Runnable {
+        if(live && ::composer.isInitialized && visibleEvents.values.flatten().any { it.trigger<=System.currentTimeMillis() })
+            refreshReminders()
+    }
     private var inactive:View?=null
     private var listEditor:ListEditor?=null
     private val live get()=!isFinishing && !isDestroyed
@@ -94,6 +100,7 @@ class Main:ComponentActivity() {
     }
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        reminders=ReminderUi(this,::locateEvent,::refreshReminders)
         val state=savedInstanceState
         WindowCompat.setDecorFitsSystemWindows(window,false)
         WindowCompat.getInsetsController(window,window.decorView).apply {
@@ -161,6 +168,8 @@ class Main:ComponentActivity() {
             if(key==null) message("图片无法读取，请选择有效图片，原记录未改动")
         }
         store.deliver()
+        if(intent.action!=Alarms.OPEN && state!=null) reminders.restoreUi(state)
+        openNotification()
         onBackPressedDispatcher.addCallback(this,object:OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
@@ -284,7 +293,13 @@ class Main:ComponentActivity() {
         undoBar?.let { it.animate().cancel();stage.removeView(it) };undoBar=null
         titleView.text=board.title
         val scroll=if(keepScroll) outline?.remember() else null
-        val geometry=canvas?.geometry()
+        val geometry=if(canvasMode)canvas?.geometry() else null
+        reminders.alarms.sync(book)
+        visibleEvents=reminders.alarms.events().filter { it.active && it.record.isNotEmpty() }.groupBy { it.record }
+        root.removeCallbacks(refreshAlarm)
+        visibleEvents.values.flatten().minOfOrNull { it.trigger }?.let { due->
+            root.postDelayed(refreshAlarm,maxOf(1500L,due-System.currentTimeMillis()+600))
+        }
         val old:View?=canvas ?: outline
         // Reuse the two views only for a pure mode change. A data edit invalidates both.
         val reuse=switching && board.entries.size<=64 && outline?.atRest!=false
@@ -310,9 +325,9 @@ class Main:ComponentActivity() {
                 composer.allow { composer.start(Draft(at=point),requestFocus=false); composer.pick() }
             },::removeFromRow, { book.markEdited(board.uid);store.save() },::tickLine,
                 { point,owner->composer.allow { openList(Draft(parentId=owner?.uid.orEmpty(),at=if(owner==null)point else null,lines=emptyList())) } },
-                geometry.orEmpty())).also { canvas=it;it.moving=moving }
+                geometry.orEmpty(),visibleEvents,::remind)).also { canvas=it;it.moving=moving }
         } else {
-            (cached as? Outline ?: Outline(this,board,level,::edit,::toggle,::removeFromRow,trail,::tickLine) { parent ->
+            (cached as? Outline ?: Outline(this,board,level,::edit,::toggle,::rowActions,trail,::tickLine,visibleEvents,::remind) { parent ->
                 level=parent
                 if(!prefs.getBoolean("explored",false)) prefs.edit().putBoolean("explored",true).apply()
                 info.text=board.levelStats(level)
@@ -337,11 +352,18 @@ class Main:ComponentActivity() {
                 old.animate().alpha(0f).translationY(-dp(7).toFloat()).setDuration(motion(155))
                     .setInterpolator(easing).withEndAction {
                         if(!reuse) stage.overlay.remove(old)
-                        else if(old===inactive) old.visibility=View.GONE
-                    }.start()
+                        else if(old===inactive) old.visibility=View.INVISIBLE
+                    }.apply { if(switching) withLayer() }.start()
             }
         }
-        if(animate) v.appear(10)
+        if(animate && switching) {
+            // Composite the two pages for this transition only. Retaining a bitmap
+            // for every cached board would waste memory on large screens.
+            v.alpha=0f
+            v.translationY=dp(10).toFloat()
+            v.animate().alpha(1f).translationY(0f).setInterpolator(easing)
+                .setDuration(motion()).withLayer().start()
+        } else if(animate) v.appear(10)
         if(focusId.isNotEmpty()) {
             outline?.let { it.post { it.accent(focusId) } }
             val target=canvas
@@ -458,6 +480,7 @@ class Main:ComponentActivity() {
         val host=this
         Sheet(this,if(n==null)"草稿操作" else "记录操作").apply {
             item(Mark.Down,"收起输入","未完成的修改保留在本机") { composer.allow {} }
+            if(n!=null) item(Mark.Bell,"设置提醒") { remind(n) }
             if(n==null) item(if(d.task) Mark.Note else Mark.Task,if(d.task)"转为记录" else "转为待办") { composer.switchKind() }
             if(composer.dirty) item(Mark.Close,"放弃草稿","不会改动已保存的内容") {
                 Sheet(host,"放弃这次修改？").apply {
@@ -506,6 +529,18 @@ class Main:ComponentActivity() {
             }.start()
         },5500)
     }
+    private fun rowActions(n:JSONObject) {
+        composer.allow {
+            Sheet(this,n.display.take(35)).apply {
+                item(Mark.Logo,if(n.hasList)"编辑清单" else if(n.task)"编辑待办" else "编辑记录") { edit(n) }
+                item(Mark.Bell,"设置提醒") { remind(n) }
+                item(Mark.Trash,if(n.hasList)"删除清单" else if(n.task)"删除待办" else "删除记录",destructive=true) {
+                    confirmRemove(n,false)
+                }
+            }.show()
+        }
+    }
+    private fun remind(n:JSONObject,e:Event?=null) { composer.allow { reminders.forRecord(n,e) } }
     private fun removeFromRow(n:JSONObject) {
         composer.allow { confirmRemove(n,false) }
     }
@@ -579,6 +614,7 @@ class Main:ComponentActivity() {
                                 explain("「${group.title}」将从本机永久删除，此操作无法撤销。")
                                 destructive("确认永久删除") {
                                     book.purge(group)
+                                    reminders.alarms.sync(book)
                                     store.save { if(it && live) message("已永久删除") }
                                 }
                             }.show()
@@ -671,6 +707,7 @@ class Main:ComponentActivity() {
     }
     private fun more() {
         Sheet(this,"更多").apply {
+            item(Mark.Bell,"我的提醒",reminders.summary()) { reminders.hub() }
             item(Mark.Restore,"回收站",if(book.bin.length()>0)"${book.bin.length()} 项可恢复" else "暂时为空") { recycleBin() }
             val last=prefs.getLong("exportedAt",0L)
             item(Mark.Folder,"本地存储与备份",if(last==0L) "查看位置、导出或导入" else
@@ -708,7 +745,7 @@ class Main:ComponentActivity() {
             item(Mark.Import,"导入备份","先预览，再追加为独立副本") {
                 runCatching { importer.launch(arrayOf("*/*")) }.onFailure { message("未找到系统文件选择器") }
             }
-            explain("备份未加密，不含草稿与回收站。卸载会清除本机记录。")
+            explain("备份未加密，不含提醒、草稿和回收站。卸载会清除本机数据。")
             item(Mark.Folder,"本机文件位置","查看或复制路径") {
                 Sheet(host,"本机文件位置").apply {
                     for((label,path) in listOf("记录与草稿" to store.path,"图片" to store.photos.dir.absolutePath)) {
@@ -816,6 +853,48 @@ class Main:ComponentActivity() {
         }.show()
     }
     private fun message(text:String)=Toast.makeText(this,text,Toast.LENGTH_LONG).show()
+    private fun refreshReminders() {
+        if(!live || !::composer.isInitialized) return
+        reminders.alarms.restore()
+        camera=canvas?.camera() ?: camera
+        render(false,keepScroll=true)
+    }
+    private fun locateEvent(e:Event) {
+        if(!::composer.isInitialized) return
+        val i=book.boards.rows().indexOfFirst { b->b.entries.any { it.uid==e.record } }
+        if(i<0) { message("记录已移入回收站");return }
+        composer.allow {
+            if(i!=index) choose(i)
+            val n=board.entries.first { it.uid==e.record }
+            if(canvasMode) canvas?.reveal(n.uid)
+            else {
+                outline?.remember()
+                level=n.parentId
+                trail.put(level,n.uid,dp(8))
+                render(false,n.uid)
+            }
+            edit(n)
+        }
+    }
+    private fun openNotification() {
+        if(intent.action!=Alarms.OPEN || !::composer.isInitialized) return
+        val id=intent.data?.lastPathSegment ?: return
+        intent.action=null
+        root.post { if(live) reminders.fromNotification(id) }
+    }
+    override fun onNewIntent(intent:Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openNotification()
+    }
+    override fun onResume() {
+        super.onResume()
+        if(::composer.isInitialized) reminders.alarms.sync(book)
+        reminders.alarms.restore()
+        reminders.resumed()
+        if(::composer.isInitialized && visibleEvents.values.flatten().any { it.trigger<=System.currentTimeMillis() })
+            refreshReminders()
+    }
     override fun onPause() {
         saveTrail()
         listEditor?.checkpoint()
@@ -827,12 +906,15 @@ class Main:ComponentActivity() {
         val out=outState
         if(!::composer.isInitialized) return
         composer.save(out)
+        reminders.saveUi(out)
         out.putString("level",level)
         (canvas?.camera() ?: camera)?.let {
             out.putFloat("cx",it.cx); out.putFloat("cy",it.cy); out.putFloat("scale",it.scale)
         }
     }
     override fun onDestroy() {
+        if(::root.isInitialized) root.removeCallbacks(refreshAlarm)
+        reminders.close()
         store.onPicked=null
         store.onLoad=null
         store.onWrite=null

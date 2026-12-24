@@ -11,7 +11,9 @@ import android.widget.*
 import androidx.core.widget.doAfterTextChanged
 import org.json.JSONObject
 
-fun android.content.Context.linesPanel(rows:List<LineItem>,toggle:(String)->Unit)=panel().apply {
+fun android.content.Context.linesPanel(rows:List<LineItem>,events:List<Event>?,
+    edit:(Event)->Unit,toggle:(String)->Unit)=panel().apply {
+    val alarms=events?.associateBy { it.row }
     val done=rows.count { it.done }
     val track=panel(true)
     track.addView(ProgressBar(context,null,android.R.attr.progressBarStyleHorizontal).apply {
@@ -35,6 +37,7 @@ fun android.content.Context.linesPanel(rows:List<LineItem>,toggle:(String)->Unit
         row.gap(11)
         val label=panel()
         label.addView(txt(item.body,17,if(item.done)muted else ink).apply {
+            if(android.os.Build.VERSION.SDK_INT>=29) breakStrategy=android.graphics.text.LineBreaker.BREAK_STRATEGY_BALANCED
             paint.isStrikeThruText=item.done
             setLineSpacing(dp(3).toFloat(),1f)
         })
@@ -45,6 +48,12 @@ fun android.content.Context.linesPanel(rows:List<LineItem>,toggle:(String)->Unit
             (if(detail.isEmpty())"" else "，$detail")
         row.touch { toggle(item.id) }
         addView(row)
+        alarms?.get(item.id)?.let { e->
+            addView(eventLabel(e) { edit(e) },LinearLayout.LayoutParams(-1,-2).apply {
+                marginStart=dp(33)
+                bottomMargin=dp(4)
+            })
+        }
     }
 }
 

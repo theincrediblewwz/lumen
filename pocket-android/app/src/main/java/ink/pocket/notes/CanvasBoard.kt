@@ -18,7 +18,8 @@ class CanvasBoard(
     private val create:(Spot,JSONObject?,Boolean)->Unit,
     private val addPhoto:(Spot)->Unit, private val remove:(JSONObject)->Unit,
     private val moved:()->Unit, private val tick:(JSONObject,String)->Unit,
-    private val newList:(Spot,JSONObject?)->Unit,private val previous:Map<String,CardBox>
+    private val newList:(Spot,JSONObject?)->Unit,private val previous:Map<String,CardBox>,
+    private val events:Map<String,List<Event>>,private val remind:(JSONObject,Event?)->Unit
 ):FrameLayout(c) {
     private val density=resources.displayMetrics.density
     private val cells=board.entries.associate { it.uid to Node(it) }
@@ -48,7 +49,8 @@ class CanvasBoard(
     private val size get()=density*zoom
     private inner class Node(val item:JSONObject) {
         val image=item.photo?.let { context.picture(it,true) }
-        val rows=if(item.hasList) context.linesPanel(item.listRows()) { tick(item,it) } else null
+        val rows=if(item.hasList) context.linesPanel(item.listRows(),events[item.uid], { remind(item,it) }) { tick(item,it) } else null
+        val event=events[item.uid]?.firstOrNull { it.row.isEmpty() }?.let { context.eventLabel(it) { remind(item,it) } }
         var position=item.spot
         val card=context.panel(true)
         val mark=context.icon(if(item.done) Mark.Check else Mark.Circle,if(item.done)green else amber,22)
@@ -64,7 +66,7 @@ class CanvasBoard(
             val inset=if(item.task)76 else 42
             val wide=context.resources.configuration.screenWidthDp.coerceIn(284,392)-62
             widthPx=when {
-                item.hasList || image!=null -> context.dp(wide)
+                item.hasList || event!=null || image!=null -> context.dp(wide)
                 else -> (natural+context.dp(inset)).roundToInt().coerceIn(context.dp(130),context.dp(wide))
             }
             card.apply {
@@ -92,6 +94,7 @@ class CanvasBoard(
                     } else contents.addView(title)
                 }
                 if(rows!=null) { contents.gap(6);contents.addView(rows) }
+                if(event!=null) { contents.gap(7);contents.addView(event) }
                 addView(contents,stretch())
                 setOnLongClickListener { choice(x+width*zoom/2,y+height*zoom,this@Node); true }
             }
@@ -347,6 +350,7 @@ class CanvasBoard(
                 menu.dismiss()
                 Sheet(context as android.app.Activity,"卡片操作").apply {
                     item(Mark.Logo,if(n.item.hasList)"编辑清单" else if(n.item.task)"编辑待办" else "编辑记录") { edit(n.item) }
+                    item(Mark.Bell,"设置提醒") { remind(n.item,null) }
                     n.item.photo?.let { key-> item(Mark.Photo,"查看配图") { host.previewPhoto(key) } }
                     item(Mark.Trash,"删除记录",destructive=true) { remove(n.item) }
                 }.show()
@@ -393,6 +397,7 @@ class CanvasBoard(
             val n=down ?: return true
             if(!pinched) {
                 if(zoom<.82f) { reveal(n.item.uid);return true }
+                if(n.event!=null && n.inside(n.event,e.x,e.y)) { n.event.performClick();return true }
                 n.rows?.let { list->
                     for(i in 1 until list.childCount) {
                         val row=list.getChildAt(i)

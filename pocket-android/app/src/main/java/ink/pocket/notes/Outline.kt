@@ -12,6 +12,7 @@ class Outline(
     c:Context, val board:JSONObject, var parentKey:String,
     val edit:(JSONObject)->Unit, val toggle:(JSONObject)->Unit, val remove:(JSONObject)->Unit,
     private val trail:Trail,private val tick:(JSONObject,String)->Unit,
+    private val events:Map<String,List<Event>>,private val remind:(JSONObject,Event?)->Unit,
     val changed:(String)->Unit
 ):FrameLayout(c) {
     private val items=board.entries
@@ -145,7 +146,7 @@ class Outline(
                         row.animate().cancel()
                         row.scaleX=1f; row.scaleY=1f; row.alpha=1f
                         row.setOnLongClickListener { remove(n); true }
-                        row.bind(n, children[n.uid]?.size ?: 0,edit,toggle,tick) { go(n.uid,1) }
+                        row.bind(n, children[n.uid]?.size ?: 0,edit,toggle,tick,events[n.uid],remind) { go(n.uid,1) }
                         row.tag=n.uid
                         return row
                     }
@@ -303,7 +304,7 @@ private class EntryRow(c:Context):LinearLayout(c) {
         elevation=c.resources.displayMetrics.density*.7f
     }
     fun bind(n:JSONObject,children:Int,edit:(JSONObject)->Unit,toggle:(JSONObject)->Unit,
-             tick:(JSONObject,String)->Unit,open:()->Unit) {
+             tick:(JSONObject,String)->Unit,events:List<Event>?,remind:(JSONObject,Event?)->Unit,open:()->Unit) {
         if(childCount>1) removeViews(1,childCount-1)
         touch(white,20) { edit(n) }
         val key=n.photo
@@ -324,11 +325,15 @@ private class EntryRow(c:Context):LinearLayout(c) {
         step.contentDescription="进入子层，$children 条"
         step.touch { open() }
         if(n.hasList) {
-            val list=context.linesPanel(n.listRows()) { tick(n,it) }
+            val list=context.linesPanel(n.listRows(),events,{ remind(n,it) }) { tick(n,it) }
             list.pad(14,4)
             for(i in 1 until list.childCount) list.getChildAt(i).setOnLongClickListener { performLongClick() }
             addView(list)
         }
+        val event=events?.firstOrNull { it.row.isEmpty() }
+        if(event!=null) addView(context.eventLabel(event) { remind(n,event) },LayoutParams(-1,-2).apply {
+            setMargins(context.dp(11),context.dp(4),context.dp(11),context.dp(4))
+        })
         if(key!=null) {
             val preview=context.picture(key)
             preview.setOnLongClickListener { performLongClick() }
