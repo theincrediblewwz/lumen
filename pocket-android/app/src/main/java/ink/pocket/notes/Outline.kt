@@ -280,52 +280,46 @@ class Outline(
 }
 
 private class EntryRow(c:Context):LinearLayout(c) {
-    private val heading=c.panel(true)
-    private val symbol=c.icon(Mark.Note)
-    private val body=c.txt("",17)
-    private val step=c.panel(true)
-    private val count=c.txt("",13,green,true)
     init {
         orientation=VERTICAL
         pad(6,8)
         minimumHeight=c.dp(72)
         gravity=Gravity.CENTER_VERTICAL
-        heading.cell(symbol)
-        body.pad(4,7)
-        body.setLineSpacing(c.dp(4).toFloat(),1f)
-        heading.addView(body,stretch())
-        step.gravity=Gravity.CENTER
-        step.minimumWidth=c.dp(48)
-        step.minimumHeight=c.dp(48)
-        step.addView(count)
-        step.cell(c.icon(Mark.Next,muted,16),20)
-        heading.addView(step)
-        addView(heading)
         elevation=c.resources.displayMetrics.density*.7f
     }
     fun bind(n:JSONObject,children:Int,edit:(JSONObject)->Unit,toggle:(JSONObject)->Unit,
              tick:(JSONObject,String)->Unit,events:List<Event>?,remind:(JSONObject,Event?)->Unit,open:()->Unit) {
-        if(childCount>1) removeViews(1,childCount-1)
-        touch(white,20) { edit(n) }
+        removeAllViews()
+        val look=n.look()
+        touch(look.background,20) { edit(n) }
         val key=n.photo
-        body.text=n.display
-        body.typeface=if(n.hasList) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
-        body.textSize=if(n.hasList) 18f else 17f
-        body.setTextColor(if(n.done)muted else ink)
-        body.paint.isStrikeThruText=n.done
-        val align=if(n.caption.length>36 || n.caption.contains('\n')) Gravity.TOP else Gravity.CENTER_VERTICAL
-        heading.gravity=align
-        symbol.mark=when { n.hasList->Mark.Checklist; n.done->Mark.Check; n.task->Mark.Circle; key!=null->Mark.Photo; else->Mark.Note }
-        symbol.tint=if(n.task && !n.done) amber else green
-        symbol.invalidate()
+        if(look.label.isNotEmpty()) addView(context.tagLabel(look),LayoutParams(-2,-2).apply {
+            setMargins(context.dp(10),context.dp(4),context.dp(8),context.dp(4))
+        })
+        val heading=context.panel(true)
+        val title=RichTitle(context,n.display,look,n.task,n.done,n.hasList)
+        val symbol=context.icon(when { n.hasList->Mark.Checklist; n.done->Mark.Check; n.task->Mark.Circle; key!=null->Mark.Photo; else->Mark.Note },
+            if(n.task && !n.done && look.bg.isEmpty()) amber else look.accent)
         symbol.contentDescription=if(n.task)(if(n.done)"取消完成" else "完成待办") else if(n.hasList)"编辑清单" else null
         symbol.touch { if(n.task) toggle(n) else edit(n) }
         symbol.setOnLongClickListener { performLongClick() }
-        count.text=if(children>0) children.toString() else ""
+        if(!n.task)heading.cell(symbol)
+        val wrapped=if(n.task)context.taskHeading(title,symbol) else title
+        heading.addView(wrapped,stretch().apply {
+            setMargins(context.dp(if(n.task)9 else 4),context.dp(7),context.dp(4),context.dp(7))
+        })
+        if(n.caption.length>36 || n.caption.contains('\n')) heading.gravity=Gravity.TOP
+        val step=context.panel(true)
+        step.minimumWidth=context.dp(44)
+        step.gravity=Gravity.CENTER
+        if(children>0) step.addView(context.txt(children.toString(),13,look.accent,true))
+        step.cell(context.icon(Mark.Next,if(look.bg.isEmpty())muted else look.accent,16),20)
         step.contentDescription="进入子层，$children 条"
         step.touch { open() }
+        heading.addView(step,LayoutParams(-2,context.dp(48)))
+        addView(heading)
         if(n.hasList) {
-            val list=context.linesPanel(n.listRows(),events,{ remind(n,it) }) { tick(n,it) }
+            val list=context.linesPanel(n.listRows(),look,events,{ remind(n,it) }) { tick(n,it) }
             list.pad(14,4)
             for(i in 1 until list.childCount) list.getChildAt(i).setOnLongClickListener { performLongClick() }
             addView(list)
@@ -334,8 +328,9 @@ private class EntryRow(c:Context):LinearLayout(c) {
         if(event!=null) addView(context.eventLabel(event) { remind(n,event) },LayoutParams(-1,-2).apply {
             setMargins(context.dp(11),context.dp(4),context.dp(11),context.dp(4))
         })
-        if(key!=null) {
-            val preview=context.picture(key)
+        addDocuments(n,look)
+        for(photo in n.photoKeys) {
+            val preview=context.picture(photo)
             preview.setOnLongClickListener { performLongClick() }
             addView(preview,LayoutParams(-1,-2).apply { setMargins(context.dp(8),0,context.dp(8),context.dp(6)) })
         }

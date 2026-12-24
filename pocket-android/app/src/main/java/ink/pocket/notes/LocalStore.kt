@@ -20,6 +20,7 @@ class LocalStore(app:Application): AndroidViewModel(app) {
     private val resolver=app.contentResolver
     private val file=AtomicFile(File(app.filesDir,"notes.json"))
     val photos=Photos(app)
+    private val scratch=app.cacheDir
     private var committed=emptySet<String>()
     var onPicked:((String?)->Unit)?=null
     private var result:String?=null
@@ -129,7 +130,9 @@ class LocalStore(app:Application): AndroidViewModel(app) {
             val staged=mutableSetOf<String>()
             val boards=runCatching {
                 requireNotNull(resolver.openInputStream(uri)).use { input ->
-                    Backup.copies(PhotoArchive.read(input) { key,bytes ->
+                    Backup.copies(PhotoArchive.read(input,{ zip,first->
+                        MacPackage.read(zip,first,scratch) { file->photos.normalize(file).also { staged.add(it) } }
+                    }) { key,bytes ->
                         photos.stage(key,bytes)
                         staged.add(key)
                     })

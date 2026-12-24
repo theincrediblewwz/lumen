@@ -71,7 +71,8 @@ object Backup {
 
     fun encode(book:Book,withImages:Boolean=false):ByteArray {
         require(withImages || book.boards.photos().isEmpty())
-        val format=if(book.boards.rows().any { b->b.entries.any { it.hasList } }) "ink.pocket.notes/3"
+        val format=if(book.boards.rows().any { b->b.entries.any { it.styled || it.has("documents") || it.has("morePhotos") } }) "ink.pocket.notes/4"
+            else if(book.boards.rows().any { b->b.entries.any { it.hasList } }) "ink.pocket.notes/3"
             else if(withImages) "ink.pocket.notes/2" else FORMAT
         val out=JSONObject().put("format",format).put("boards",book.boards).toString().toByteArray()
         require(out.size<=LIMIT) { "文件超过 32 MiB" }
@@ -88,6 +89,10 @@ object Backup {
             output.write(buffer,0,n)
         }
         val raw=Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(output.toByteArray())).toString()
+        val obj=strictJson(raw,12)
+        return decoded(obj,withImages)
+    }
+    fun strictJson(raw:String,maxDepth:Int):JSONObject {
         // Bound nesting before invoking Android's recursive JSON parser.
         var depth=0
         var quoted=false
@@ -97,7 +102,7 @@ object Backup {
             if(quoted && c=='\\') { escape=true; continue }
             if(c=='"') { quoted=!quoted; continue }
             if(!quoted) when(c) {
-                '{','[' -> require(++depth<=12)
+                '{','[' -> require(++depth<=maxDepth)
                 '}',']' -> require(--depth>=0)
                 '\'','/','#' -> error("不是标准 JSON")
             }
@@ -106,7 +111,10 @@ object Backup {
         val parser=org.json.JSONTokener(raw)
         val obj=parser.nextValue() as JSONObject
         require(parser.nextClean()=='\u0000')
-        if(obj.optString("format")!="ink.pocket.notes/3") {
+        return obj
+    }
+    private fun decoded(obj:JSONObject,withImages:Boolean):JSONArray {
+        if(obj.optString("format") !in setOf("ink.pocket.notes/3","ink.pocket.notes/4")) {
             if(withImages) require(obj.optString("format")=="ink.pocket.notes/2")
             else require(obj.optString("format")==FORMAT || (!obj.has("format") && obj.has("ack")))
         }
@@ -132,8 +140,9 @@ object Backup {
             for(n in b.entries) {
                 checkRow(n)
                 if(n.hasList) n.verifyList()
+                n.verifyExtras()
                 if(n.has("photo")) require(n.get("photo") is String && PhotoArchive.isKey(n.getString("photo")))
-                require(n.get("text") is String && (n.caption.isNotBlank() || n.photo!=null) && n.caption.toByteArray().size<=65536)
+                require(n.get("text") is String && (n.caption.isNotBlank() || n.photoKeys.isNotEmpty() || n.documents.isNotEmpty()) && n.caption.toByteArray().size<=65536)
                 require(n.get("check") is Boolean && n.get("done") is Boolean && (!n.done || n.task))
                 require(!n.has("parent") || n.get("parent") is String)
                 require(n.has("top")==n.has("left"))
@@ -190,6 +199,8 @@ object Backup {
                 if(row.has("left")) clone.move(row.spot)
                 if(row.optBoolean("pinned")) clone.put("pinned",true)
                 row.photo?.let { clone.put("photo",it) }
+                row.styleInto(clone)
+                for(k in listOf("morePhotos","documents")) if(row.has(k))clone.put(k,row.get(k))
                 dest.getJSONArray("items").put(clone)
             }
             result.put(dest)

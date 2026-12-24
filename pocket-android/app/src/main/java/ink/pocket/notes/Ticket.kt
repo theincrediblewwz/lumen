@@ -18,6 +18,7 @@ internal fun tailAddress(value:InetAddress):Boolean {
 class Ticket(raw:String, expected:String?=null) {
     private val qr = JSONObject(raw)
     val transport=qr.optString("transport","lan")
+    val acceptsAppearance=qr.optInt("appearance",0)==1
     val acceptsLists=qr.optInt("lists",0)==1
     val acceptsImages = qr.optInt("images",0)==1
     val host = qr.getString("host")

@@ -37,7 +37,9 @@ class Main:ComponentActivity() {
     private lateinit var titleView:TextView
     private lateinit var tabs:ModeSwitch
     private lateinit var info:TextView
-    private lateinit var fit:View
+    val renderer=NodeRenderer(this)
+    private var immersive=false
+    private var exitButton:View?=null
     private lateinit var failure:TextView
     private lateinit var stage:FrameLayout
     private lateinit var composer:Composer
@@ -93,7 +95,7 @@ class Main:ComponentActivity() {
     private val importer=registerForActivityResult(OpenDocument()) { uri ->
         if(uri!=null) store.preview(uri) { copies->
             if(live) {
-                if(copies==null) message("无法读取有效的随手记备份，请检查文件和格式。原记录未改动")
+                if(copies==null) message("无法读取备份或 Mac 资料包，请检查格式、大小和附件。原记录未改动")
                 else offerImport(copies)
             }
         }
@@ -130,8 +132,9 @@ class Main:ComponentActivity() {
                 if(::composer.isInitialized) {
                     val space=MeasureSpec.getSize(h)-paddingTop-paddingBottom
                     val typing=composer.hasDraft
-                    val top= !typing || space>=dp(318)
-                    val modes= !typing || space>=dp(400)
+                    val top= !immersive && !composer.expanded && (!typing || space>=dp(318))
+                    val modes= !immersive && !composer.expanded && (!typing || space>=dp(400))
+                    stage.visibility=if(composer.expanded) GONE else VISIBLE
                     head.visibility=if(top) VISIBLE else GONE
                     modeBar.visibility=if(modes) VISIBLE else GONE
                     val free=space-dp((if(top)64 else 0)+(if(modes)66 else 0))-
@@ -161,7 +164,12 @@ class Main:ComponentActivity() {
         insets()
         setContentView(root)
         render(false)
-        if(state!=null) composer.restore(state)
+        if(state!=null) {
+            if(state.getBoolean("typing").not()) window.setSoftInputMode(
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            composer.restore(state)
+        }
+        if(state?.getBoolean("immersive")==true && canvasMode && intent.action!=Alarms.OPEN) fullscreen(true)
         if(store.loadingImage) composer.loading()
         store.onPicked={ key->
             composer.loaded(key)
@@ -173,6 +181,9 @@ class Main:ComponentActivity() {
         onBackPressedDispatcher.addCallback(this,object:OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    immersive -> fullscreen(false)
+                    canvas?.endSelection()==true -> Unit
+                    composer.expanded -> composer.toggleExpanded()
                     composer.hasDraft -> composer.allow {}
                     outline?.back()==true -> Unit
                     else -> moveTaskToBack(true)
@@ -182,9 +193,21 @@ class Main:ComponentActivity() {
     }
     private fun insets() {
         ViewCompat.setOnApplyWindowInsetsListener(root) { v,i ->
-            val bars=i.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val bars=i.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime=i.getInsets(WindowInsetsCompat.Type.ime())
-            v.setPadding(bars.left,bars.top,bars.right,maxOf(bars.bottom,ime.bottom))
+            if(immersive) {
+                v.setPadding(0,0,0,0)
+                // Draw the canvas edge to edge, while the sole control avoids any camera cutout.
+                exitButton?.let { exit->
+                    val safe=i.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.displayCutout())
+                    val p=exit.layoutParams as FrameLayout.LayoutParams
+                    if(p.topMargin!=dp(12)+safe.top || p.marginEnd!=dp(14)+safe.right) {
+                        p.topMargin=dp(12)+safe.top
+                        p.marginEnd=dp(14)+safe.right
+                        exit.layoutParams=p
+                    }
+                }
+            } else v.setPadding(maxOf(bars.left,ime.left),bars.top,maxOf(bars.right,ime.right),maxOf(bars.bottom,ime.bottom))
             i
         }
         ViewCompat.setWindowInsetsAnimationCallback(root,object:
@@ -198,10 +221,24 @@ class Main:ComponentActivity() {
             }
             override fun onProgress(i:WindowInsetsCompat,animations:MutableList<WindowInsetsAnimationCompat>):WindowInsetsCompat {
                 val a=animations.firstOrNull { it.typeMask and WindowInsetsCompat.Type.ime()!=0 }
-                if(a!=null) composer.translationY=delta*(1-a.interpolatedFraction)
+                if(a!=null && !immersive) {
+                    if(composer.expanded) {
+                        // Keep the header below the cutout throughout IME motion.
+                        // Only the editor's bottom edge follows the keyboard.
+                        composer.translationY=0f
+                        val bars=i.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+                        val bottom=maxOf(bars.bottom,i.getInsets(WindowInsetsCompat.Type.ime()).bottom)
+                        root.setPadding(root.paddingLeft,root.paddingTop,root.paddingRight,bottom)
+                    } else {
+                        composer.translationY=maxOf((root.paddingTop-composer.top).toFloat(),delta*(1-a.interpolatedFraction))
+                    }
+                }
                 return i
             }
-            override fun onEnd(animation:WindowInsetsAnimationCompat) { composer.translationY=0f }
+            override fun onEnd(animation:WindowInsetsAnimationCompat) {
+                composer.translationY=0f
+                if(animation.typeMask and WindowInsetsCompat.Type.ime()!=0) ViewCompat.requestApplyInsets(root)
+            }
         })
     }
     private fun header() {
@@ -231,7 +268,7 @@ class Main:ComponentActivity() {
         tabs=ModeSwitch(this) { next ->
             if(next!=canvasMode) {
                 saveTrail()
-                if(canvasMode) { camera=canvas?.camera(); level=returnLevel }
+                if(canvasMode) { canvas?.endSelection();camera=canvas?.camera(); level=returnLevel }
                 else returnLevel=level
                 canvasMode=next
                 prefs.edit().putBoolean("canvas",next).apply()
@@ -250,6 +287,7 @@ class Main:ComponentActivity() {
             minimumHeight=dp(48)
             minimumWidth=dp(84)
             setOnClickListener {
+                canvas?.endSelection()
                 moving=!moving
                 canvas?.moving=moving
                 saveTrail()
@@ -258,11 +296,83 @@ class Main:ComponentActivity() {
             }
         }
         modeBar.addView(gestureMode)
-        fit=action(Mark.Fit,"查看全部",green,21) { canvas?.fit() }
-        modeBar.cell(fit,48)
+        gestureMode.setOnLongClickListener { boardTools();true }
         root.addView(modeBar)
     }
 
+    private fun boardTools() {
+        val box=panel().apply { pad(6,5);background=round(white,25) }
+        val menu=PopupWindow(box,dp(180),-2,true).apply {
+            elevation=dp(8).toFloat()
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+            isOutsideTouchable=true
+        }
+        fun entry(mark:Mark,title:String,action:()->Unit) {
+            val row=panel(true)
+            row.cell(icon(mark,green,20),44,48)
+            row.addView(txt(title,16,ink,true),stretch())
+            row.touch { menu.dismiss();action() }
+            box.addView(row)
+        }
+        entry(Mark.Fit,"查看全部") { canvas?.fit() }
+        entry(Mark.Full,"沉浸阅读") { composer.allow { fullscreen(true) } }
+        menu.showAsDropDown(gestureMode,0,dp(4),Gravity.END)
+        box.pivotX=dp(144).toFloat();box.pivotY=0f
+        box.scaleY=.78f;box.alpha=0f
+        box.animate().alpha(1f).scaleY(1f).setInterpolator(easing).setDuration(motion(210)).start()
+    }
+    private fun fullscreen(active:Boolean) {
+        if(immersive==active || active && !canvasMode)return
+        immersive=active
+        val bars=WindowCompat.getInsetsController(window,root)
+        val target=canvas
+        if(active) {
+            bars.systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars.hide(WindowInsetsCompat.Type.systemBars())
+            val exit=action(Mark.Shrink,"退出沉浸阅读",green,21,white) { fullscreen(false) }
+            exit.elevation=dp(3).toFloat()
+            stage.addView(exit,FrameLayout.LayoutParams(dp(56),dp(48),Gravity.TOP or Gravity.END).apply {
+                val safe=ViewCompat.getRootWindowInsets(root)?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.displayCutout())
+                topMargin=dp(12)+(safe?.top ?: 0)
+                marginEnd=dp(14)+(safe?.right ?: 0)
+            })
+            exit.appear(-6)
+            exitButton=exit
+        } else {
+            bars.show(WindowInsetsCompat.Type.systemBars())
+            exitButton?.let { stage.removeView(it) }
+            exitButton=null
+        }
+        target?.readingOnly=active
+        target?.layoutParams=(target?.layoutParams as? FrameLayout.LayoutParams)?.apply {
+            val side=if(active)0 else dp(12)
+            setMargins(side,if(active)0 else dp(4),side,if(active)0 else dp(2))
+        }
+        composer.visibility=if(active) View.GONE else View.VISIBLE
+        if(!active) { head.appear(-6);modeBar.appear(-6);composer.appear(8) }
+        root.requestLayout()
+        ViewCompat.requestApplyInsets(root)
+    }
+    private fun changeAppearance(n:JSONObject) {
+        editAppearance(n) { style,automatic->
+            val old=n.toString()
+            if(style==null) {
+                n.remove("appearance");n.remove("heatLabel")
+                n.put("styleReset",true)
+            } else {
+                style.applyTo(n)
+                n.remove("styleReset")
+            }
+            if(automatic)n.remove("w")
+            if(n.toString()!=old) {
+                camera=canvas?.camera() ?: camera
+                n.bump()
+                book.markEdited(board.uid)
+                store.save()
+                render(false,keepScroll=true)
+            }
+        }
+    }
     private fun showGestureMode() {
         gestureMode.visibility=if(canvasMode)View.VISIBLE else View.GONE
         gestureMode.text=if(moving)"移动" else "阅读"
@@ -317,7 +427,6 @@ class Main:ComponentActivity() {
         info.text=if(canvasMode) "" else if(entries.isNotEmpty() && level.isEmpty() &&
             !prefs.getBoolean("explored",false)) "左滑进入子层" else board.levelStats(level)
         updateShelf()
-        fit.visibility=if(canvasMode) View.VISIBLE else View.GONE
         val v=if(canvasMode) {
             (cached as? CanvasBoard ?: CanvasBoard(this,board,camera,::edit,::toggle,{ spot,owner,task ->
                 composer.allow { composer.start(Draft(parentId=owner?.uid ?: "",at=if(owner==null) spot else null,task=task)) }
@@ -325,7 +434,7 @@ class Main:ComponentActivity() {
                 composer.allow { composer.start(Draft(at=point),requestFocus=false); composer.pick() }
             },::removeFromRow, { book.markEdited(board.uid);store.save() },::tickLine,
                 { point,owner->composer.allow { openList(Draft(parentId=owner?.uid.orEmpty(),at=if(owner==null)point else null,lines=emptyList())) } },
-                geometry.orEmpty(),visibleEvents,::remind)).also { canvas=it;it.moving=moving }
+                geometry.orEmpty(),visibleEvents,::remind,::changeAppearance)).also { canvas=it;it.moving=moving;it.readingOnly=immersive }
         } else {
             (cached as? Outline ?: Outline(this,board,level,::edit,::toggle,::rowActions,trail,::tickLine,visibleEvents,::remind) { parent ->
                 level=parent
@@ -342,7 +451,11 @@ class Main:ComponentActivity() {
             v.visibility=View.VISIBLE
             v.importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             v.bringToFront()
-        } else stage.addView(v,lp)
+        } else {
+            if(immersive) lp.setMargins(0,0,0,0)
+            stage.addView(v,lp)
+        }
+        exitButton?.bringToFront()
         if(old!=null) {
             old.animate().cancel()
             if(!reuse) stage.removeView(old)
@@ -531,7 +644,9 @@ class Main:ComponentActivity() {
     }
     private fun rowActions(n:JSONObject) {
         composer.allow {
-            Sheet(this,n.display.take(35)).apply {
+            Sheet(this,if(n.hasList)"清单操作" else if(n.task)"待办操作" else "记录操作").apply {
+                item(Mark.Copy,"复制") { host.copyNode(n) }
+                item(Mark.Style,"节点样式","字体、字号、背景和标签") { changeAppearance(n) }
                 item(Mark.Logo,if(n.hasList)"编辑清单" else if(n.task)"编辑待办" else "编辑记录") { edit(n) }
                 item(Mark.Bell,"设置提醒") { remind(n) }
                 item(Mark.Trash,if(n.hasList)"删除清单" else if(n.task)"删除待办" else "删除记录",destructive=true) {
@@ -742,7 +857,7 @@ class Main:ComponentActivity() {
                     if(photos>0) zipExporter.launch("随手记-$stamp.zip") else exporter.launch("随手记-$stamp.json")
                 }.onFailure { message("未找到系统文件选择器") }
             }
-            item(Mark.Import,"导入备份","先预览，再追加为独立副本") {
+            item(Mark.Import,"导入备份","随手记备份或 Mac 完整白板资料包（.lumen.zip）") {
                 runCatching { importer.launch(arrayOf("*/*")) }.onFailure { message("未找到系统文件选择器") }
             }
             explain("备份未加密，不含提醒、草稿和回收站。卸载会清除本机数据。")
@@ -780,6 +895,9 @@ class Main:ComponentActivity() {
         val names=boards.take(4).joinToString("、") { it.title.take(24) }
         Sheet(this,"导入备份").apply {
             explain("${boards.size} 块白板，共 ${boards.sumOf { it.entries.size }} 条记录")
+            val docs=boards.sumOf { b->b.entries.sumOf { it.documents.size } }
+            if(docs>0) explain("包含 $docs 份可阅读的 Markdown 附件。")
+            if(boards.any { b->b.entries.any { it.styled } }) explain("保留节点样式与位置。桌面聊天、知识库、自由连线和原件不在手机副本内。")
             if(copies.photos().isNotEmpty()) explain("包含 ${copies.photos().size} 张图片")
             explain(names+if(boards.size>4)" 等" else "")
             explain("将追加独立副本，保留现有白板。副本会在下次扫码时作为新内容发送，重复导入会产生重复记录。")
@@ -800,11 +918,11 @@ class Main:ComponentActivity() {
         if(store.data==null) { message("请等记录加载后重新扫码"); return }
         val ticket=try { Ticket(raw,mode) } catch(_:Exception) { message("请确认同步方式与 Mac 收件箱一致，再扫描有效二维码"); return }
         val original=book.data.toString()
-        val skipped=book.pending(ticket.scope).count { !it.supported(ticket.acceptsImages,ticket.acceptsLists) }
+        val skipped=book.pending(ticket.scope,ticket.acceptsAppearance).count { !it.supported(ticket.acceptsImages,ticket.acceptsLists) }
         busy=true
         thread {
             val batch=runCatching {
-                Book(JSONObject(original)).batch(ticket.scope,ticket.acceptsLists,if(ticket.acceptsImages) store.photos::bytes else null)
+                Book(JSONObject(original)).batch(ticket.scope,ticket.acceptsLists,ticket.acceptsAppearance,if(ticket.acceptsImages) store.photos::bytes else null)
             }.getOrNull()
             runOnUiThread {
                 if(!live) return@runOnUiThread
@@ -824,6 +942,12 @@ class Main:ComponentActivity() {
         val detached=rows.count { it.has("image") }-attached
         Sheet(this,"同步到这台电脑？").apply {
             explain((if(ticket.transport=="tailscale")"Tailscale" else "局域网")+" · 请核对 "+ticket.host+":"+ticket.port)
+            val ids=rows.mapTo(hashSetOf()) { it.uid }
+            val selected=book.boards.rows().flatMap { it.entries }.filter { it.uid in ids }
+            if(!ticket.acceptsAppearance && selected.any { it.styled })
+                explain("当前收件箱未声明支持样式，宽度、字体、颜色与标签暂留手机。")
+            if(selected.any { it.extraPhotos.isNotEmpty() || it.documents.isNotEmpty() })
+                explain("从电脑导入的附件仅供本机阅读。本次仅发送标题、支持的清单与首张配图。")
             val lists=rows.count { it.hasList }
             if(lists>0) explain("包含 $lists 份清单，将保留每项的完成状态。")
             explain("发送 ${batch.length()} 块白板的改动，共 ${rows.size} 条记录。层级、布局和删除记录仅在本机生效。")
@@ -840,7 +964,7 @@ class Main:ComponentActivity() {
                         if(ok) {
                             book.accept(ticket.scope,batch)
                             store.save()
-                            val remaining=book.pending(ticket.scope)
+                            val remaining=book.pending(ticket.scope,ticket.acceptsAppearance)
                             message(when {
                                 remaining.any { it.supported(ticket.acceptsImages,ticket.acceptsLists) } || book.batch(ticket.scope).length()>0 -> "本批已同步，请刷新二维码继续"
                                 remaining.isNotEmpty() -> "本批已同步，清单或图片待 Mac 收件箱更新"
@@ -878,6 +1002,7 @@ class Main:ComponentActivity() {
     }
     private fun openNotification() {
         if(intent.action!=Alarms.OPEN || !::composer.isInitialized) return
+        if(immersive) fullscreen(false)
         val id=intent.data?.lastPathSegment ?: return
         intent.action=null
         root.post { if(live) reminders.fromNotification(id) }
@@ -907,6 +1032,7 @@ class Main:ComponentActivity() {
         if(!::composer.isInitialized) return
         composer.save(out)
         reminders.saveUi(out)
+        out.putBoolean("immersive",immersive)
         out.putString("level",level)
         (canvas?.camera() ?: camera)?.let {
             out.putFloat("cx",it.cx); out.putFloat("cy",it.cy); out.putFloat("scale",it.scale)
@@ -914,6 +1040,7 @@ class Main:ComponentActivity() {
     }
     override fun onDestroy() {
         if(::root.isInitialized) root.removeCallbacks(refreshAlarm)
+        renderer.close()
         reminders.close()
         store.onPicked=null
         store.onLoad=null

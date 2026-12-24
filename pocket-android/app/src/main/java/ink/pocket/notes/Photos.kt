@@ -55,6 +55,10 @@ class Photos(context:Context) {
                     }
                 }
             }
+            return normalize(tmp)
+        } finally { tmp.delete() }
+    }
+    fun normalize(tmp:File):String {
             val options=bounds(tmp)
             while(max(options.outWidth,options.outHeight)/options.inSampleSize>3072) options.inSampleSize*=2
             val photo=requireNotNull(BitmapFactory.decodeFile(tmp.path,options))
@@ -82,7 +86,6 @@ class Photos(context:Context) {
                 bitmap.recycle()
                 bitmap=small
             }
-        } finally { tmp.delete() }
     }
     fun stage(key:String,bytes:ByteArray) {
         val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }

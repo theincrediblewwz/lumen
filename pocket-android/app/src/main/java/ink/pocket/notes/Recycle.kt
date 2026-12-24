@@ -100,6 +100,6 @@ fun Book.purge(group:JSONObject) {
 }
 fun Book.allPhotos():Set<String> = buildSet {
     data.optJSONArray("drafts")?.rows()?.mapNotNullTo(this) { it.photo }
-    for(b in boards.rows()) b.entries.mapNotNullTo(this) { it.photo }
-    for(group in data.optJSONArray("trash")?.rows().orEmpty()) group.binRows.mapNotNullTo(this) { it.photo }
+    for(b in boards.rows()) b.entries.flatMapTo(this) { it.photoKeys }
+    for(group in data.optJSONArray("trash")?.rows().orEmpty()) group.binRows.flatMapTo(this) { it.photoKeys }
 }

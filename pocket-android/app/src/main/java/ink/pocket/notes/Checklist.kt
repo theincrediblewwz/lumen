@@ -11,38 +11,34 @@ import android.widget.*
 import androidx.core.widget.doAfterTextChanged
 import org.json.JSONObject
 
-fun android.content.Context.linesPanel(rows:List<LineItem>,events:List<Event>?,
+fun android.content.Context.linesPanel(rows:List<LineItem>,look:NodeLook,events:List<Event>?,
     edit:(Event)->Unit,toggle:(String)->Unit)=panel().apply {
     val alarms=events?.associateBy { it.row }
     val done=rows.count { it.done }
     val track=panel(true)
     track.addView(ProgressBar(context,null,android.R.attr.progressBarStyleHorizontal).apply {
-        progressTintList=ColorStateList.valueOf(green)
+        progressTintList=ColorStateList.valueOf(look.accent)
         progressBackgroundTintList=ColorStateList.valueOf(line)
         max=rows.size
         progress=done
         importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
     },stretch(dp(5)))
     track.gap(12)
-    track.addView(txt("$done / ${rows.size}",13,green,true))
+    track.addView(txt("$done / ${rows.size}",13,look.accent,true))
     addView(track)
     for(item in rows) {
         val row=panel(true)
         row.tag=item.id
         row.minimumHeight=dp(50)
         row.pad(0,5)
-        val tick=icon(if(item.done)Mark.Check else Mark.Circle,if(item.done)white else green,if(item.done)16 else 23)
-        if(item.done) tick.background=round(green,13)
+        val tick=icon(if(item.done)Mark.Check else Mark.Circle,if(item.done)look.background else look.accent,if(item.done)16 else 23)
+        if(item.done) tick.background=round(look.accent,13)
         row.cell(tick,24)
         row.gap(11)
         val label=panel()
-        label.addView(txt(item.body,17,if(item.done)muted else ink).apply {
-            if(android.os.Build.VERSION.SDK_INT>=29) breakStrategy=android.graphics.text.LineBreaker.BREAK_STRATEGY_BALANCED
-            paint.isStrikeThruText=item.done
-            setLineSpacing(dp(3).toFloat(),1f)
-        })
+        label.addView(RichTitle(context,item.body,look,done=item.done))
         val detail=listOf(item.time,item.note).filter { it.isNotBlank() }.joinToString("  ·  ")
-        if(detail.isNotEmpty()) label.addView(txt(detail,14,muted))
+        if(detail.isNotEmpty()) label.addView(RichTitle(context,detail,look.copy(size=maxOf(12,look.size-3))))
         row.addView(label,stretch())
         row.contentDescription=(if(item.done)"取消完成" else "完成")+" · "+item.body+
             (if(detail.isEmpty())"" else "，$detail")
