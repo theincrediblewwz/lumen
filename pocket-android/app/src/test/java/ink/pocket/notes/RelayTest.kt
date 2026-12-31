@@ -25,4 +25,19 @@ class RelayTest {
         assertNull(RelayWire.parse(link.replace("owner","user@owner")))
         assertNull(RelayWire.parse(link+"A"))
     }
+    @Test fun shortPinOnlyApprovesTheMatchingDevice() {
+        val pair=java.security.KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val spki=java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(pair.public.encoded)
+        val digits=RelayWire.checkDigits(spki)
+        val hash=java.security.MessageDigest.getInstance("SHA-256").digest(("lumen-check-v1:"+spki).toByteArray())
+        val expected=(java.nio.ByteBuffer.wrap(hash).int.toLong() and 0xffffffffL)%10000L
+        assertEquals(expected.toString().padStart(4,'0'),digits)
+        val code="ABCD2345EFGHJKLMNPQR"
+        val encrypted=RelayWire.encryptCode(spki,code)
+        val cipher=javax.crypto.Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+        val params=javax.crypto.spec.OAEPParameterSpec("SHA-256","MGF1",java.security.spec.MGF1ParameterSpec.SHA256,javax.crypto.spec.PSource.PSpecified.DEFAULT)
+        cipher.init(javax.crypto.Cipher.DECRYPT_MODE,pair.private,params)
+        assertEquals(code,String(cipher.doFinal(java.util.Base64.getUrlDecoder().decode(encrypted))))
+        assertTrue(runCatching{RelayWire.encryptCode(spki,"000123")}.isFailure)
+    }
 }

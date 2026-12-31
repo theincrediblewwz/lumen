@@ -22,7 +22,7 @@ async function route(request,env) {
   const path = url.pathname;
   const origin = request.headers.get('Origin');
   if (origin && origin !== url.origin) return fail(403);
-  if (path !== '/api/claim' && !await authorized(request,env.AUTH_DIGEST)) return fail(401);
+  if (!['/api/claim','/api/request','/api/wait'].includes(path) && !await authorized(request,env.AUTH_DIGEST)) return fail(401);
   const db = env.DB;
   if (request.method === 'GET' && path === '/api/notes') {
     const version = await db.prepare('SELECT version FROM inbox WHERE singleton=1').first('version');
@@ -61,16 +61,62 @@ async function route(request,env) {
     const result = await db.prepare(`UPDATE notes SET ${update} WHERE body IS NOT NULL${condition} AND id IN (SELECT value FROM json_each(?)) RETURNING id`).bind(JSON.stringify(data.ids)).all();
     return json({changed:result.results.length});
   }
+  // The short number can only ask for approval. It never unlocks the
+  // inbox. Mutations are tied to the current, unexpired v1 invitation.
+  const now = Date.now();
+  const active = 'EXISTS (SELECT 1 FROM pair WHERE pair.slot=1 AND pair.proof=short_pair.proof AND pair.expires>?)';
+  const keyOK = valid(encoded,data.publicKey) && data.publicKey.length===392;
+  if (path === '/api/request') {
+    if (!valid(proof,data.pinHash) || !keyOK || !['windows','mac','web'].includes(data.client)) return fail(400);
+    // Serialize attempts in D1. Neither an expired PIN nor a second requester
+    // can replace the key being reviewed, even across two Worker hostnames.
+    const row = await db.prepare(`UPDATE short_pair SET remaining=remaining-1,
+        public_key=CASE WHEN pin_hash=? THEN ? END, client=?
+        WHERE slot=1 AND public_key IS NULL AND remaining>0 AND ${active} RETURNING public_key`)
+      .bind(data.pinHash,data.publicKey,data.client,now).first();
+    return row?.public_key ? json({pending:true}) : fail(404);
+  }
+  if (path === '/api/wait') {
+    if (!keyOK) return fail(400);
+    const row=await db.prepare(`SELECT sealed FROM short_pair WHERE slot=1 AND public_key=? AND ${active}`)
+      .bind(data.publicKey,now).first();
+    if (!row) return fail(404);
+    return row.sealed ? json({sealed:row.sealed}) : empty();
+  }
   if (!valid(proof,data.proof)) return fail(400);
   if (path === '/api/pair') {
     if (!valid(encoded,data.box) || data.box.length !== 95) return fail(400);
-    await db.prepare('INSERT OR REPLACE INTO pair VALUES(1,?,?,?)').bind(data.proof,data.box,Date.now()+180000).run();
-    return json({seconds:180});
+    if (data.pinHash!==undefined && !valid(proof,data.pinHash)) return fail(400);
+    await db.batch([
+      db.prepare('INSERT OR REPLACE INTO pair VALUES(1,?,?,?)').bind(data.proof,data.box,now+180000),
+      data.pinHash
+        ? db.prepare('INSERT OR REPLACE INTO short_pair(slot,proof,pin_hash) VALUES(1,?,?)').bind(data.proof,data.pinHash)
+        : db.prepare('DELETE FROM short_pair WHERE slot=1'),
+    ]);
+    return json({seconds:180,short:!!data.pinHash});
+  }
+  if (path === '/api/review') {
+    const row=await db.prepare(`SELECT public_key,client,remaining,sealed IS NOT NULL AS approved
+      FROM short_pair WHERE slot=1 AND proof=? AND ${active}`).bind(data.proof,now).first();
+    if (!row) return fail(404);
+    if (!row.public_key) return row.remaining>0 ? empty() : fail(429);
+    return json({publicKey:row.public_key,client:row.client,approved:!!row.approved});
+  }
+  if (path === '/api/approve') {
+    if (!keyOK || !valid(encoded,data.sealed) || data.sealed.length!==342) return fail(400);
+    const approved=await db.prepare(`UPDATE short_pair SET sealed=?
+      WHERE slot=1 AND proof=? AND public_key=? AND sealed IS NULL AND ${active} RETURNING slot`)
+      .bind(data.sealed,data.proof,data.publicKey,now).first();
+    return approved ? json({approved:true}) : fail(404);
   }
   if (path === '/api/claim' || path === '/api/cancel') {
-    const row = await db.prepare('DELETE FROM pair WHERE slot=1 AND proof=? RETURNING box,expires').bind(data.proof).first();
+    const [deleted]=await db.batch([
+      db.prepare('DELETE FROM pair WHERE slot=1 AND proof=? RETURNING box,expires').bind(data.proof),
+      db.prepare('DELETE FROM short_pair WHERE slot=1 AND proof=?').bind(data.proof),
+    ]);
     if (path === '/api/cancel') return empty();
-    return row && row.expires>Date.now() ? json({box:row.box}) : fail(404);
+    const row=deleted.results[0];
+    return row && row.expires>now ? json({box:row.box}) : fail(404);
   }
   return fail(404);
 }

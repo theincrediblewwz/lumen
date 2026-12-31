@@ -26,7 +26,7 @@ if(config.digest && digest!==config.digest)throw Error('Unmatched owner key');
 if (action==='setup') {
   writeFileSync(file,JSON.stringify({db,name,digest}));
 } else if(action==='schema') {
-  const sql=readFileSync('migrations/0001_inbox.sql','utf8');
+  const sql=['0001_inbox','0002_short_pair'].map(name=>readFileSync('migrations/'+name+'.sql','utf8')).join('\n');
   // Never reset an installed database.
   const args=['d1','query',db,'--sql',sql];
   if(endpoint==='local') args.splice(1,4,'migrations','apply',db,'--local');

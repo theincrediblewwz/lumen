@@ -4,6 +4,12 @@ import java.io.ByteArrayOutputStream
 import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.KeyFactory
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.MGF1ParameterSpec
+import java.security.spec.X509EncodedKeySpec
+import javax.crypto.spec.OAEPParameterSpec
+import javax.crypto.spec.PSource
 import java.util.Base64
 import java.util.UUID
 import javax.crypto.Cipher
@@ -18,6 +24,9 @@ internal data class RelayPage(val version:Long,val notes:List<RelayItem>)
 internal data class RelayIdentity(val site:String,val seed:String,val device:String)
 internal data class RelayInvite(val site:String,val code:String)
 internal data class RelayPacket(val id:String,val body:String)
+
+internal data class RelayOffer(val link:String,val pin:String?,val proof:String)
+internal data class RelayRequest(val publicKey:String,val client:String,val check:String)
 
 internal object RelayWire {
     private val origin=Regex("https://[a-z0-9-]{1,63}\\.[a-z0-9-]{1,63}\\.workers\\.dev")
@@ -73,6 +82,7 @@ internal object RelayWire {
         require(origin.matches(site))
         val http=URL("$site/api/$path").openConnection() as HttpsURLConnection
         try {
+            http.instanceFollowRedirects=false
             http.connectTimeout=9000
             http.readTimeout=14000
             http.instanceFollowRedirects=false
@@ -91,6 +101,7 @@ internal object RelayWire {
                 200 -> Unit
                 401 ->error("设备未获授权，请重新连接")
                 404 ->error("连接码无效或过期，请生成新码")
+                429 ->error("尝试次数过多，请生成新码")
                 410 ->error("这条快传已删除")
                 507 ->error("收件箱已满，请先清理")
                 else ->error("暂时无法操作，请稍后重试")
@@ -115,13 +126,40 @@ internal object RelayWire {
         require(key.length==43 && decode(key).size==32)
         return RelayIdentity(invite.site,key,UUID.randomUUID().toString())
     }
-    fun invite(s:RelayIdentity):String {
+    fun invite(s:RelayIdentity):RelayOffer {
         val alphabet="23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
         val code=(1..20).map { alphabet[random.nextInt(32)] }.joinToString("")
         val proof=hex("lumen-claim-v1:$code")
         val box=seal("lumen-pair-v1:$code",proof,s.seed)
-        call(s.site,s.seed,"pair",JSONObject().put("proof",proof).put("box",box))
-        return s.site+"/#pair="+code
+        val pin=random.nextInt(1000000).toString().padStart(6,'0')
+        val res=call(s.site,s.seed,"pair",JSONObject().put("proof",proof).put("box",box)
+            .put("pinHash",hex("lumen-pin-v1:$pin")))
+        return RelayOffer(s.site+"/#pair="+code,if(res?.optBoolean("short")==true)pin else null,proof)
+    }
+    fun checkDigits(publicKey:String)=(hex("lumen-check-v1:$publicKey").take(8).toLong(16)%10000).toString().padStart(4,'0')
+    fun review(s:RelayIdentity,offer:RelayOffer):RelayRequest? {
+        val res=call(s.site,s.seed,"review",JSONObject().put("proof",offer.proof))?:return null
+        val key=res.getString("publicKey")
+        val client=when(res.getString("client")) {
+            "windows"->"Windows 接收器"
+            "mac"->"Mac 版 Lumen"
+            else->"网页收件箱"
+        }
+        return RelayRequest(key,client,checkDigits(key))
+    }
+    fun encryptCode(publicKey:String,code:String):String {
+        val key=KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(decode(publicKey))) as RSAPublicKey
+        require(key.modulus.bitLength()==2048 && key.publicExponent.toString()=="65537" && ticket.matches(code))
+        val cipher=Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+        cipher.init(Cipher.ENCRYPT_MODE,key,OAEPParameterSpec("SHA-256","MGF1",MGF1ParameterSpec.SHA256,PSource.PSpecified.DEFAULT))
+        return encode(cipher.doFinal(code.toByteArray()))
+    }
+    fun approve(s:RelayIdentity,offer:RelayOffer,request:RelayRequest) {
+        val box=encryptCode(request.publicKey,offer.link.substringAfter("#pair="))
+        call(s.site,s.seed,"approve",JSONObject().put("proof",offer.proof).put("publicKey",request.publicKey).put("sealed",box))
+    }
+    fun cancel(s:RelayIdentity,offer:RelayOffer) {
+        call(s.site,s.seed,"cancel",JSONObject().put("proof",offer.proof))
     }
     fun deliver(s:RelayIdentity,p:RelayPacket):Long =
         call(s.site,s.seed,"notes",JSONObject().put("id",p.id).put("body",p.body))!!.getLong("seq")

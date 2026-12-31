@@ -22,7 +22,7 @@ import (
 	"unicode/utf8"
 )
 
-// Optional at build time. Without a pinned host the user must paste a full invite.
+// Optional at build time. An unpinned build accepts a host field or a full invite.
 var defaultSite, previousSite string
 var sitePattern = regexp.MustCompile("^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.){2}workers\\.dev$")
 var seedPattern = regexp.MustCompile("^[a-zA-Z0-9_-]{43}$")
@@ -41,8 +41,11 @@ func validSite(site string) bool {
 	return sitePattern.MatchString(site) && (defaultSite == "" || site == defaultSite || site == previousSite)
 }
 
-func invitation(value string) (site, code string, err error) {
+func invitation(value, address string) (site, code string, err error) {
 	site, code = defaultSite, strings.TrimSpace(value)
+	if site == "" {
+		site = strings.TrimSuffix(strings.TrimSpace(address), "/")
+	}
 	if origin, raw, ok := strings.Cut(code, "/#pair="); ok {
 		site, code = origin, raw
 	}
@@ -52,7 +55,7 @@ func invitation(value string) (site, code string, err error) {
 		}
 		return unicode.ToUpper(r)
 	}, code)
-	if !validSite(site) || !codePattern.MatchString(code) {
+	if !validSite(site) || (!codePattern.MatchString(code) && !shortPattern.MatchString(code)) {
 		return "", "", errCode
 	}
 	return site, code, nil
@@ -177,13 +180,19 @@ func (s session) request(path string, payload any, out any) error {
 	defer res.Body.Close()
 	switch res.StatusCode {
 	case 204:
-		if strings.HasPrefix(path, "notes?v=") {
+		if path == "wait" || strings.HasPrefix(path, "notes?v=") {
 			return nil
 		}
 		return errFormat
 	case 401:
 		return errAuth
 	case 404:
+		if path == "request" {
+			return errors.New("数字不匹配或已使用，请重新生成连接码")
+		}
+		if path == "wait" {
+			return errors.New("请求已取消或过期，请重新生成连接码")
+		}
 		if path == "claim" {
 			return errExpired
 		}

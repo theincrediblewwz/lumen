@@ -91,7 +91,16 @@ fn route(path: &str, post: bool) -> bool {
     if post {
         return matches!(
             path,
-            "claim" | "pair" | "cancel" | "notes" | "copied" | "delete"
+            "claim"
+                | "pair"
+                | "cancel"
+                | "notes"
+                | "copied"
+                | "delete"
+                | "request"
+                | "wait"
+                | "review"
+                | "approve"
         );
     }
     path.strip_prefix("notes?v=")
@@ -108,7 +117,7 @@ pub async fn relay_call(
     if !valid_site(&site) || !route(&path, data.is_some()) || path.len() > 50 {
         return Err("快传地址错误".into());
     }
-    if path != "claim" {
+    if !matches!(path.as_str(), "claim" | "request" | "wait") {
         let saved = relay_session().await?.ok_or("设备尚未连接")?;
         let stored: Value = serde_json::from_str(&saved).map_err(|_| "连接信息无效")?;
         if stored["site"] != site || token.len() != 64 {
@@ -215,6 +224,10 @@ mod tests {
             "https://foo.user.workers.dev/../x",
         ] {
             assert!(!valid_site(host));
+        }
+        for action in ["request", "wait", "review", "approve"] {
+            assert!(route(action, true));
+            assert!(!route(action, false));
         }
         assert!(route("notes?v=-1", false));
         assert!(!route("notes?v=1&x=2", false));

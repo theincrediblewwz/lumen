@@ -20,6 +20,7 @@ const (
 
 type result struct {
 	generation        int
+	check             string
 	paired            session
 	manual, confirmed bool
 	delivery          delivery
@@ -29,16 +30,16 @@ type result struct {
 // All UI, session changes and clipboard writes run on the owning thread.
 // A pause or disconnect invalidates an already in-flight request.
 type receiver struct {
-	hwnd, field, button, label win.HWND
-	icon                       win.HICON
-	taskbar                    uint32
-	state                      session
-	done                       chan result
-	busy, dirty                bool
-	generation, failures       int
-	version                    int64
-	lastPoll                   time.Time
-	status                     string
+	hwnd, field, button, label, address win.HWND
+	icon                                win.HICON
+	taskbar                             uint32
+	state                               session
+	done                                chan result
+	busy, dirty                         bool
+	generation, failures                int
+	version                             int64
+	lastPoll                            time.Time
+	status                              string
 }
 
 func (a *receiver) schedule(ms int) {
@@ -65,13 +66,20 @@ func (a *receiver) poll(manual bool) {
 	}()
 }
 
+func fieldText(field win.HWND) string {
+	if field == 0 {
+		return ""
+	}
+	var buf [512]uint16
+	win.SendMessage(field, win.WM_GETTEXT, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])))
+	return windows.UTF16ToString(buf[:])
+}
+
 func (a *receiver) connect() {
 	if a.busy || a.state.Seed != "" {
 		return
 	}
-	var buf [512]uint16
-	win.SendMessage(a.field, win.WM_GETTEXT, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])))
-	site, code, err := invitation(windows.UTF16ToString(buf[:]))
+	site, code, err := invitation(fieldText(a.field), fieldText(a.address))
 	if err != nil {
 		a.hint(err.Error())
 		return
@@ -81,16 +89,28 @@ func (a *receiver) connect() {
 	}
 	a.busy = true
 	win.EnableWindow(a.button, false)
+	win.EnableWindow(a.field, false)
+	if a.address != 0 {
+		win.EnableWindow(a.address, false)
+	}
 	a.hint("正在连接…")
 	generation := a.generation
 	go func() {
-		s, err := claim(site, code)
+		s, err := link(site, code, func(check string) {
+			a.done <- result{generation: generation, check: check}
+			win.PostMessage(a.hwnd, completed, 0, 0)
+		})
 		a.done <- result{generation: generation, paired: s, err: err}
 		win.PostMessage(a.hwnd, completed, 0, 0)
 	}()
 }
 
 func (a *receiver) finish(r result) {
+	if r.check != "" {
+		a.setText(a.field, "核对数字    "+r.check)
+		a.hint("请在生成连接码的设备上核对并确认")
+		return
+	}
 	a.busy = false
 	if r.generation != a.generation {
 		a.schedule(10)
@@ -98,6 +118,11 @@ func (a *receiver) finish(r result) {
 	}
 	if a.state.Seed == "" {
 		win.EnableWindow(a.button, true)
+		win.EnableWindow(a.field, true)
+		if a.address != 0 {
+			win.EnableWindow(a.address, true)
+		}
+		a.setText(a.field, "")
 		if r.err != nil {
 			a.hint(r.err.Error())
 			return
@@ -283,14 +308,18 @@ func (a *receiver) menu() {
 
 func (a *receiver) showPairing() {
 	a.setStatus("等待连接", false)
-	label := "粘贴一次性连接链接"
+	label := "输入 6 位数字，或直接粘贴完整连接链接"
 	if defaultSite != "" {
-		label = "输入 20 位连接码，或粘贴连接链接"
+		label = "输入 6 位数字，或粘贴连接链接"
 	}
 	a.hint(label)
 	win.ShowWindow(a.hwnd, win.SW_SHOWNORMAL)
 	win.SetForegroundWindow(a.hwnd)
-	win.SetFocus(a.field)
+	if a.address != 0 && fieldText(a.address) == "" {
+		win.SetFocus(a.address)
+	} else {
+		win.SetFocus(a.field)
+	}
 }
 
 func (a *receiver) procedure(h win.HWND, msg uint32, w, l uintptr) uintptr {
@@ -370,7 +399,12 @@ func main() {
 		win.MessageBox(0, wide("无法启动快传窗口"), wide(appName), win.MB_ICONERROR)
 		return
 	}
-	const width, height = 458, 298
+	const width = 458
+	var extra int32
+	if defaultSite == "" {
+		extra = 68
+	}
+	height := int32(298) + extra
 	a.hwnd = win.CreateWindowEx(0, wc.LpszClassName, wide(appName), win.WS_CAPTION|win.WS_SYSMENU, (win.GetSystemMetrics(win.SM_CXSCREEN)-width)/2, (win.GetSystemMetrics(win.SM_CYSCREEN)-height)/2, width, height, 0, 0, inst, nil)
 	if a.hwnd == 0 || !a.tray(win.NIM_ADD, false) {
 		win.MessageBox(0, wide("无法启动托盘接收器，请稍后重试。"), wide(appName), win.MB_ICONERROR)
@@ -389,13 +423,19 @@ func main() {
 		win.SendMessage(c, win.WM_SETFONT, uintptr(font), 1)
 		return c
 	}
-	child("STATIC", "在已连接的 Lumen 打开「连接设备 → 生成连接码」", 0, 20, 28, 0)
-	a.field = child("EDIT", "", 0, 57, 32, win.WS_TABSTOP|win.ES_AUTOHSCROLL)
+	if defaultSite == "" {
+		child("STATIC", "收件箱网址（使用完整连接链接时可留空）", 0, 16, 26, 0)
+		a.address = child("EDIT", "", 0, 44, 31, win.WS_TABSTOP|win.ES_AUTOHSCROLL)
+		win.SendMessage(a.address, win.EM_SETLIMITTEXT, 250, 0)
+		win.SendMessage(a.address, win.EM_SETMARGINS, 3, 8|8<<16)
+	}
+	child("STATIC", "在已连接的 Lumen 打开「连接设备 → 生成连接码」", 0, 20+extra, 28, 0)
+	a.field = child("EDIT", "", 0, 57+extra, 32, win.WS_TABSTOP|win.ES_AUTOHSCROLL)
 	win.SendMessage(a.field, win.EM_SETLIMITTEXT, 500, 0)
 	win.SendMessage(a.field, win.EM_SETMARGINS, 3, 8|8<<16)
-	a.label = child("STATIC", "", 0, 97, 26, 0)
-	child("STATIC", "新快传会替换剪贴板，不读取原内容。连接后可关闭网页，右键托盘图标可暂停或退出。", 0, 134, 52, 0)
-	a.button = child("BUTTON", "连接并自动复制", connectButton, 196, 39, win.WS_TABSTOP|win.BS_DEFPUSHBUTTON)
+	a.label = child("STATIC", "", 0, 97+extra, 26, 0)
+	child("STATIC", "新快传会替换剪贴板，不读取原内容。连接后可关闭网页，右键托盘图标可暂停或退出。", 0, 134+extra, 52, 0)
+	a.button = child("BUTTON", "连接并自动复制", connectButton, 196+extra, 39, win.WS_TABSTOP|win.BS_DEFPUSHBUTTON)
 	if a.button == 0 || a.field == 0 || a.label == 0 {
 		win.MessageBox(0, wide("无法创建连接窗口"), wide(appName), win.MB_ICONERROR)
 		win.DestroyWindow(a.hwnd)

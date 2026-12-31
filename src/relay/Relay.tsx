@@ -2,6 +2,7 @@ import {useEffect,useImperativeHandle,type Ref,useRef,useState,type ComponentTyp
 import {ArrowUp, PenLine, Check, CheckSquare, Copy, Ellipsis, Link2, ListChecks, Network, MonitorSmartphone, QrCode, Search, Send, Square, Trash2, X, Inbox} from 'lucide-react';
 import {useRelay,type Host} from './useRelay';
 import {organize} from './protocol';
+import './pairing.css';
 
 type Item={id:string;text:string};
 export interface FrameProps {
@@ -43,6 +44,8 @@ export function Relay({host,Frame,initialCode='',visible,close,sources,sender}:P
   const [trash,setTrash]=useState<string[]>([]);
   const [sheet,setSheet]=useState<Sheet>();
   const [invite,setInvite]=useState<Invite>();
+  const [review,setReview]=useState<Awaited<ReturnType<Invite['review']>>>();
+  const renewals=useRef(0);
   const [qr,setQr]=useState('');
   const [seconds,setSeconds]=useState(0);
   const [action,setAction]=useState('');
@@ -59,10 +62,11 @@ export function Relay({host,Frame,initialCode='',visible,close,sources,sender}:P
   const copied=r.notes.filter(n=>n.copied);
   const ready=r.session&&!r.loading;
   const handleError=(err:unknown)=>r.notice((err as Error).message||'操作未完成，请重试');
-  function expire(){
+  function expire(consumed=false){
     const ticket=activeInvite.current;
     activeInvite.current=undefined;setQr('');setInvite(undefined);
-    if(ticket) void ticket.cancel();
+    setReview(undefined);
+    if(ticket&&!consumed) void ticket.cancel();
   }
   function dismiss(){expire();setSheet(undefined);setManual('');}
   function reset() {setPicking(false);setSelected([]);setAction('');setSearch('');setFinding(false);setBoard(false);}
@@ -78,7 +82,8 @@ export function Relay({host,Frame,initialCode='',visible,close,sources,sender}:P
     setWorking(true);
     try {await task();}catch(err){handleError(err);}finally{setWorking(false);}
   }
-  async function generate() {
+  async function generate(renew=false) {
+    if(!renew)renewals.current=0;
     expire();
     const token=await r.invite();
     if(!panel.current?.querySelector('.lr-address')){void token.cancel();return;}
@@ -97,11 +102,34 @@ export function Relay({host,Frame,initialCode='',visible,close,sources,sender}:P
   useEffect(()=>{
     if(!invite)return;
     const end=Date.now()+180000;
-    const t=window.setInterval(()=>{const left=Math.ceil((end-Date.now())/1000);
-      if(left<=0)expire();else setSeconds(left)},1000);
+    let checking=false,waiting=false,ticks=0;
+    const t=window.setInterval(async()=>{
+      if(activeInvite.current!==invite)return;
+      const left=Math.ceil((end-Date.now())/1000);
+      if(left<=0){
+        expire();
+        if(invite.pin&&!waiting&&!document.hidden&&renewals.current++<2)void run(()=>generate(true));
+        return;
+      }
+      setSeconds(left);
+      if(!invite.pin||checking||waiting||document.hidden||++ticks%2)return;
+      checking=true;
+      try{
+        const pending=await invite.review();
+        if(activeInvite.current!==invite||!pending)return;
+        if(pending.approved){expire(true);return;}
+        waiting=true;setReview(pending);
+      }catch(error){
+        if(activeInvite.current!==invite)return;
+        const status=(error as {status?:number}).status;
+        if(status===404)expire(true);
+        if(status===429){expire();handleError(error);}
+      }finally{checking=false;}
+    },1000);
     return ()=>clearInterval(t);
   },[invite]);
   useEffect(()=>{if(!visible) dismiss();},[visible]);
+  useEffect(()=>{if(!visible&&r.check)r.cancelConnection()},[visible,r.check,r.cancelConnection]);
   function back(){
     if(sheet) dismiss();
     else if(action) setAction('');
@@ -129,11 +157,14 @@ export function Relay({host,Frame,initialCode='',visible,close,sources,sender}:P
     {!ready?<div className="lr-lock">
       <div className="lr-emblem"><Link2 size={30}/></div>
       <h2>{r.loading?'正在连接…':'连接随手记'}</h2>
-      {!r.loading&&<><p>{host.native?(host.site?'在已连接的设备上生成连接码，粘贴到这里。连接后可回到白板右键快传。':'在已连接的设备上生成连接码，复制连接链接并粘贴到这里。'):<>在已连接的设备上打开「连接设备」，<br/>扫描二维码，或在这里输入一次性连接码。</>}</p>
-      <form onSubmit={e=>{e.preventDefault();void r.connect(code)}}>
-        <input aria-label="连接码" value={code} onChange={e=>setCode(e.target.value)} autoCapitalize="characters" autoComplete="off" spellCheck={false} placeholder={host.native?'连接码或连接链接':'输入 20 位连接码'}/>
-        <button className="lr-primary" disabled={r.busy||!code.trim()}>{r.busy?'连接中…':'连接'}</button></form>
-      {r.error&&<p role="alert">{r.error}</p>}</>}
+      {!r.loading&&(r.check?<><p>在已连接的设备上核对下方数字并确认。<br/>不用再输入。</p>
+        <strong className="lr-pin" role="status">{r.check}</strong>
+        <button onClick={()=>{r.cancelConnection();setCode('')}}>取消请求</button></>:<>
+        <p>{host.native&&!host.site?'请粘贴已连接设备生成的一次性连接链接。':'在已连接的设备上生成连接码，输入 6 位数字后回到那台设备确认。'}</p>
+        <form onSubmit={e=>{e.preventDefault();void r.connect(code)}}>
+          <input aria-label="连接码" value={code} onChange={e=>setCode(e.target.value)} autoCapitalize="characters" autoComplete="off" spellCheck={false} disabled={r.busy} placeholder={host.native&&!host.site?'连接链接':'6 位数字或连接链接'}/>
+          <button className="lr-primary" disabled={r.busy||!code.trim()}>{r.busy?'连接中…':'连接'}</button></form>
+        {r.error&&<p role="alert">{r.error}</p>}</>)}
     </div>:<main className="lr-body">
       {r.error&&<p role="alert">{r.error}</p>}
       {r.manual&&<button className="lr-banner" onClick={async()=>{if(!await r.retryCopy()){setManual(r.manual);setSheet('manual')}}}>收到快传 · 点击复制</button>}
@@ -187,12 +218,21 @@ export function Relay({host,Frame,initialCode='',visible,close,sources,sender}:P
         {!host.native&&<button className="lr-close" aria-label="关闭" onClick={dismiss}><X/></button>}
         {sheet==='devices'?<>
           {!host.native&&<h2>{title}</h2>}
-          <p>只连接自己的设备。连接后可读写和清理整个收件箱。</p>
-          {invite?<><img width="168" height="168" src={qr} alt="一次性连接二维码"/>
-            <strong className="lr-code">{invite.code.match(/.{4}/g)?.join(' ')}</strong>
-            <p>用手机扫码，或在另一台设备输入连接码。<br/>单次有效，剩余 {seconds} 秒。</p>
+          {review&&invite?<><p>{review.name} 请求连接。<br/>确认两边显示的数字一致后再允许。</p>
+            <strong className="lr-pin" role="status">{review.check}</strong>
+            <p>新设备可读写和清理整个收件箱 · 剩余 {seconds} 秒</p>
+            <button className="lr-primary" disabled={working} onClick={()=>void run(async()=>{
+              await review.approve();
+              if(activeInvite.current===invite){expire(true);setSheet(undefined);r.notice('已允许连接');}
+            })}>数字一致，允许连接</button>
+            <button className="lr-muted" disabled={working} onClick={()=>{expire();r.notice('已拒绝连接')}}>拒绝</button>
+          </>:invite?<><img width="154" height="154" src={qr} alt="一次性连接二维码"/>
+            {invite.pin?<><strong className="lr-pin">{invite.pin.slice(0,3)} {invite.pin.slice(3)}</strong>
+              <p>手机扫码，电脑输入 6 位数字<br/>剩余 {seconds} 秒 · 仅供自己的设备使用</p>
+              <details className="lr-legacy"><summary>旧版连接码</summary><strong className="lr-code">{invite.code.match(/.{4}/g)?.join(' ')}</strong></details>
+            </>:<><strong className="lr-code">{invite.code.match(/.{4}/g)?.join(' ')}</strong><p>仅限一次 · 剩余 {seconds} 秒</p></>}
             <button className="lr-primary" onClick={()=>void run(async()=>{await host.copy(invite.link);r.notice('已复制一次性链接')})}><Copy size={16}/>复制连接链接</button>
-          </>:<button className="lr-primary" disabled={working} onClick={()=>void run(generate)}><QrCode/>生成连接码</button>}
+          </>:<><p>只连接自己的设备。连接后可读写和清理整个收件箱。</p><button className="lr-primary" disabled={working} onClick={()=>void run(generate)}><QrCode/>生成连接码</button></>}
           <button className="lr-address" title="复制网页地址" onClick={()=>void run(async()=>{await host.copy(r.shareSite);r.notice('已复制网页地址')})}>{r.shareSite}<Copy size={14}/></button>
           <label><input type="checkbox" checked={r.auto} onChange={e=>r.changeAuto(e.target.checked)}/>{host.native?'收到新快传时自动复制':'网页在前台时自动复制'}</label>
           {!host.native&&/Win/i.test(navigator.platform)&&<p>使用 Windows 托盘接收器时，可以关掉网页，在其他应用里直接按 Ctrl + V。</p>}

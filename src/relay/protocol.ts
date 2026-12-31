@@ -70,3 +70,30 @@ export async function readRows(seed:string,rows:Row[],cache:Note[]=[]):Promise<N
     return {...row,from:data.from,parts:data.parts,text:organize(data.parts)};
   }));
 }
+
+// A short number is only a rendezvous. It is never used as the key of a box.
+// Only the requesting client has the ephemeral private key. The existing
+// single-use claim protocol still redeems the long invitation after approval.
+export function shortPin() {
+  const random=new Uint32Array(1);
+  do {crypto.getRandomValues(random)} while(random[0]>=4294000000);
+  return String(random[0]%1000000).padStart(6,'0');
+}
+export const pinHash=(pin:string)=>hex('lumen-pin-v1:'+pin);
+export const checkDigits=async(publicKey:string)=>
+  String(parseInt((await hex('lumen-check-v1:'+publicKey)).slice(0,8),16)%10000).padStart(4,'0');
+const oaep={name:'RSA-OAEP',hash:'SHA-256'};
+export async function requestKey() {
+  const keys=await crypto.subtle.generateKey({...oaep,modulusLength:2048,publicExponent:new Uint8Array([1,0,1])},false,['encrypt','decrypt']);
+  const publicKey=encode(new Uint8Array(await crypto.subtle.exportKey('spki',keys.publicKey)));
+  return {publicKey,check:await checkDigits(publicKey),async open(sealed:string) {
+    const raw=await crypto.subtle.decrypt({name:oaep.name},keys.privateKey,decode(sealed));
+    return normalizeCode(new TextDecoder('utf-8',{fatal:true}).decode(raw));
+  }};
+}
+export async function grantCode(publicKey:string,code:string) {
+  const key=await crypto.subtle.importKey('spki',decode(publicKey),oaep,false,['encrypt']);
+  const algorithm=key.algorithm as RsaHashedKeyAlgorithm;
+  if(algorithm.modulusLength!==2048||encode(algorithm.publicExponent)!=='AQAB') throw Error('连接请求格式无效');
+  return encode(new Uint8Array(await crypto.subtle.encrypt({name:oaep.name},key,bytes(normalizeCode(code)))));
+}

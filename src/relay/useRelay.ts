@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
-import {access,claimProof,normalizeCode,organize,pairing,parcel,readRows,unlock,type Parcel,type Note} from './protocol';
+import {access,checkDigits,grantCode,pinHash,requestKey,shortPin,claimProof,organize,pairing,parcel,readRows,unlock,type Parcel,type Note} from './protocol';
 
 export interface Session {site:string; seed:string; device:string}
 export interface Host {
@@ -21,6 +21,8 @@ export function useRelay(host:Host,initialCode:string) {
   const [session,setSession]=useState<Session|null>(null);
   const [loading,setLoading]=useState(true);
   const [busy,setBusy]=useState(false);
+  const [check,setCheck]=useState('');
+  const pendingConnection=useRef<AbortController>();
   const [online,setOnline]=useState(false);
   const [auto,setAuto]=useState(()=>localStorage.getItem('lumen.autoCopy')!=='off');
   const [notes,setNotes]=useState<Note[]>([]);
@@ -44,27 +46,53 @@ export function useRelay(host:Host,initialCode:string) {
   }
   async function request(s:Session,path:string,data?:object) {
     const response=await host.request(s.site,path,s.seed?await access(s.seed):'',data).catch(()=>{throw Error('连接中断，请检查网络后重试')});
-    if (response.status>=300) throw Error(({
-      401:'设备未获授权，请重新连接',404:'连接码已失效，请生成新码',410:'这条快传已被删除',
+    if (response.status===404&&path==='wait') throw Error('请求已取消或过期，请生成新码');
+    if (response.status===404&&path==='request') throw Error('数字不匹配、已使用或已过期，请核对连接码');
+    if (response.status>=300) throw Object.assign(Error(({
+      401:'设备未获授权，请重新连接',404:'连接码已失效，请生成新码',410:'这条快传已被删除',429:'尝试过多，请重新生成连接码',
       409:'编号冲突，请刷新后再试',413:'内容较长，请分批发送',507:'收件箱已满，请先清理已复制的记录',
-    } as Record<number,string>)[response.status]||'暂时无法完成，稍后重试');
+    } as Record<number,string>)[response.status]||'暂时无法完成，稍后重试'),{status:response.status});
     return response.body;
   }
   async function connect(value:string) {
-    if(busy) return;
+    if(busy||pendingConnection.current) return;
+    const job=new AbortController();
+    pendingConnection.current=job;
+    const cancelled=()=>job.signal.aborted;
     setBusy(true);setError('');
     try {
       const link=value.trim().startsWith('https://')?new URL(value.trim()):null;
       const site=link?.origin||host.site;
       if(!site || (host.site && host.site!==inviteOrigin(host,site))) throw Error('请粘贴此收件箱的连接链接');
-      const code=normalizeCode(link?new URLSearchParams(link.hash.slice(1)).get('pair')||'':value);
       const next={site,device:crypto.randomUUID(),seed:''};
+      let code=link?new URLSearchParams(link.hash.slice(1)).get('pair')||'':value;
+      const digits=code.replace(/[\s-]/g,'');
+      if(!link&&/^\d{6}$/.test(digits)) {
+        const key=await requestKey();
+        if(cancelled())return;
+        await request(next,'request',{pinHash:await pinHash(digits),publicKey:key.publicKey,client:host.native?'mac':'web'});
+        if(cancelled())return;
+        setCheck(key.check);
+        const until=Date.now()+180000;
+        while(true) {
+          await new Promise(resolve=>setTimeout(resolve,1500));
+          if(cancelled())return;
+          if(Date.now()>until)throw Error('等待确认超时，请重新连接');
+          const result=await request(next,'wait',{publicKey:key.publicKey});
+          if(result?.sealed){code=await key.open(result.sealed);break;}
+        }
+      }
+      if(cancelled())return;
       const response=await request(next,'claim',{proof:await claimProof(code)});
       next.seed=await unlock(code,response.box);
-      await host.save(next); setSession(next);
-    } catch(e) {setError((e as Error).message||'连接失败');}
-    finally {setBusy(false);}
+      if(!cancelled()){await host.save(next);setSession(next);}
+    } catch(e) {if(!cancelled())setError((e as Error).message||'连接失败');}
+    finally {if(pendingConnection.current===job){pendingConnection.current=undefined;setBusy(false);setCheck('');}}
   }
+  const cancelConnection=useCallback(()=>{
+    pendingConnection.current?.abort(); pendingConnection.current=undefined;
+    setCheck('');setBusy(false);
+  },[]);
   useEffect(()=>{
     let live=true;
     host.load().then(async saved=>{
@@ -72,7 +100,7 @@ export function useRelay(host:Host,initialCode:string) {
       if(saved) setSession(saved);
       else if(initialCode) await connect(initialCode);
     }).catch(()=>setError('读取设备凭据失败，请重新打开')).finally(()=>{if(live)setLoading(false)});
-    return ()=>{live=false;clearTimeout(timer.current)};
+    return ()=>{live=false;pendingConnection.current?.abort();clearTimeout(timer.current)};
   },[host]);
   async function copy(items:Note[],s=session) {
     if(!items.length||!s||s!==current.current) return;
@@ -160,10 +188,22 @@ export function useRelay(host:Host,initialCode:string) {
   async function invite() {
     if(!session) throw Error('请先连接');
     const {code,proof,box}=await pairing(session.seed);
-    await request(session,'pair',{proof,box});
-    if(current.current!==session) throw Error('设备已断开');
-    return {code,link:shareSite+'/#pair='+code,
-      cancel:()=>request(session,'cancel',{proof}).catch(()=>{})};
+    const pin=shortPin();
+    const answer=await request(session,'pair',{proof,box,pinHash:await pinHash(pin)});
+    const cancel=()=>request(session,'cancel',{proof}).catch(()=>{});
+    if(current.current!==session){void cancel();throw Error('设备已断开');}
+    return {code,pin:answer?.short?pin:'',link:shareSite+'/#pair='+code,cancel,
+      async review(){
+        const result=await request(session,'review',{proof});
+        if(!result)return;
+        const {publicKey,client,approved}=result;
+        const name=client==='windows'?'Windows 接收器':client==='mac'?'Mac 版 Lumen':'网页收件箱';
+        return {name,check:await checkDigits(publicKey),approved,async approve(){
+          const sealed=await grantCode(publicKey,code);
+          if(current.current!==session)throw Error('设备已断开');
+          await request(session,'approve',{proof,publicKey,sealed});
+        }};
+      }};
   }
   async function disconnect() {
     await host.save(null);
@@ -171,6 +211,6 @@ export function useRelay(host:Host,initialCode:string) {
     pending.current=undefined;version.current=-1;previous.current=[];
     setNotes([]);setSession(null);setOnline(false);setError('');setMissed([]);
   }
-  return {online,session,shareSite,loading,auto,busy,notes,error,toast,manual,changeAuto,notice,connect,copy,
+  return {online,session,check,cancelConnection,shareSite,loading,auto,busy,notes,error,toast,manual,changeAuto,notice,connect,copy,
     send,remove,invite,disconnect,retryCopy:()=>copy(missed),clearManual:()=>setMissed([]),reload:()=>refresh.current()};
 }

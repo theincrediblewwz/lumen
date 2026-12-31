@@ -1,0 +1,13 @@
+.lr-pin {
+  display: block;
+  margin: 10px auto;
+  user-select: text;
+  -webkit-user-select: text;
+  color: var(--lr-green, var(--accent, currentColor));
+  font: 650 30px/1.25 ui-monospace, Consolas, monospace;
+  letter-spacing: .12em;
+  padding-left: .12em;
+}
+.lr-legacy { font-size: 12px; margin: 0 auto 12px; }
+.lr-legacy summary { cursor: pointer; opacity: .75; }
+.lr-legacy summary:hover { opacity: 1; }

@@ -7,10 +7,10 @@
 
 | 应用 | 版本 | 入口 |
 | --- | --- | --- |
-| Lumen · Mac | 0.4.61 | main 根目录的 [界面](./src/) 和 [桌面后端](./src-tauri/) |
-| 原生随手记 · Android | 0.11.1 | 用 Android Studio 打开 [pocket-android](./pocket-android/) |
-| 随手记快传 · 浏览器与服务 | 0.1.2 | [Cloudflare Workers + D1 部署与使用](./lumen-cloud/) |
-| Windows · 快传接收器 | 0.1.0 | [托盘接收与构建说明](./lumen-cloud/windows/) |
+| Lumen · Mac | 0.4.62 | main 根目录的 [界面](./src/) 和 [桌面后端](./src-tauri/) |
+| 原生随手记 · Android | 0.11.2 | 用 Android Studio 打开 [pocket-android](./pocket-android/) |
+| 随手记快传 · 浏览器与服务 | 0.2.0 | [Cloudflare Workers + D1 部署与使用](./lumen-cloud/) |
+| Windows · 快传接收器 | 0.2.0 | [下载 x64 / ARM64](https://github.com/theincrediblewwz/lumen/releases/tag/windows-relay-v0.2.0) · [托盘接收与构建说明](./lumen-cloud/windows/) |
 
 在 Mac 的「随手记快传」中连接自己的手机、Windows 或网页。手机在原白板打字或听写，长按节点「多选快传」。Mac 可右键快传节点，按住 ⌘ 或 Shift 点选多个节点会按顺序编号。临时输入收在「临时发送」里。Mac 保持运行即可自动接收和复制。Windows 运行托盘接收器后就能在当前应用按 Ctrl + V 粘贴，不必打开网页。网页可搜索、多选复制和清理。服务仅传递快传密文，无需上传白板。
 

@@ -18,20 +18,29 @@ func TestInvitation(t *testing.T) {
 	defaultSite, previousSite = "https://short.example.workers.dev", "https://old.example.workers.dev"
 	code := "ABCD2345EFGHJKLMNPQR"
 	for _, v := range []string{"abcd-2345 efgh jklm npqr", defaultSite + "/#pair=" + code, previousSite + "/#pair=" + code} {
-		if _, got, err := invitation(v); err != nil || got != code {
+		if _, got, err := invitation(v, ""); err != nil || got != code {
 			t.Error("valid invitation was rejected")
 		}
 	}
 	for _, v := range []string{"http://short.example.workers.dev", "https://unrelated.example.workers.dev", defaultSite + "?bad", "https://name@short.example.workers.dev", defaultSite + ":445", defaultSite + "/path"} {
-		if _, _, err := invitation(v + "/#pair=" + code); err == nil {
+		if _, _, err := invitation(v+"/#pair="+code, ""); err == nil {
 			t.Error("unexpected destination accepted")
 		}
 	}
+	if _, digits, err := invitation("019 572", ""); err != nil || digits != "019572" {
+		t.Error("PIN input rejected")
+	}
 	defaultSite = ""
-	if _, _, err := invitation(code); err == nil {
+	if site, _, err := invitation("000001", previousSite+"/"); err != nil || site != previousSite {
+		t.Error("missing server field")
+	}
+	if _, _, err := invitation("000001", "https://name@bad.example.workers.dev"); err == nil {
+		t.Error("bad origin accepted")
+	}
+	if _, _, err := invitation(code, ""); err == nil {
 		t.Error("generic build must require a URL")
 	}
-	if _, _, err := invitation(previousSite + "/#pair=" + code); err != nil {
+	if _, _, err := invitation(previousSite+"/#pair="+code, ""); err != nil {
 		t.Error(err)
 	}
 }
@@ -169,5 +178,23 @@ func TestWorker(t *testing.T) {
 	d, err = s.receive(-1, false, true)
 	if err != nil || s.apply(d, write) != nil || count != 4 || written != "C" {
 		t.Fatal("manual copy")
+	}
+}
+
+func TestShortLink(t *testing.T) {
+	fixture := os.Getenv("LUMEN_SYNTHETIC")
+	if fixture == "" {
+		t.Skip("run npm run test:windows to start the approval client")
+	}
+	var f struct{ Site, Digits string }
+	if json.Unmarshal([]byte(fixture), &f) != nil || !regexp.MustCompile("^http://127\\.0\\.0\\.1:[0-9]+$").MatchString(f.Site) || !shortPattern.MatchString(f.Digits) {
+		t.Fatal("local approval fixture required")
+	}
+	s, err := link(f.Site, f.Digits, func(check string) { t.Log("CHECK " + check) })
+	if err != nil || s.Cursor != -1 || !seedPattern.MatchString(s.Seed) {
+		t.Fatal("short link failed", err)
+	}
+	if _, err = s.receive(-1, false, false); err != nil {
+		t.Fatal("inbox access", err)
 	}
 }

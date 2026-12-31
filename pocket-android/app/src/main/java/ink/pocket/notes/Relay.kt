@@ -172,21 +172,7 @@ internal class Relay(private val host:Activity,private val scan:()->Unit,private
             item(Mark.Copy,"收到新快传时自动复制",active=auto) {
                 prefs.edit().putBoolean("auto",!auto).apply(); options(s)
             }
-            item(Mark.Scan,"连接另一台设备","生成单次有效的连接码") {
-                async({RelayWire.invite(s)}) { res->
-                    res.onFailure {toast(this@Relay.explain(it))}.onSuccess { link->
-                        if(session!=s||!resumed)return@onSuccess
-                        val code=link.substringAfter("#pair=")
-                        Sheet(host,"一次性连接码").apply {
-                            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                            explain(s.site)
-                            explain("在电脑上打开上面的网址，输入以下连接码。3 分钟内有效，仅限自己的设备。")
-                            body.addView(host.txt(code.chunked(4).joinToString(" "),18,green,true).apply {pad(4,14);gravity=Gravity.CENTER})
-                            item(Mark.Copy,"复制连接链接"){clipboard(link)}
-                        }.show()
-                    }
-                }
-            }
+            item(Mark.Scan,"连接另一台设备","生成 6 位连接码") { inviteDevice(s) }
             val used=notes.filter { it.copied }
             if(used.isNotEmpty())item(Mark.Trash,"清理已复制的 ${used.size} 条") {remove(s,used)}
             item(Mark.Close,"断开本机") {
@@ -196,6 +182,70 @@ internal class Relay(private val host:Activity,private val scan:()->Unit,private
                 }.show()
             }
         }.show()
+    }
+    private fun inviteDevice(s:RelayIdentity,renewals:Int=2) {
+        async({RelayWire.invite(s)}) { result->
+            result.onFailure {toast(explain(it))}.onSuccess { offer->
+                if(session!=s||!resumed) {
+                    async({RelayWire.cancel(s,offer)}){}
+                    return@onSuccess
+                }
+                val panel=Sheet(host,"连接另一台设备")
+                panel.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                panel.explain(s.site)
+                val number=host.txt((offer.pin?:offer.link.substringAfter("#pair=")).chunked(if(offer.pin==null)4 else 3).joinToString(" "),if(offer.pin==null)18 else 30,green,true).apply {
+                    pad(4,14);gravity=Gravity.CENTER
+                }
+                panel.body.addView(number)
+                val note=host.txt("在电脑输入上方数字，回来确认。3 分钟内有效。",14,muted).apply{pad(7,8)}
+                panel.body.addView(note)
+                val copy=host.pill("复制连接链接",false){clipboard(offer.link)}
+                panel.body.addView(copy)
+                var approved=false
+                var reviewing=false
+                val deadline=android.os.SystemClock.elapsedRealtime()+180000
+                val check=object:Runnable {
+                    override fun run(){
+                        if(!panel.isShowing||session!=s)return
+                        if(android.os.SystemClock.elapsedRealtime()>=deadline){
+                            panel.dismiss()
+                            if(!reviewing&&renewals>0&&resumed)inviteDevice(s,renewals-1)
+                            return
+                        }
+                        if(!resumed||reviewing){ui.postDelayed(this,1500);return}
+                        async({RelayWire.review(s,offer)}) reply@{ response->
+                            if(!panel.isShowing||session!=s)return@reply
+                            if(response.isFailure){
+                                panel.dismiss();toast(explain(response.exceptionOrNull()!!));return@reply
+                            }
+                            val request=response.getOrNull()
+                            if(request==null){ui.postDelayed(this,1800);return@reply}
+                            reviewing=true
+                            number.text=request.check
+                            copy.visibility=android.view.View.GONE
+                            note.text=request.client+" 请求连接。确认两边数字一致后再允许。连接后可读写和清理整个收件箱。"
+                            panel.body.addView(host.pill("数字一致，允许连接"){
+                                if(!resumed||session!=s||approved)return@pill
+                                approved=true
+                                panel.dismiss()
+                                async({RelayWire.approve(s,offer,request)}) { outcome->
+                                    outcome.onSuccess{toast("已允许连接")}.onFailure{toast(explain(it))}
+                                }
+                            })
+                            panel.body.addView(host.pill("拒绝",false){panel.dismiss()})
+                            ui.postDelayed(this,1500)
+                        }
+                    }
+                }
+                panel.setOnDismissListener {
+                    ui.removeCallbacks(check)
+                    if(!approved)async({RelayWire.cancel(s,offer)}){}
+                }
+                if(offer.pin==null)note.text="在电脑上输入上方连接码。3 分钟内有效。"
+                panel.show()
+                if(offer.pin!=null)ui.postDelayed(check,1600)
+            }
+        }
     }
     private fun drawInbox(s:RelayIdentity) {
         val box=display?:return
