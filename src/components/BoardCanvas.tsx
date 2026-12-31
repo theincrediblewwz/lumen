@@ -1,3 +1,5 @@
+import {nodeRelayText} from '../relay/nodeText';
+import {relayMenu, useNodeSelection, type SendNodes} from '../relay/useNodeSelection';
 import { BoardTools } from './BoardTools';
 import { legacyTask } from '../canvas/pocketTask';
 import { ConfirmAction } from './ConfirmAction';
@@ -118,7 +120,7 @@ function EdgeNameEditor({ value, point, width, height, onSave, onCancel }: {
  * - 命令栈：以上结构变更均可撤销/重做（Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y）
  */
 export function BoardCanvas({
-  board, scope, syncMutationLock,
+  board, scope, syncMutationLock, onRelay,
   onChange, onViewportChange, onFlush, saveState,
   guessMath = false,
   focusNode = null,
@@ -126,6 +128,7 @@ export function BoardCanvas({
   tags, tagStore, tagFilter, onEditTags,
 }: {
   onFlush:()=>Promise<void>; saveState:'saved'|'dirty'|'saving'|'error';
+  onRelay: SendNodes;
   board: BoardFile;
   scope: string;
   syncMutationLock: { readonly current: boolean };
@@ -225,7 +228,8 @@ export function BoardCanvas({
   const historyRef = useRef(history);
   historyRef.current = history;
 
-  const [selected, setSelected] = useState<string | null>(null);
+  const {selected, setSelected, ranks, toggle, trim} = useNodeSelection(null);
+  useEffect(() => trim(id => mainIds.has(id)), [mainIds, trim]);
   const edgeRouteCleanup=useRef<(()=>void)|null>(null);
   const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
   // 供键盘快捷键在稳定回调里读取最新选中与新建节点（规避闭包旧值）
@@ -694,7 +698,7 @@ export function BoardCanvas({
         if (panelId) {
           e.preventDefault();
           setPanelId(null);
-        } else if (selected || selectedEdge) {
+        } else if (selected || ranks.size || selectedEdge) {
           e.preventDefault();
           setSelected(null);
           setSelectedEdge(null);
@@ -737,6 +741,7 @@ export function BoardCanvas({
     addNodeAtCenter,
     nudgeSelected,
     selectedEdge,
+    ranks.size,
     selected,
     editingId,
     editingEdge,
@@ -862,6 +867,15 @@ export function BoardCanvas({
     if (focused instanceof HTMLElement && focused.matches('input, textarea, [contenteditable]')) focused.blur();
     e.preventDefault();
     e.stopPropagation();
+    if (!single && (e.metaKey || e.shiftKey || e.ctrlKey)) {
+      suppressClick.current = true;
+      setMoveRoot(null);
+      setPanelId(null);
+      setSelectedEdge(null);
+      clearTip();
+      toggle(id);
+      return;
+    }
     suppressClick.current = false;
     if (!quickMove && selectedRef.current !== id) {
       startPan(e, { nodeId: id });
@@ -882,7 +896,7 @@ export function BoardCanvas({
     };
     setDraggingNodes(true);
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  }, [engine, moveRoot, mutationsBlocked, quickMove, startPan, stopCamera]);
+  }, [engine, moveRoot, mutationsBlocked, quickMove, startPan, stopCamera, clearTip, toggle]);
 
   const onResizeStart = useCallback((e: React.PointerEvent, id: string, corner: string, image?: PreviewImage) => {
     if(e.button!==0||mutationsBlocked()||drag.current)return;e.preventDefault();e.stopPropagation();
@@ -1174,11 +1188,26 @@ export function BoardCanvas({
     else setAppearanceNodeId(id);
   }, [clearTip, mutationsBlocked, stopCamera]);
 
+  const relayNodes = useCallback((ids: string[]) => {
+    const nodes = new Map(graphRef.current.nodes.map(n => [n.id, n]));
+    return relayMenu(ids.map(id => {
+      const node = nodes.get(id);
+      return node ? nodeRelayText(node) : '';
+    }), onRelay);
+  }, [onRelay]);
+
   const onNodeContextMenu = useCallback((e: React.MouseEvent, id: string) => {
     e.preventDefault();
     e.stopPropagation();
     if(drag.current?.kind==='node'||drag.current?.kind==='resize')return;
     stopCamera();
+    if (ranks.has(id)) {
+      setMenu({ x:e.clientX, y:e.clientY, items:[
+        relayNodes([...ranks.keys()]),
+        { type:'item', label:'取消多选', onClick:() => setSelected(null) },
+      ] });
+      return;
+    }
     setSelected(id);
     setSelectedEdge(null);
     setPanelId(null);setMoveRoot(null);clearTip();
@@ -1186,6 +1215,7 @@ export function BoardCanvas({
       x: e.clientX,
       y: e.clientY,
       items: [
+        relayNodes([id]),
         { type: 'item', label: '编辑标签…', onClick: () => {
           const node = graphRef.current.nodes.find(node => node.id === id);
           if (node) onEditTags(node);
@@ -1201,13 +1231,14 @@ export function BoardCanvas({
         { type: 'item', label: '删除节点', danger: true, onClick: () => removeNodeRef.current(id) },
       ],
     });
-  }, [board, clearTip, mutationsBlocked, onEditTags, stopCamera, openNodeTool]);
+  }, [board, clearTip, mutationsBlocked, onEditTags, stopCamera, openNodeTool, relayNodes, ranks, setSelected]);
 
   const onFocusNodeContextMenu = (event: React.MouseEvent, id: string) => {
     event.preventDefault();
     event.stopPropagation();
     if (mutationsBlocked()) return;
     setMenu({ x: event.clientX, y: event.clientY, items: [
+      relayNodes([id]),
       { type: 'item', label: '节点外观…', onClick: () => setAppearanceNodeId(id) },
     ] });
   };
@@ -2064,6 +2095,7 @@ export function BoardCanvas({
             previewCollapsed={Boolean(matches && !matches.matched.has(n.id))}
             pendingPreviewHeight={(n.summary || n.docs.length) && !previewIds.has(n.id) && !interactive(n.id) ? boxOf(n).h : undefined}
             keepPreviewMounted={warmPreviewIds.current.has(n.id)}
+            relayRank={ranks.get(n.id)}
             selected={selected === n.id||!!moveRoot&&moveIds.has(n.id)}
             flash={flashId === n.id}
             editing={editingId === n.id}

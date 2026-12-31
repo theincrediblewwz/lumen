@@ -5,7 +5,7 @@ import {Relay,type FrameProps} from '../../src/relay/Relay';
 
 function WebFrame({ready,online,refresh,devices,clearAction,children}:FrameProps){
   return <div className="lr-root" onPointerDown={clearAction}>
-    <header className="lr-header"><span className="lr-brand"><span className="lr-logo"><svg width="24" height="24" viewBox="0 0 24 24" fill="white"><path d="M4 19 12 5 20 19" fill="none" stroke="white" strokeWidth="1.9"/><circle cx="4" cy="19" r="3"/><circle cx="12" cy="5" r="3.3"/><circle cx="20" cy="19" r="3"/></svg></span>脉络</span><i/>随手记
+    <header className="lr-header"><span className="lr-brand"><span className="lr-logo"><svg width="24" height="24" viewBox="0 0 24 24" fill="white"><path d="M4 19 12 5 20 19" fill="none" stroke="white" strokeWidth="1.9"/><circle cx="4" cy="19" r="3"/><circle cx="12" cy="5" r="3.3"/><circle cx="20" cy="19" r="3"/></svg></span>脉络</span><i/>快传收件箱
       <span className="lr-space"/>
       {ready&&<><button className="lr-status" title="立即刷新" onClick={refresh}><b className={online?'on':''}/>{online?'已连接':'重新连接'}</button><i/>
         <button aria-label="连接设备" onClick={devices} title="连接设备与自动复制"><LaptopMinimal/><span className="lr-wide">连接设备</span></button></>}

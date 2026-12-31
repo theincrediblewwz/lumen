@@ -114,7 +114,7 @@ function TitlePreview({ title }: { title: string }) {
 
 export const NodeCard = memo(function NodeCard({
   node,
-  selected,
+  selected, relayRank,
   flash,
   editing,
   showAnchors,
@@ -146,6 +146,7 @@ export const NodeCard = memo(function NodeCard({
   onImageSize?: (path: string, pixels: ImagePixels) => void;
   node: BoardNode;
   selected: boolean;
+  relayRank?: number;
   flash?: boolean;
   editing: boolean;
   showAnchors: boolean;
@@ -263,7 +264,7 @@ export const NodeCard = memo(function NodeCard({
     <div
       ref={cardRef}
       data-checklist={listHandles || undefined}
-      data-node-id={node.id}
+      data-node-id={node.id} data-relay-rank={relayRank}
       data-task-style={taskStyle}
       data-task-done={taskStyle && !!node.done}
       data-preview-height={!measuring && !automaticView && !adaptiveImage ? node.h : undefined}
@@ -302,6 +303,7 @@ export const NodeCard = memo(function NodeCard({
       tabIndex={0}
     >
       {!editing && !measuring && !previewCollapsed && (updateContent || node.checklist) && (marking || !!node.marks?.length) && <Ink active={!!marking} node={node} close={onEndMark!} update={updateContent} link={onAnchorPointerDown} remove={key=>removeMark!(node.id,key)} sides={inkSides} onTips={onInkTips}/>}
+      {relayRank && <span className="relay-rank" aria-hidden="true" data-order={relayRank}/>}
       {backgroundEffect && <NodeBackground effect={backgroundEffect} />}
       <div ref={contentRef} className="node-card-content">
       {editing ? (

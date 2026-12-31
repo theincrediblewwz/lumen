@@ -1,13 +1,13 @@
 {
-  "source_commit": "f463dd5960ef9a1682269045821f2206399970fb",
+  "source_commit": "963520bef506c7dce59fdb04d5876e1a4525f6c7",
   "export_date": "2026-12-31",
   "versions": {
-    "desktop": "0.4.59",
+    "desktop": "0.4.60",
     "android": "2.1.0-preview.9",
     "android_version_code": 24,
-    "pocket_android": "0.11.0",
-    "pocket_android_version_code": 11,
-    "lumen_cloud": "0.1.0"
+    "pocket_android": "0.11.1",
+    "pocket_android_version_code": 12,
+    "lumen_cloud": "0.1.1"
   },
   "tracked_source_mapping": [
     {
@@ -22,7 +22,7 @@
       "from": "pocket-android/",
       "to": "pocket-android/",
       "repository": "theincrediblewwz/lumen",
-      "source_commit": "f463dd5960ef9a1682269045821f2206399970fb",
+      "source_commit": "963520bef506c7dce59fdb04d5876e1a4525f6c7",
       "base_branch": "pocket-android-mac",
       "base_commit": "f9dedb2d1fd74d91473fc641bf1ce7af5d744cde"
     }

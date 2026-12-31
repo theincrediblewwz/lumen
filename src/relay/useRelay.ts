@@ -84,7 +84,7 @@ export function useRelay(host:Host,initialCode:string) {
     if(!session) return;
     const s=session;
     current.current=s;
-    let live=true,running=false,again=false,failures=0,timeout=0;
+    let live=true,running=false,again=false,failures=0,timeout=0,lastSuccess=0;
     const cursorKey='lumen.cursor.'+s.device;
     const read=async()=>{
       clearTimeout(timeout);
@@ -103,12 +103,15 @@ export function useRelay(host:Host,initialCode:string) {
           setMissed(old=>old.length?old.filter(n=>rows.some(row=>row.id===n.id)):old);
           version.current=page.version;previous.current=rows;setNotes(rows);
           if(cursor!==null&&incoming.length&&enabled.current) {
-            // An offline backlog must not be pasted without review.
+            // Several sends can land between two polls. On an active desktop
+            // combine those in arrival order, but never paste an offline backlog.
+            const consecutive=host.native && !failures && Date.now()-lastSuccess<10000;
             if(incoming.length===1) void copy(incoming,s);
+            else if(consecutive && incoming.length<=50) void copy(incoming.reverse(),s);
             else notice('收到 '+incoming.length+' 条，使用多选可合并复制');
           }
         }
-        failures=0; if(live) setOnline(true);
+        failures=0; lastSuccess=Date.now(); if(live) setOnline(true);
       } catch { failures++;if(live)setOnline(false); }
       finally {
         running=false;
@@ -128,14 +131,17 @@ export function useRelay(host:Host,initialCode:string) {
     return ()=>window.removeEventListener('focus',retry);
   },[missed,auto,host]);
   async function send(parts:string[]) {
-    if(!session||busy) return false;
+    if(!host.native||!session||busy) return false;
     setBusy(true); setError('');
     try {
       const plain=JSON.stringify(parts);
       if(pending.current?.plain!==plain) pending.current={plain,packet:await parcel(session.seed,session.device,parts)};
       await request(session,'notes',pending.current.packet);
-      pending.current=undefined;refresh.current();notice('已发送');return true;
-    } catch(e) {setError((e as Error).message);return false;}
+      pending.current=undefined;refresh.current();notice(parts.length===1?'已发送':`已按顺序发送 ${parts.length} 条`);return true;
+    } catch(e) {
+      const message=(e as Error).message||'发送失败，请重试';
+      setError(message);notice(message);return false;
+    }
     finally {setBusy(false);}
   }
   async function remove(ids:string[]) {

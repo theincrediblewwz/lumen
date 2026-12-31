@@ -39,6 +39,9 @@ async function route(request,env) {
   const data = await request.json().catch(()=>null);
   if (!data || typeof data !== 'object') return fail(400);
   if (path === '/api/notes') {
+    // This site is an inbox. Block stale web composers as well. Native
+    // transfers use the existing authenticated client endpoint without Origin.
+    if (origin) return fail(403);
     if (!valid(id,data.id) || !valid(encoded,data.body) || data.body.length < 40 || data.body.length > 32806) return fail(400);
     // Atomic capacity check and idempotent write, including lost receipts.
     const [, result] = await db.batch([

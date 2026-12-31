@@ -248,6 +248,13 @@ export default function App() {
   const [snapshotOpen, setSnapshotOpen] = useState(false);
   const [importTarget,setImportTarget]=useState<{projectId:string;boardId?:string;boardName?:string}>();
   const [relayOpen,setRelayOpen]=useState(false);
+  const relaySender = useRef<(parts: string[]) => boolean>(null);
+  const sendNodes = useCallback((parts: string[]) => {
+    if (relaySender.current?.(parts)) return;
+    // A new pairing never silently uploads a selection made before it.
+    setRelayReady(true);
+    setRelayOpen(true);
+  }, []);
   const [relayCode,setRelayCode]=useState('');
   const [relayReady,setRelayReady]=useState(()=>!!localStorage.getItem('lumen.relay.paired'));
   useEffect(()=>{
@@ -1354,7 +1361,7 @@ export default function App() {
       <div className="workspace" id="canvas-workspace" ref={workspace} role={visibleTab ? 'tabpanel' : undefined}
         aria-label={visibleTab ? activeBoard?.name ?? activeProject?.name : undefined}>
         {knowledgeOpen ? <KnowledgeLibrary boardId={activeBoard?.id} boardName={activeBoard?.name} boardPolicy={activeBoard?._sync_content_policy} indexCollapsed={knowledgeIndexCollapsed} {...knowledgeTarget} onEditingChange={onKnowledgeEditingChange} onNavigationReady={registerKnowledgeNavigation} onClose={() => { setKnowledgeOpen(false); setError(null); }} /> : activeBoard && activeMarkdown ? (
-          <MarkdownDocumentCanvas key={`${currentTab}:${boardGeneration}`} name={activeBoard.name} source={documentText(activeMarkdown)}
+          <MarkdownDocumentCanvas onRelay={sendNodes} key={`${currentTab}:${boardGeneration}`} name={activeBoard.name} source={documentText(activeMarkdown)}
             storageKey={`lumen.markdown-view.v1:${JSON.stringify([canvasScope || root, activeBoard.projectId, activeBoard.id])}`}
             syncLocked={syncLocked} fullscreen={fullscreen} onEdit={editMarkdown} onExport={exportCombinedMarkdown}
             bridgeTarget={bridgeTarget} bridgeTransferId={activeBoard.markdownBridgeTransferId} onNotice={reportNotice}
@@ -1362,6 +1369,7 @@ export default function App() {
               && bridgeReview.scope === canvasScope ? bridgeReview : undefined} />
         ) : activeBoard ? (
           <BoardCanvas
+            onRelay={sendNodes}
             key={`${currentTab}:${boardGeneration}`}
             board={activeBoardRef.current ?? activeBoard}
             scope={canvasScope || root || ''}
@@ -1448,8 +1456,8 @@ export default function App() {
         onClose={() => setSnapshotOpen(false)}
         onRestored={(board) => {pendingBoards.current.delete(board.id);setActiveBoard(board);setBoardGeneration(n=>n+1);}}
       />
-      {phase==='ready'&&canvasScope&&<DeviceRequests key={canvasScope} scope={canvasScope} flush={flushBoards}/>}
-      {phase==='ready'&&relayReady&&<Suspense fallback={null}><DesktopRelay initialCode={relayCode} visible={relayOpen} close={()=>setRelayOpen(false)} board={activeBoard}/></Suspense>}
+      {phase==='ready'&&canvasScope&&<DeviceRequests key={'device-requests:'+canvasScope} scope={canvasScope} flush={flushBoards}/>}
+      {phase==='ready'&&relayReady&&<Suspense fallback={null}><DesktopRelay sender={relaySender} initialCode={relayCode} visible={relayOpen} close={()=>setRelayOpen(false)} board={activeBoard}/></Suspense>}
       {deviceView==='center'&&<DeviceCenter key={'device-center-'+canvasScope} scope={canvasScope} close={()=>setDeviceView(null)} inbox={()=>setDeviceView('inbox')}/>}
       {deviceView==='inbox'&&<PocketInbox scope={canvasScope} close={()=>setDeviceView(null)} refresh={async()=>{
         const catalog=await readCatalog();acceptCatalog(catalog)

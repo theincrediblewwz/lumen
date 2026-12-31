@@ -161,7 +161,6 @@ internal class Relay(private val host:Activity,private val scan:()->Unit,private
         val sheet=Sheet(host,"随手记快传")
         view=sheet
         sheet.item(Mark.Sync,"多选发送","按点选顺序编号，只发送文字") {pick(null)}
-        sheet.item(Mark.Logo,"输入文字","可使用输入法语音输入"){compose()}
         sheet.item(Mark.More,"连接与复制",if(auto)"自动复制已开启" else "自动复制已关闭") {options(s)}
         display=host.panel().also {sheet.body.addView(it)}
         sheet.setOnDismissListener {if(view===sheet){view=null;display=null}}
@@ -229,13 +228,6 @@ internal class Relay(private val host:Activity,private val scan:()->Unit,private
                     refresh()
                 }
             }
-        }.show()
-    }
-    private fun compose(initial:String="") {
-        val field=EditText(host).apply {hint="记下一个想法…";minLines=3;maxLines=8;setText(initial);setSelection(initial.length)}
-        Sheet(host,"输入文字").apply {
-            body.addView(field)
-            confirm("预览发送"){val text=field.text.toString();if(text.isBlank())compose(text)else preview(listOf(text)){compose(text)}}
         }.show()
     }
     fun pick(first:JSONObject?) {

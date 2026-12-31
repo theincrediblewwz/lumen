@@ -1,3 +1,4 @@
+import {relayMenu, useNodeSelection, type SendNodes} from '../relay/useNodeSelection';
 import { fitDisplayMath, observeFormulaSize } from './fitDisplayMath';
 import { ArrowDown, ArrowRight, Hand, BookOpen, ChevronDown, ChevronRight, ExternalLink, FileDiff, FileDown, ListTree, Maximize, Pencil, Redo2, RotateCw, Send, Undo2 } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react';
@@ -85,12 +86,13 @@ function sectionAfterPatch(id: string, patch: MarkdownPatch): string | undefined
   return undefined;
 }
 
-export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, fullscreen, onEdit, onExport, bridgeTarget, bridgeTransferId, onNotice, reviewSignal }: {
+export function MarkdownDocumentCanvas({ name, onRelay, source, storageKey, syncLocked, fullscreen, onEdit, onExport, bridgeTarget, bridgeTransferId, onNotice, reviewSignal }: {
   name: string;
   source: string;
   storageKey: string;
   syncLocked: boolean;
   fullscreen: boolean;
+  onRelay: SendNodes;
   onEdit: (patch: MarkdownPatch, reviewId?: string) => Promise<void>;
   onExport: () => void;
   bridgeTarget?: MarkdownBridgeTarget;
@@ -117,7 +119,7 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [fullPreview, setFullPreview] = useState(false);
   const [reading, setReading] = useState<string>();
-  const [selected, setSelected] = useState<string>();
+  const {selected, setSelected, ranks, toggle, trim} = useNodeSelection(undefined);
   const [editing, setEditing] = useState<string>();
   const [pendingDeletion, setPendingDeletion] = useState<Section>();
   const [menu, setMenu] = useState<ContextMenuState>();
@@ -243,6 +245,7 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
   const visible = { x: area.x - padding, y: area.y - padding, width: area.width + 2 * padding, height: area.height + 2 * padding };
   const visibleCards = heatMode ? [] : cards.filter(card => intersects(card, visible));
   const viewportAnchor = useRef<SectionCard>();
+  useEffect(() => trim(id => byId.has(id)), [trim, byId]);
   const selectedCard = selected ? byId.get(selected) : undefined;
   viewportAnchor.current = selectedCard && intersects(selectedCard, area) ? selectedCard : visibleCards.find(card => intersects(card, area));
 
@@ -504,8 +507,20 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
     event.preventDefault();
     event.stopPropagation();
     cancel();
+    const text = (part: Section) => source.slice(part.start, part.bodyEnd).trimEnd();
+    if (ranks.has(section.id)) {
+      setMenu({ x:event.clientX, y:event.clientY, items:[
+        relayMenu([...ranks.keys()].map(id => {
+          const card = byId.get(id);
+          return card ? text(card.section) : '';
+        }), onRelay),
+        {type:'item', label:'取消多选', onClick:() => setSelected(undefined)},
+      ] });
+      return;
+    }
     setSelected(section.id);
     setMenu({ x: event.clientX, y: event.clientY, items: [
+      relayMenu([text(section)], onRelay),
       { type: 'item', label: '阅读章节', onClick: () => openReader(section) },
       { type: 'item', label: '编辑章节…', disabled: blocked, onClick: () => openEditor(section) },
       ...(section.children.length ? [{ type: 'item' as const, label: collapsed.has(section.id) ? '展开子章节' : '收起子章节', onClick: () => fold(section) }] : []),
@@ -587,6 +602,13 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
     pendingAnchor.current = undefined;
     if (panOnText) event.preventDefault();
     const id = target.closest<HTMLElement>('[data-section-id]')?.dataset.sectionId;
+    if (event.button === 0 && id && (event.metaKey || event.shiftKey)) {
+      event.preventDefault();
+      suppressClick.current = true;
+      toggle(id);
+      return;
+    }
+    if (!id && ranks.size) setSelected(undefined);
     const section = !panOnText && id && id === selected && event.button === 0 && !blocked ? id : undefined;
     drag.current = { pointer: event.pointerId, start: { x: event.clientX, y: event.clientY }, section,
       offset: section ? offsets[section] : undefined, view: viewport.current, moved: false };
@@ -633,6 +655,7 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
     aria-label="Markdown 文档白板" onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerEnd}
     onKeyDown={event => {
       if (blocked || editing || reading || fullPreview || menu || pendingDeletion || heatEditorIds.length) return;
+      if (event.key === 'Escape' && ranks.size) {setSelected(undefined); return;}
       const undo = matchShortcut(event.nativeEvent, shortcut('undo')!);
       const redo = matchShortcut(event.nativeEvent, shortcut('redo')!);
       if (undo || redo) { event.preventDefault(); event.stopPropagation(); reverse(redo); }
@@ -660,7 +683,7 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
         const folded = collapsed.has(section.id);
         const showBody = details && !!estimates.get(section.id);
         return <article className={`markdown-section-card${section.id === selected ? ' is-selected' : ''}`} key={section.id}
-          data-section-id={section.id} aria-label={title}
+          data-section-id={section.id} data-relay-rank={ranks.get(section.id)} aria-label={title}
           style={{ left: card.x, top: card.y, width: card.width, height: showBody ? undefined : card.height,
             '--section-color': marks[section.id]?.color } as CSSProperties}
           onContextMenu={event => sectionMenu(event, section)} onDoubleClick={event => {
@@ -674,6 +697,7 @@ export function MarkdownDocumentCanvas({ name, source, storageKey, syncLocked, f
                 : <span className="markdown-card-level" aria-hidden="true"><BookOpen size={17} /></span>}
               <MarkdownView value={title} inline references={outline.references} />
             </button>
+            {ranks.has(section.id) && <span className="relay-rank" aria-hidden="true" data-order={ranks.get(section.id)}/>}
             <button type="button" className="markdown-card-action markdown-edit-section" aria-label={`编辑章节 ${title}`} title="编辑章节"
               disabled={blocked} onClick={() => openEditor(section)}><Pencil size={15} /></button>
             {!!section.children.length && <button type="button" className="markdown-card-action" aria-expanded={!folded}

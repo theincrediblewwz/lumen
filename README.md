@@ -7,11 +7,11 @@
 
 | 应用 | 版本 | 入口 |
 | --- | --- | --- |
-| Lumen · Mac | 0.4.59 | main 根目录的 [界面](./src/) 和 [桌面后端](./src-tauri/) |
-| 原生随手记 · Android | 0.11.0 | 用 Android Studio 打开 [pocket-android](./pocket-android/) |
-| 随手记快传 · 浏览器与服务 | 0.1.0 | [Cloudflare Workers + D1 部署与使用](./lumen-cloud/) |
+| Lumen · Mac | 0.4.60 | main 根目录的 [界面](./src/) 和 [桌面后端](./src-tauri/) |
+| 原生随手记 · Android | 0.11.1 | 用 Android Studio 打开 [pocket-android](./pocket-android/) |
+| 随手记快传 · 浏览器与服务 | 0.1.1 | [Cloudflare Workers + D1 部署与使用](./lumen-cloud/) |
 
-在 Mac 的菜单里打开「随手记快传」，连接自己的网页或手机。手机上既可用输入法听写，也能从节点操作里点「多选快传」。按点选顺序将多条文字合成一批，接收端可自动复制带中文编号的内容。服务仅传递快传密文，无需上传白板。Windows 可以直接用浏览器打开自己部署的网页。
+在 Mac 的「随手记快传」中连接自己的手机和网页。手机在原白板打字或听写，长按节点「多选快传」。Mac 可右键快传节点，按住 ⌘ 或 Shift 点选多个节点会按顺序编号。临时输入收在「临时发送」里。Mac 保持运行即可自动接收和复制。Windows 用浏览器打开自己部署的快传收件箱，可接收、复制和清理。服务仅传递快传密文，无需上传白板。
 
 同步整块原白板请使用「设备同步」。先绑定，随后按白板请求单次双向同步。接收方可以确认、稍后处理或拒绝。旧版收件箱继续保留。详见[协议](./docs/DEVICE-SYNC-v2.md)和[安卓说明](./pocket-android/README.md)。
 

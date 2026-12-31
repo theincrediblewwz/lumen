@@ -162,7 +162,16 @@ html:is(.native-glass,.glass-on) .settings-card.lr-desktop {
 .lr-desktop input:not([type=checkbox]) { padding: 9px 13px; border-radius: 11px; }
 .lr-desktop textarea::placeholder, .lr-desktop input::placeholder { color: var(--text-secondary); opacity: .75; }
 .lr-desktop .lr-send { justify-content: end; gap: 12px; margin-top: 3px; }
-.lr-desktop .lr-send button[type=button] { margin: 0 auto 0 -6px; font-size: 12px; }
+.lr-desktop .lr-shortcuts {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  justify-content: flex-end;
+  border-top: 1px solid var(--border-color);
+  padding-top: 10px;
+}
+.lr-desktop .lr-shortcuts button { color: var(--accent); }
+.lr-desktop .lr-shortcuts button:hover { background: var(--accent-soft); }
 .lr-desktop .lr-send small { font: 13px -apple-system, sans-serif; color: var(--text-secondary); opacity: .78; }
 .lr-desktop .lr-send .lr-primary { width: 32px; height: 32px; padding: 0; }
 .lr-desktop .lr-send .lr-primary svg { width: 20px; height: 20px; }
@@ -203,8 +212,10 @@ html:is(.native-glass,.glass-on) .settings-card.lr-desktop {
   font: inherit; line-height: 1.7;
 }
 .lr-desktop .lr-sheet textarea { height: 130px; }
+.lr-desktop .lr-composer textarea { height: clamp(96px, 24vh, 215px); padding: 0; border: none; margin: 0; background: transparent; }
 .lr-desktop .lr-confirm { justify-content: center; gap: 15px; }
-button.lr-floating {
+div.lr-floating { pointer-events: none; }
+.lr-floating {
   position: fixed; bottom: 34px; left: 50%; transform: translateX(-50%); z-index: 1500;
   border: 1px solid var(--border-color); border-radius: 13px; background: var(--bg-node); color: var(--accent);
   font: inherit; font-size: 13px; padding: 10px 17px; box-shadow: var(--shadow-node-hover); white-space: nowrap;

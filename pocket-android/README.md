@@ -1,10 +1,10 @@
-# 随手记 0.11.0
+# 随手记 0.11.1
 
 原生 Kotlin Android 客户端。列表和白板共用本机记录，离线可编辑。与 Lumen Mac 配对后，可双向同步电脑授权的原白板。旧版单次投递和资料包导入分别保留。见 [0.9 实测、限制与复测步骤](QA-0.9.md)。
 
 ## 随手记快传
 
-在手机「随手记快传」中扫码或粘贴已连接的 Mac、网页生成的一次性连接链接。可用输入法听写，也可以在白板上长按选中节点，从节点操作中点「多选快传」，按需要的顺序继续点选，核对自动编号后一次发出。收到另一台设备发来的新快传时，前台默认自动复制，可以关闭。只有主动发送的文字会进入快传收件箱，已复制记录可确认后清理。与原白板同步分别配对，详见仓库里的 lumen-cloud/README.md。
+在手机「随手记快传」中扫码或粘贴已连接的 Mac、网页生成的一次性连接链接。在原有白板的记录框中打字或听写。长按选中节点，从节点操作中点「多选快传」，按需要的顺序继续点选，核对自动编号后一次发出。收到另一台设备发来的新快传时，前台默认自动复制，可以关闭。只有主动发送的文字会进入快传收件箱，已复制记录可确认后清理。与原白板同步分别配对，详见仓库里的 lumen-cloud/README.md。
 
 ## 首次连接 Mac
 
@@ -76,7 +76,7 @@ Mac 导出的 `.lumen.zip` 可从「更多 → 本地存储与备份 → 导入�
 ./gradlew :app:assembleDebug
 ```
 
-Windows 使用 gradlew.bat。调试包为 ink.pocket.notes.debug，与正式包并存。正式版需自行设置环境变量 POCKET_STORE_FILE 和 POCKET_PASS，密钥别名 pocket，密钥与库密码一致，使用 `:app:assembleRelease`。正式包名 ink.pocket.notes，versionCode 为 7。只有同包名且签名一致才能覆盖升级。仓库不含签名材料。
+Windows 使用 gradlew.bat。调试包为 ink.pocket.notes.debug，与正式包并存。正式版需自行设置环境变量 POCKET_STORE_FILE 和 POCKET_PASS，密钥别名 pocket，密钥与库密码一致，使用 `:app:assembleRelease`。正式包名 ink.pocket.notes，versionCode 为 12。只有同包名且签名一致才能覆盖升级。仓库不含签名材料。
 
 ## 测试
 

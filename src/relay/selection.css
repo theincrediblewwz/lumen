@@ -1,0 +1,28 @@
+.node-card[data-relay-rank], .markdown-section-card[data-relay-rank] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.node-card > .relay-rank {
+  position: absolute;
+  z-index: 10;
+  top: -12px;
+  right: -9px;
+}
+.relay-rank {
+  flex: none;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  min-width: 21px;
+  height: 21px;
+  padding-inline: 4px;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  border-radius: 20px;
+  color: var(--bg-node);
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg-node);
+}
+.relay-rank::before { content: attr(data-order); }

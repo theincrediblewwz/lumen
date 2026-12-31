@@ -1,5 +1,5 @@
-import {useEffect,useRef,useState,type ComponentType,type ReactNode} from 'react';
-import {ArrowUp, Check, CheckSquare, Copy, Ellipsis, Link2, ListChecks, Network, MonitorSmartphone, QrCode, Search, Send, Square, Trash2, X, Inbox} from 'lucide-react';
+import {useEffect,useImperativeHandle,type Ref,useRef,useState,type ComponentType,type ReactNode} from 'react';
+import {ArrowUp, PenLine, Check, CheckSquare, Copy, Ellipsis, Link2, ListChecks, Network, MonitorSmartphone, QrCode, Search, Send, Square, Trash2, X, Inbox} from 'lucide-react';
 import {useRelay,type Host} from './useRelay';
 import {organize} from './protocol';
 
@@ -18,13 +18,21 @@ export interface FrameProps {
   clearAction(): void;
 }
 
-type Props={host:Host;Frame:ComponentType<FrameProps>;initialCode?:string;visible:boolean;close?:()=>void;sources?:Item[]};
-type Sheet='devices'|'remove'|'forget'|'manual'|'send';
+type Props={host:Host;Frame:ComponentType<FrameProps>;initialCode?:string;visible:boolean;close?:()=>void;sources?:Item[];sender?:Ref<(parts:string[])=>boolean>};
+type Sheet='devices'|'remove'|'forget'|'manual'|'send'|'compose';
 type Invite=Awaited<ReturnType<ReturnType<typeof useRelay>['invite']>>;
 const label=(ts:number)=>new Date(ts).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
 
-export function Relay({host,Frame,initialCode='',visible,close,sources}:Props) {
+export function Relay({host,Frame,initialCode='',visible,close,sources,sender}:Props) {
   const r=useRelay(host,initialCode);
+  // The canvas shares this session and retry packet with the panel. A context
+  // menu action never needs a second receiver or a visible dialog.
+  useImperativeHandle(sender, () => parts => {
+    if (!host.native || r.loading || !r.session) return false;
+    if (r.busy) r.notice('正在发送，请稍后重试');
+    else void r.send(parts);
+    return true;
+  });
   const [draft,setDraft]=useState('');
   const [code,setCode]=useState('');
   const [search,setSearch]=useState('');
@@ -44,7 +52,6 @@ export function Relay({host,Frame,initialCode='',visible,close,sources}:Props) {
   const held=useRef(false);
   const start=useRef({x:0,y:0});
   const activeInvite=useRef<Invite>();
-  const form=useRef<HTMLTextAreaElement>(null);
   const panel=useRef<HTMLDivElement>(null);
   const list=board?(sources||[]):r.notes;
   const rows=list.filter(x=>x.text.toLowerCase().includes(search.trim().toLowerCase()));
@@ -85,7 +92,6 @@ export function Relay({host,Frame,initialCode='',visible,close,sources}:Props) {
     if(await r.send(parts)){
       if(fromDraft)setDraft('');
       reset();dismiss();
-      if(fromDraft&&form.current) form.current.style.height='';
     }
   }
   useEffect(()=>{
@@ -113,31 +119,22 @@ export function Relay({host,Frame,initialCode='',visible,close,sources}:Props) {
     window.addEventListener('keydown',escape,true);
     return ()=>window.removeEventListener('keydown',escape,true);
   });
-  if(!visible) return (r.manual||r.toast)?<button className="lr-floating" onClick={()=>{if(r.manual)void r.retryCopy()}}>{r.manual?'收到快传 · 点击复制':r.toast}</button>:null;
-  const composer=!picking&&<form className="lr-composer" onSubmit={e=>{e.preventDefault();if(draft.trim()) void send([draft],true)}}>
-        <textarea ref={form} aria-label="快传文字" placeholder={host.native?"写点什么，发送到其他设备…":"记下一个想法…"} rows={host.native?2:1} value={draft} readOnly={r.busy}
-          onChange={e=>{const el=e.currentTarget;setDraft(el.value);el.style.height='auto';el.style.height=el.scrollHeight+'px'}}
-          onKeyDown={e=>{if(!e.nativeEvent.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&draft.trim()){e.preventDefault();void send([draft],true)}}}/>
-        <div className="lr-send">{sources&&sources.length>0&&<button type="button" onClick={()=>{reset();setBoard(true);setPicking(true)}}><Network size={15}/>选白板节点</button>}
-          <small className="lr-wide">{/Mac/.test(navigator.platform)?'⌘':'Ctrl'} ↵</small>
-          <button className="lr-primary" disabled={r.busy||!draft.trim()} aria-label="发送" title="发送到其他设备"><ArrowUp size={24}/></button></div>
-        {!host.native&&<small className="lr-mobile">可用输入法语音输入</small>}
-      </form>;
+  if(!visible) return r.toast ? <div className="lr-floating" role="status">{r.toast}</div>
+    : r.manual ? <button className="lr-floating" onClick={()=>void r.retryCopy()}>收到快传 · 点击复制</button> : null;
   const title=sheet&&({
-    devices:'连接设备',manual:'收到快传',send:'按此顺序发送',forget:'断开本机？',remove:'删除 '+trash.length+' 条快传？',
+    compose:'临时发送',devices:'连接设备',manual:'收到快传',send:'按此顺序发送',forget:'断开本机？',remove:'删除 '+trash.length+' 条快传？',
   })[sheet];
   return <Frame feedback={r.toast} ready={!!ready} online={r.online} title={title} refresh={r.reload}
     devices={()=>{r.notice('');setSheet('devices')}} dismiss={dismiss} back={back} leave={leave} clearAction={()=>setAction('')}>
     {!ready?<div className="lr-lock">
       <div className="lr-emblem"><Link2 size={30}/></div>
       <h2>{r.loading?'正在连接…':'连接随手记'}</h2>
-      {!r.loading&&<><p>{host.native?(host.site?'在已连接的设备上生成连接码，粘贴到这里。':'在已连接的设备上生成连接码，复制连接链接并粘贴到这里。'):<>在已连接的设备上打开「连接设备」，<br/>扫描二维码，或在这里输入一次性连接码。</>}</p>
+      {!r.loading&&<><p>{host.native?(host.site?'在已连接的设备上生成连接码，粘贴到这里。连接后可回到白板右键快传。':'在已连接的设备上生成连接码，复制连接链接并粘贴到这里。'):<>在已连接的设备上打开「连接设备」，<br/>扫描二维码，或在这里输入一次性连接码。</>}</p>
       <form onSubmit={e=>{e.preventDefault();void r.connect(code)}}>
         <input aria-label="连接码" value={code} onChange={e=>setCode(e.target.value)} autoCapitalize="characters" autoComplete="off" spellCheck={false} placeholder={host.native?'连接码或连接链接':'输入 20 位连接码'}/>
         <button className="lr-primary" disabled={r.busy||!code.trim()}>{r.busy?'连接中…':'连接'}</button></form>
       {r.error&&<p role="alert">{r.error}</p>}</>}
     </div>:<main className="lr-body">
-      {!host.native&&composer}
       {r.error&&<p role="alert">{r.error}</p>}
       {r.manual&&<button className="lr-banner" onClick={async()=>{if(!await r.retryCopy()){setManual(r.manual);setSheet('manual')}}}>收到快传 · 点击复制</button>}
       {(!host.native||list.length>0||picking||finding)&&<div className="lr-tools">
@@ -151,10 +148,10 @@ export function Relay({host,Frame,initialCode='',visible,close,sources}:Props) {
       {picking&&<div className="lr-selected"><strong>已选 {chosen.length}</strong><span className="lr-space"/>
         {!board&&<><button disabled={!chosen.length} aria-label="删除所选" onClick={()=>askDelete(chosen.map(n=>n.id))}><Trash2/></button>
         <button disabled={!chosen.length} onClick={()=>void r.copy(chosen as typeof r.notes)}>合并复制</button></>}
-        <button className="lr-primary" disabled={!chosen.length} onClick={()=>setSheet('send')}><Send size={16}/>发送</button></div>}
+        {host.native&&<button className="lr-primary" disabled={!chosen.length} onClick={()=>setSheet('send')}><Send size={16}/>发送</button>}</div>}
       <section className="lr-list" key={board?'nodes':'inbox'}>
         {!rows.length&&<div className="lr-empty">{host.native?<MonitorSmartphone size={32}/>:<Inbox size={34}/>}<strong>{search?'没有匹配的记录':'还没有快传'}</strong>
-          {!search&&<span>{host.native?(r.auto?'其他设备发来的文字会自动复制到剪贴板':'手机和网页发来的文字会出现在这里'):'在这里写下文字，或从已连接的设备发送。'}</span>}</div>}
+          {!search&&<span>{r.auto?(host.native?'关掉这个窗口，仍会自动复制新快传':'保持网页在前台，收到文字时会尝试自动复制'):'手机或电脑发来的文字会出现在这里'}</span>}</div>}
         {rows.map(item=>{
           const n=!board?item as typeof r.notes[number]:null;
           const rank=selected.indexOf(item.id)+1;
@@ -170,15 +167,19 @@ export function Relay({host,Frame,initialCode='',visible,close,sources}:Props) {
             <div className="lr-text">{item.text}{n&&<footer>{label(n.created)}{!!n.copied&&<span><Check size={13}/>已复制</span>}</footer>}</div>
             {!picking&&n&&<div className="lr-actions">
               <button title="复制" aria-label="复制" onClick={()=>void r.copy([n])}><Copy/></button>
+              {!host.native?<button title="删除快传" aria-label="删除快传" onClick={()=>askDelete([n.id])}><Trash2/></button>:<>
               <button title="更多" aria-label="更多" aria-expanded={action===n.id} onPointerDown={e=>e.stopPropagation()} onClick={()=>setAction(action===n.id?'':n.id)}><Ellipsis/></button>
               {action===n.id&&<div className="lr-menu" onPointerDown={e=>e.stopPropagation()}>
                 <button onClick={()=>{setAction('');void send([n.text])}}><Send size={16}/>再次发送</button>
                 <button className="lr-danger" onClick={()=>askDelete([n.id])}><Trash2 size={16}/>删除</button>
-              </div>}
+              </div>}</>}
             </div>}
           </article>})}
       </section>
-      {host.native&&composer}
+      {host.native&&!picking&&<div className="lr-shortcuts">
+        {sources&&sources.length>0&&<button title="也可以在白板上按住 ⌘ 或 Shift 依次点选，右键快传" onClick={()=>{reset();setBoard(true);setPicking(true)}}><Network size={16}/>选白板节点</button>}
+        <button onClick={()=>setSheet('compose')}><PenLine size={15}/>临时发送</button>
+      </div>}
       {!host.native&&!picking&&copied.length>0&&<button className="lr-clean" onClick={()=>askDelete(copied.map(n=>n.id))}><Trash2 size={15}/>清理已复制的 {copied.length} 条</button>}
     </main>}
     {sheet&&<div className="lr-mask" onClick={e=>{if(e.target===e.currentTarget)dismiss()}}>
@@ -195,8 +196,18 @@ export function Relay({host,Frame,initialCode='',visible,close,sources}:Props) {
           <button className="lr-address" title="复制网页地址" onClick={()=>void run(async()=>{await host.copy(r.session!.site);r.notice('已复制网页地址')})}>{r.session?.site}<Copy size={14}/></button>
           <label><input type="checkbox" checked={r.auto} onChange={e=>r.changeAuto(e.target.checked)}/>收到新快传时自动复制</label>
           <button className="lr-muted" onClick={()=>{expire();setSheet('forget')}}>断开本机</button>
-        </>:sheet==='manual'?<>{!host.native&&<h2>{title}</h2>}<textarea readOnly onFocus={e=>e.target.select()} value={manual}/><button className="lr-primary" onClick={()=>void run(async()=>{await host.copy(manual);r.clearManual();dismiss();r.notice('已复制')})}>复制</button></>
-        :sheet==='send'?<>{!host.native&&<h2>{title}</h2>}<pre>{chosen.length?organize(chosen.map(n=>n.text)):''}</pre>
+        </>:sheet==='compose'&&host.native?
+          <form className="lr-composer" onSubmit={e=>{e.preventDefault();if(draft.trim()) void send([draft],true)}}>
+            <textarea aria-label="快传文字" placeholder="输入或粘贴要发送的文字…" rows={5} value={draft} readOnly={r.busy}
+              onChange={e=>setDraft(e.target.value)}
+              onKeyDown={e=>{if(!e.nativeEvent.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&draft.trim()){e.preventDefault();void send([draft],true)}}}/>
+            <div className="lr-send">
+              <small className="lr-wide">{/Mac/.test(navigator.platform)?'⌘':'Ctrl'} ↵</small>
+              <button className="lr-primary" disabled={r.busy||!draft.trim()} aria-label="发送" title="发送到其他设备"><ArrowUp size={21}/></button>
+            </div>
+          </form>
+        :sheet==='manual'?<>{!host.native&&<h2>{title}</h2>}<textarea readOnly onFocus={e=>e.target.select()} value={manual}/><button className="lr-primary" onClick={()=>void run(async()=>{await host.copy(manual);r.clearManual();dismiss();r.notice('已复制')})}>复制</button></>
+        :sheet==='send'&&host.native?<><pre>{chosen.length?organize(chosen.map(n=>n.text)):''}</pre>
           {r.error&&<p role="alert">{r.error}</p>}
           <button className="lr-primary" disabled={!chosen.length||r.busy} onClick={()=>void send(chosen.map(n=>n.text))}>发送到其他设备</button></>
         :<>{!host.native&&<h2>{title}</h2>}

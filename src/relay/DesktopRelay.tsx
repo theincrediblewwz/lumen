@@ -1,6 +1,7 @@
 import {invoke} from '@tauri-apps/api/core';
 import type {Host} from './useRelay';
-import {useLayoutEffect} from 'react';
+import {useLayoutEffect, type Ref} from 'react';
+import {nodeRelayText} from './nodeText';
 import {createPortal} from 'react-dom';
 import {ChevronLeft, MonitorSmartphone, Send, X} from 'lucide-react';
 import {useModalFocus} from '../components/useModalFocus';
@@ -29,9 +30,9 @@ const desktop:Host={
 function DesktopFrame({ready,online,feedback,title,children,refresh,devices,back,dismiss,leave,clearAction}:FrameProps) {
   const card=useModalFocus(back);
   useLayoutEffect(()=>{
-    const focus=title?'.lr-back':ready?'.lr-composer textarea':'.lr-lock input';
+    const focus=title?'.lr-back':ready?'.lr-device':'.lr-lock input';
     const panel=card.current;
-    const target=panel?.querySelector<HTMLElement>(focus)??panel?.querySelector<HTMLElement>('.settings-close');
+    const target=panel?.querySelector<HTMLElement>('.lr-composer textarea')??panel?.querySelector<HTMLElement>(focus)??panel?.querySelector<HTMLElement>('.settings-close');
     target?.focus({preventScroll:true});
   },[title,ready,card]);
   return createPortal(
@@ -60,13 +61,10 @@ function DesktopFrame({ready,online,feedback,title,children,refresh,devices,back
   );
 }
 
-export default function DesktopRelay({visible,close,board,initialCode}:{initialCode:string;visible:boolean;close:()=>void;board:BoardFile|null}) {
-  const sources=visible?board?.nodes.map(n=>({
-    id:n.id,
-    text:[n.title,...(n.checklist?.rows??[]).map(row=>{
-      const value=row.cells.map(cell=>cell.text).filter(Boolean).join('  ');
-      return value?(row.done?'- [x] ':'- [ ] ')+value:'';
-    })].filter(Boolean).join('\n')
-  })).filter(n=>n.text.trim()):undefined;
-  return <Relay Frame={DesktopFrame} initialCode={initialCode} visible={visible} close={close} sources={sources} host={desktop}/>;
+export default function DesktopRelay({visible,close,board,initialCode,sender}:{
+  initialCode:string;visible:boolean;close:()=>void;board:BoardFile|null;
+  sender:Ref<(parts:string[])=>boolean>;
+}) {
+  const sources=visible?board?.nodes.map(node=>({id:node.id,text:nodeRelayText(node)})).filter(n=>n.text.trim()):undefined;
+  return <Relay Frame={DesktopFrame} initialCode={initialCode} visible={visible} close={close} sources={sources} host={desktop} sender={sender}/>;
 }
