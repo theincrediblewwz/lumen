@@ -1,0 +1,24 @@
+{
+  "name": "lumen-inbox",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "test": "node --test tests/*.test.mjs",
+    "deploy": "cf deploy",
+    "setup": "node scripts/admin.mjs setup",
+    "schema": "node scripts/admin.mjs schema",
+    "connect": "node scripts/admin.mjs connect",
+    "build": "cf build"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.2.3",
+    "cf": "1.4.0",
+    "qrcode": "1.5.4",
+    "vite": "7.3.8"
+  }
+}

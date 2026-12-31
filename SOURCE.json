@@ -1,12 +1,13 @@
 {
-  "source_commit": "92e569d94d97d8a4ec4a30926bc3be6de5b0cb1a",
-  "export_date": "2026-12-25",
+  "source_commit": "f463dd5960ef9a1682269045821f2206399970fb",
+  "export_date": "2026-12-31",
   "versions": {
-    "desktop": "0.4.57",
+    "desktop": "0.4.59",
     "android": "2.1.0-preview.9",
     "android_version_code": 24,
-    "pocket_android": "0.3.0",
-    "pocket_android_version_code": 3
+    "pocket_android": "0.11.0",
+    "pocket_android_version_code": 11,
+    "lumen_cloud": "0.1.0"
   },
   "tracked_source_mapping": [
     {
@@ -21,8 +22,9 @@
       "from": "pocket-android/",
       "to": "pocket-android/",
       "repository": "theincrediblewwz/lumen",
-      "branch": "pocket-android-mac",
-      "source_commit": "026aa688911ea6598b6884ecac3e2017d9df565e"
+      "source_commit": "f463dd5960ef9a1682269045821f2206399970fb",
+      "base_branch": "pocket-android-mac",
+      "base_commit": "f9dedb2d1fd74d91473fc641bf1ce7af5d744cde"
     }
   ],
   "scope": "Tracked product source, build inputs, tests and public documentation only. Public Git history is retained independently.",

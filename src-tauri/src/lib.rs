@@ -13,6 +13,7 @@ mod workspace_editing;
 mod markdown_board;
 mod markdown_bridge;
 mod pocket;
+mod text_relay;
 mod workspace_ai;
 mod portable_documents;
 mod library_package;
@@ -201,6 +202,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            text_relay::relay_bootstrap,
+            text_relay::relay_session,
+            text_relay::relay_save,
+            text_relay::relay_call,
+            text_relay::relay_copy,
             documents::attachment_source,
             documents::attachment_attach,
             workspace_editing::document_update,

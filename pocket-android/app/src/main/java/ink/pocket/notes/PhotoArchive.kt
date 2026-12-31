@@ -5,7 +5,7 @@ import java.io.*
 import java.security.MessageDigest
 import java.util.zip.*
 
-fun JSONArray.photos()=rows().flatMap { b->b.entries.mapNotNull { it.photo } }.toSet()
+fun JSONArray.photos()=rows().flatMap { b->b.entries.flatMap { it.photoKeys } }.toSet()
 
 /** Streams one verified attachment at a time. Never interpret a ZIP entry as a filesystem path. */
 object PhotoArchive {
@@ -41,14 +41,16 @@ object PhotoArchive {
             }
         }
     }
-    fun read(stream:InputStream,stage:(String,ByteArray)->Unit):JSONArray {
+    fun read(stream:InputStream,mac:((ZipInputStream,ZipEntry)->JSONArray)?=null,
+             stage:(String,ByteArray)->Unit):JSONArray {
         val input=stream.buffered()
         input.mark(4)
         val zip=input.read()==80 && input.read()==75
         input.reset()
         if(!zip) return Backup.read(input)
         ZipInputStream(input).use { src->
-            require(src.nextEntry?.name=="notes.json")
+            val first=requireNotNull(src.nextEntry)
+            if(first.name!="notes.json") return requireNotNull(mac)(src,first)
             val boards=Backup.read(src,true)
             val expected=boards.photos().toMutableSet()
             var total=0L

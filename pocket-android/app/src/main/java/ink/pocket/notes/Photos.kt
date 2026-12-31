@@ -55,6 +55,26 @@ class Photos(context:Context) {
                     }
                 }
             }
+            return normalize(tmp)
+        } finally { tmp.delete() }
+    }
+    // Reuse an already supported image byte for byte. This avoids encoding a
+    // phone JPEG again on each round trip and avoids racing promotion of the same key.
+    fun syncPhoto(tmp:File):String {
+        if(tmp.length() in 1..PhotoArchive.MAX_IMAGE.toLong()) {
+            val key=tmp.name
+            require(PhotoArchive.isKey(key))
+            val stored=file(dir,key)
+            if(stored.isFile && PhotoArchive.hash(stored.readBytes())==key)return key
+            val opts=bounds(tmp)
+            if(opts.outWidth<=2048 && opts.outHeight<=2048 && opts.outMimeType in setOf("image/jpeg","image/png")) {
+                stage(key,tmp.readBytes())
+                return key
+            }
+        }
+        return normalize(tmp)
+    }
+    fun normalize(tmp:File):String {
             val options=bounds(tmp)
             while(max(options.outWidth,options.outHeight)/options.inSampleSize>3072) options.inSampleSize*=2
             val photo=requireNotNull(BitmapFactory.decodeFile(tmp.path,options))
@@ -82,7 +102,6 @@ class Photos(context:Context) {
                 bitmap.recycle()
                 bitmap=small
             }
-        } finally { tmp.delete() }
     }
     fun stage(key:String,bytes:ByteArray) {
         val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }
@@ -146,7 +165,7 @@ class Photos(context:Context) {
                     BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)
                     require(opts.outWidth in 1..2048 && opts.outHeight in 1..2048)
                     opts.inJustDecodeBounds=false
-                    if(!large) while(max(opts.outWidth,opts.outHeight)/opts.inSampleSize>480) opts.inSampleSize*=2
+                    if(!large) while(max(opts.outWidth,opts.outHeight)/opts.inSampleSize>960) opts.inSampleSize*=2
                     BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)
                 }.getOrNull()
                 if(decoded!=null && !large) thumbs.put(key,decoded)
@@ -164,6 +183,35 @@ class Photos(context:Context) {
     }
 }
 
+/** Keep the full image visible and reserve its last measured aspect ratio on cold start. */
+fun Context.picture(key:String,onBoard:Boolean=false):ImageView {
+    val sizes=getSharedPreferences("picture-aspect",Context.MODE_PRIVATE)
+    return object:ImageView(this) {
+        var ratio=sizes.getFloat(key,1f)
+        override fun setImageBitmap(b:Bitmap?) {
+            if(b!=null && b.width>0) {
+                val next=b.height.toFloat()/b.width
+                if(kotlin.math.abs(next-ratio)>.002f) {
+                    ratio=next
+                    sizes.edit().putFloat(key,next).apply()
+                    requestLayout()
+                }
+            }
+            super.setImageBitmap(b)
+        }
+        override fun onMeasure(w:Int,h:Int) {
+            val width=MeasureSpec.getSize(w)
+            val height=(width*ratio).toInt().coerceIn(context.dp(60),context.dp(if(onBoard)344 else 228))
+            setMeasuredDimension(width,resolveSize(height,h))
+        }
+    }.apply {
+        scaleType=ImageView.ScaleType.FIT_CENTER
+        background=round(fog,13)
+        clipToOutline=true
+        Photos.show(this,key)
+        setOnClickListener { previewPhoto(key) }
+    }
+}
 fun Context.thumb(radius:Int=13)=ImageView(this).apply {
     scaleType=ImageView.ScaleType.CENTER_CROP
     background=round(fog,radius)

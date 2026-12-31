@@ -7,12 +7,13 @@
 
 | 应用 | 版本 | 入口 |
 | --- | --- | --- |
-| Lumen · Mac | 0.4.55 | main 根目录的 [界面](./src/) 和 [桌面后端](./src-tauri/) |
-| 原生随手记 · Android | 0.8.0 | [pocket-android-mac 开发分支](https://github.com/theincrediblewwz/lumen/tree/pocket-android-mac/pocket-android)，用 Android Studio 打开该分支的 pocket-android 目录 |
+| Lumen · Mac | 0.4.59 | main 根目录的 [界面](./src/) 和 [桌面后端](./src-tauri/) |
+| 原生随手记 · Android | 0.11.0 | 用 Android Studio 打开 [pocket-android](./pocket-android/) |
+| 随手记快传 · 浏览器与服务 | 0.1.0 | [Cloudflare Workers + D1 部署与使用](./lumen-cloud/) |
 
-Mac 0.4.55 为独立待办新增三款样式，默认使用「晴蓝侧光」。右键待办，打开「节点外观」，还可选择「薄荷光环」或「暖橙微光」。
+在 Mac 的菜单里打开「随手记快传」，连接自己的网页或手机。手机上既可用输入法听写，也能从节点操作里点「多选快传」。按点选顺序将多条文字合成一批，接收端可自动复制带中文编号的内容。服务仅传递快传密文，无需上传白板。Windows 可以直接用浏览器打开自己部署的网页。
 
-随手记 0.8.0 支持双向同步已授权的原白板。Mac 0.4.54 新增按设备授权的「手机新建白板」。手机主动新建和已有本地白板首次合并仍需安卓接入，详见[协议](./docs/DEVICE-SYNC-v2.md)和[安卓对接说明](./docs/POCKET-ANDROID-HANDOFF.md)。main 的手机目录保留 0.3.0，最新原生客户端请使用上表所列分支。旧设备仍可使用「随手记收件箱」。
+同步整块原白板请使用「设备同步」。先绑定，随后按白板请求单次双向同步。接收方可以确认、稍后处理或拒绝。旧版收件箱继续保留。详见[协议](./docs/DEVICE-SYNC-v2.md)和[安卓说明](./pocket-android/README.md)。
 
 在白板内可以一次提出创建清单、勾选、局部划线和连到待办的方案，支持确认和撤销。多组横向分支可按顺序上下排列。AI 工作区支持跨板复制分支并保留内部连线、附件、清单与批注。详见[操作对照表](./docs/AI-CAPABILITIES.md)和[使用手册](./docs/USER_GUIDE.md)。
 

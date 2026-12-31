@@ -30,6 +30,7 @@ fun JSONObject.move(p:Spot) {
 fun JSONObject.wire():JSONObject {
     val wire = JSONObject()
     for (key in listOf("id","text","check","done","x","y","rev")) wire.put(key,get(key))
+    if(hasList) wire.put("checklist",JSONObject(getJSONObject("checklist").toString()))
     return wire
 }
 fun JSONObject.addEntries(text:String, task:Boolean, parent:String="", at:Spot?=null, photo:String?=null):JSONObject {
@@ -42,13 +43,18 @@ fun JSONObject.addEntries(text:String, task:Boolean, parent:String="", at:Spot?=
     val base = at ?: owner?.spot?.let { Spot(it.x+258f,it.y) } ?: Spot(36f,24f)
     // A user-selected spot wins over automatic packing. Align other new siblings in a free slot.
     val column = if(at!=null) emptyList() else
-        old.filter { abs(it.spot.x-base.x)<224 }.map { it.spot.y to if(it.photo!=null) 218f else 128f }.sortedBy { it.first }
+        old.filter { abs(it.spot.x-base.x)<224 }.map {
+            val photos=it.photoKeys.size
+            // The board caps each photo at 344 dp, with a 9 dp inter-image gap.
+            val step=if(photos==0)128f else 353f*photos+if(it.caption.isBlank())36f else 86f
+            it.spot.y to step
+        }.sortedBy { it.first }
     var y=base.y
     var cursor=0
     if(at==null && owner==null) y=maxOf(y,column.maxOfOrNull { it.first+it.second } ?: y)
     val start = items.length()
     for (line in lines) {
-        while(cursor<column.size && column[cursor].first<y+(if(photo!=null)218 else 116)) {
+        while(cursor<column.size && column[cursor].first<y+(if(photo!=null)439 else 116)) {
             val (top,step)=column[cursor]
             if(top+step>y) y=top+step
             cursor++
@@ -70,7 +76,16 @@ object Backup {
 
     fun encode(book:Book,withImages:Boolean=false):ByteArray {
         require(withImages || book.boards.photos().isEmpty())
-        val out=JSONObject().put("format",if(withImages) "ink.pocket.notes/2" else FORMAT).put("boards",book.boards).toString().toByteArray()
+        val format=if(book.boards.rows().any { b->b.entries.any { it.styled || it.has("documents") || it.has("morePhotos") } }) "ink.pocket.notes/4"
+            else if(book.boards.rows().any { b->b.entries.any { it.hasList } }) "ink.pocket.notes/3"
+            else if(withImages) "ink.pocket.notes/2" else FORMAT
+        val export=if(book.data.has("deviceLinks")) JSONArray(book.boards.toString()).also { boards->
+            for(b in boards.rows())for(n in b.entries) {
+                n.remove("reminder")
+                n.remove("managedImage")
+            }
+        } else book.boards
+        val out=JSONObject().put("format",format).put("boards",export).toString().toByteArray()
         require(out.size<=LIMIT) { "文件超过 32 MiB" }
         return out
     }
@@ -85,6 +100,10 @@ object Backup {
             output.write(buffer,0,n)
         }
         val raw=Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(output.toByteArray())).toString()
+        val obj=strictJson(raw,12)
+        return decoded(obj,withImages)
+    }
+    fun strictJson(raw:String,maxDepth:Int):JSONObject {
         // Bound nesting before invoking Android's recursive JSON parser.
         var depth=0
         var quoted=false
@@ -94,7 +113,7 @@ object Backup {
             if(quoted && c=='\\') { escape=true; continue }
             if(c=='"') { quoted=!quoted; continue }
             if(!quoted) when(c) {
-                '{','[' -> require(++depth<=12)
+                '{','[' -> require(++depth<=maxDepth)
                 '}',']' -> require(--depth>=0)
                 '\'','/','#' -> error("不是标准 JSON")
             }
@@ -103,8 +122,13 @@ object Backup {
         val parser=org.json.JSONTokener(raw)
         val obj=parser.nextValue() as JSONObject
         require(parser.nextClean()=='\u0000')
-        if(withImages) require(obj.optString("format")=="ink.pocket.notes/2")
-        else require(obj.optString("format")==FORMAT || (!obj.has("format") && obj.has("ack")))
+        return obj
+    }
+    private fun decoded(obj:JSONObject,withImages:Boolean):JSONArray {
+        if(obj.optString("format") !in setOf("ink.pocket.notes/3","ink.pocket.notes/4")) {
+            if(withImages) require(obj.optString("format")=="ink.pocket.notes/2")
+            else require(obj.optString("format")==FORMAT || (!obj.has("format") && obj.has("ack")))
+        }
         val boards=obj.getJSONArray("boards")
         checkBoards(boards)
         if(!withImages) require(boards.photos().isEmpty())
@@ -126,8 +150,10 @@ object Backup {
             val parents=HashMap<String,String>()
             for(n in b.entries) {
                 checkRow(n)
+                if(n.hasList) n.verifyList()
+                n.verifyExtras()
                 if(n.has("photo")) require(n.get("photo") is String && PhotoArchive.isKey(n.getString("photo")))
-                require(n.get("text") is String && (n.caption.isNotBlank() || n.photo!=null) && n.caption.toByteArray().size<=65536)
+                require(n.get("text") is String && (n.caption.isNotBlank() || n.photoKeys.isNotEmpty() || n.documents.isNotEmpty()) && n.caption.toByteArray().size<=1024*1024)
                 require(n.get("check") is Boolean && n.get("done") is Boolean && (!n.done || n.task))
                 require(!n.has("parent") || n.get("parent") is String)
                 require(n.has("top")==n.has("left"))
@@ -179,9 +205,13 @@ object Backup {
             val newIds=rows.associate { it.uid to UUID.randomUUID().toString() }
             for(row in rows) {
                 val clone=row.wire().put("rev",1).put("id",newIds.getValue(row.uid))
+                if(row.hasList) clone.put("checklist",row.listRows().map { it.copy(id=UUID.randomUUID().toString()) }.listData())
                 if(row.parentId.isNotEmpty()) clone.put("parent",newIds.getValue(row.parentId))
                 if(row.has("left")) clone.move(row.spot)
+                if(row.optBoolean("pinned")) clone.put("pinned",true)
                 row.photo?.let { clone.put("photo",it) }
+                row.styleInto(clone)
+                for(k in listOf("morePhotos","documents")) if(row.has(k))clone.put(k,row.get(k))
                 dest.getJSONArray("items").put(clone)
             }
             result.put(dest)

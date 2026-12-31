@@ -11,31 +11,85 @@ import kotlin.math.abs
 class Outline(
     c:Context, val board:JSONObject, var parentKey:String,
     val edit:(JSONObject)->Unit, val toggle:(JSONObject)->Unit, val remove:(JSONObject)->Unit,
+    private val trail:Trail,private val tick:(JSONObject,String)->Unit,
+    private val events:Map<String,List<Event>>,private val remind:(JSONObject,Event?)->Unit,
     val changed:(String)->Unit
 ):FrameLayout(c) {
+    private val keepOrder=board.has("connections")
     private val items=board.entries
     private val byId=items.associateBy { it.uid }
     private val children=items.groupBy { it.parentId }
-    private val pages=mutableMapOf<String,Pair<Int,Int>>()
     private var list:ListView?=null
+    // One immutable render owns at most the current page and two neighbours.
+    private val cache=linkedMapOf<String,View>()
+    private lateinit var current:View
     private var incoming:View?=null
+    private var tracker:VelocityTracker?=null
+    private val config=ViewConfiguration.get(c)
+    private val warm=Runnable {
+        if(isAttachedToWindow && !settling && direction==0 && width>0) {
+            val neighbour=byId[parentKey]?.parentId ?: children[parentKey].orEmpty()
+                .asReversed().firstOrNull { !children[it.uid].isNullOrEmpty() }?.uid
+            if(neighbour!=null && !cache.containsKey(neighbour)) obtain(neighbour)
+        }
+    }
     private var next=""
     private var startX=0f
     private var startY=0f
     private var downId:String?=null
     private var direction=0
+    private var dragOffset=0f
+    private var dragPosted=false
+    private val drawDrag=Runnable {
+        dragPosted=false
+        if(direction!=0 && !settling) positionPages(dragOffset)
+    }
+    private fun positionPages(offset:Float) {
+        current.translationX=-offset*direction
+        incoming?.translationX=(width-offset)*direction
+    }
+    private fun stopTracking() {
+        if(dragPosted) removeCallbacks(drawDrag)
+        dragPosted=false
+    }
     private var vertical=false
     private var settling=false
     private val slop=ViewConfiguration.get(c).scaledTouchSlop
     init {
         if(parentKey !in byId) parentKey=""
-        addView(page(parentKey))
+        current=obtain(parentKey)
         attachList()
     }
     private fun attachList() {
-        list=getChildAt(0).findViewWithTag("entries")
+        current.visibility=VISIBLE
+        current.importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        list=current.findViewWithTag("entries")
+        removeCallbacks(warm)
+        postDelayed(warm,320)
     }
-    fun remember() = list?.let { it.firstVisiblePosition to (it.getChildAt(0)?.top ?: 0) }
+    private fun obtain(key:String):View {
+        val view=cache.remove(key) ?: page(key).also {
+            it.visibility=INVISIBLE
+            it.importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            addView(it,LayoutParams(-1,-1))
+        }
+        cache[key]=view
+        if(cache.size>3) {
+            val stale=cache.keys.first { it!=key && it!=parentKey }
+            removeView(cache.remove(stale))
+        }
+        return view
+    }
+    fun remember():Pair<Int,Int>? {
+        val feed=list ?: return null
+        val top=feed.getChildAt(0) ?: return null
+        val index=feed.firstVisiblePosition
+        val id=(feed.getItemAtPosition(index) as? JSONObject)?.uid ?: return null
+        // With clipToPadding=false, setSelectionFromTop uses the view edge.
+        val offset=top.top
+        trail.put(parentKey,id,offset)
+        return index to offset
+    }
     fun restore(saved:Pair<Int,Int>?) { if(saved!=null) list?.setSelectionFromTop(saved.first,saved.second) }
     fun accent(id:String) {
         val row=list?.findViewWithTag<View>(id) ?: return
@@ -53,14 +107,20 @@ class Outline(
         val host=context
         val outer=host.panel()
         val owner=byId[key]
-        val rows=children[key].orEmpty().asReversed()
+        val rows=children[key].orEmpty().let { if(keepOrder)it else it.asReversed() }
         if(owner!=null) {
             val crumb=host.panel(true)
-            crumb.cell(host.icon(Mark.Back,green,18),32,44)
+            var depth=1
+            var ancestor=owner.parentId
+            while(ancestor.isNotEmpty() && depth<items.size) {
+                ancestor=byId[ancestor]?.parentId ?: break
+                depth++
+            }
+            crumb.cell(host.icon(Mark.Back,green,18),36,48)
             crumb.addView(host.txt(owner.display.lineSequence().first(),16,green,true).short(),stretch())
-            crumb.addView(host.txt("${rows.size} 条",13,muted).apply { pad(12,4) })
+            crumb.addView(host.txt("第 $depth 层",13,green).apply { pad(12,4) })
             crumb.touch(mint,15) { back() }
-            crumb.contentDescription="返回上一级，当前为 "+owner.display.take(60)
+            crumb.contentDescription="返回上一级，第 $depth 层，当前为 "+owner.display.take(60)
             outer.addView(crumb,LinearLayout.LayoutParams(-1,-2).apply {
                 setMargins(host.dp(17),host.dp(5),host.dp(17),host.dp(6))
             })
@@ -83,19 +143,18 @@ class Outline(
                     override fun getView(i:Int,reuse:View?,group:ViewGroup):View {
                         val n=rows[i]
                         val row=(reuse as? EntryRow) ?: EntryRow(host)
-                        if(row.tag!=n.uid) {
-                            row.animate().cancel()
-                            row.scaleX=1f; row.scaleY=1f; row.alpha=1f
-                        }
+                        if(row.tag==n.uid) return row
+                        row.animate().cancel()
+                        row.scaleX=1f; row.scaleY=1f; row.alpha=1f
                         row.setOnLongClickListener { remove(n); true }
-                        row.bind(n, children[n.uid]?.size ?: 0,edit,toggle) { go(n.uid,1) }
+                        row.bind(n, children[n.uid]?.size ?: 0,edit,toggle,tick,events[n.uid],remind) { go(n.uid,1) }
                         row.tag=n.uid
                         return row
                     }
                 }
             }
             outer.addView(feed,LinearLayout.LayoutParams(-1,0,1f))
-            pages[key]?.let { feed.setSelectionFromTop(it.first,it.second) }
+            trail.anchor(key,rows)?.let { feed.setSelectionFromTop(it.first,it.second) }
         }
         return outer
     }
@@ -103,34 +162,70 @@ class Outline(
         if(settling || direction!=0) return
         next=key
         direction=sign
-        remember()?.let { pages[parentKey]=it }
-        incoming=page(next).also { it.translationX=sign*width.toFloat(); addView(it) }
+        remember()
+        removeCallbacks(warm)
+        incoming=obtain(next).apply {
+            translationX=sign*this@Outline.width.toFloat()
+            visibility=VISIBLE
+        }
     }
+    val atRest get()=direction==0 && !settling
     private fun go(key:String,sign:Int) {
         if(direction!=0 || settling) return
         begin(key,sign)
         settle(true)
     }
-    private fun settle(commit:Boolean) {
-        val newPage=incoming ?: return
+    private fun settle(commit:Boolean,speed:Float=0f) {
+        stopTracking()
+        val target=incoming ?: return
+        val old=current
         settling=true
-        val old=getChildAt(0)
         val dx=direction*width.toFloat()
-        val ms=motion(if(commit) 250 else 170)
-        old.animate().translationX(if(commit) -dx else 0f).alpha(if(commit) .5f else 1f)
-            .setDuration(ms).setInterpolator(easing).start()
-        newPage.animate().translationX(if(commit) 0f else dx).setDuration(ms)
-            .setInterpolator(easing).withEndAction {
+        val remain=if(commit)abs(target.translationX) else abs(old.translationX)
+        // Carry the release velocity into the curve, then ease to a stop at the page edge.
+        val toward=(if(commit)speed else -speed).coerceAtLeast(0f)
+        val travel=remain/width.coerceAtLeast(1)
+        val duration=minOf(308f*kotlin.math.sqrt(travel),2100f*remain/toward.coerceAtLeast(1f))
+        val ms=motion(duration.toLong().coerceIn(105L,308L))
+        val slope=(toward*ms/1000f/remain.coerceAtLeast(1f)).coerceIn(.1f,2.9f)
+        val curve=android.view.animation.PathInterpolator(.25f,.25f*slope,.32f,1f)
+        old.animate().translationX(if(commit)-dx else 0f).setDuration(ms).setInterpolator(curve).start()
+        target.animate().translationX(if(commit)0f else dx).setDuration(ms)
+            .setInterpolator(curve).withEndAction {
+                val hidden=if(commit)old else target
+                hidden.visibility=INVISIBLE
+                hidden.importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                 if(commit) {
-                    removeView(old)
+                    current=target
                     parentKey=next
                     attachList()
                     if(isAttachedToWindow) changed(next)
-                } else removeView(newPage)
+                }
                 direction=0
                 incoming=null
                 settling=false
             }.start()
+    }
+    override fun dispatchTouchEvent(event:MotionEvent):Boolean {
+        val action=event.actionMasked
+        if(action==MotionEvent.ACTION_DOWN) {
+            tracker?.recycle()
+            tracker=VelocityTracker.obtain()
+        }
+        tracker?.addMovement(event)
+        val handled=super.dispatchTouchEvent(event)
+        if(action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_CANCEL) {
+            tracker?.recycle()
+            tracker=null
+        }
+        return handled
+    }
+    override fun onDetachedFromWindow() {
+        stopTracking()
+        removeCallbacks(warm)
+        tracker?.recycle()
+        tracker=null
+        super.onDetachedFromWindow()
     }
     override fun onInterceptTouchEvent(e:MotionEvent):Boolean {
         if(settling) return true
@@ -149,7 +244,11 @@ class Outline(
                 if(!vertical && abs(dx)>slop && abs(dx)>dy*1.35f) {
                     if(dx<0) downId?.let { begin(it,1) }
                     else byId[parentKey]?.let { begin(it.parentId,-1) }
-                    return direction!=0
+                    if(direction!=0) {
+                        positionPages(abs(dx).coerceAtMost(width.toFloat()))
+                        requestUnbufferedDispatch(e)
+                        return true
+                    }
                 }
             }
         }
@@ -161,11 +260,20 @@ class Outline(
         val offset=((startX-e.x)*direction).coerceIn(0f,width.toFloat())
         when(e.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
-                getChildAt(0).translationX=-offset*direction
-                getChildAt(0).alpha=1-.45f*offset/width
-                incoming?.translationX=(width-offset)*direction
+                // Fold high-frequency input into one pair of translations per display frame.
+                dragOffset=offset
+                if(!dragPosted) {
+                    dragPosted=true
+                    postOnAnimation(drawDrag)
+                }
             }
-            MotionEvent.ACTION_UP -> settle(offset>width*.25f || (offset>context.dp(38) && e.eventTime-e.downTime<270))
+            MotionEvent.ACTION_UP -> {
+                positionPages(offset)
+                tracker?.computeCurrentVelocity(1000,config.scaledMaximumFlingVelocity.toFloat())
+                val speed=(tracker?.xVelocity ?: 0f)*-direction
+                val flick=context.dp(640)
+                settle(speed > -flick && (offset>width*.26f || (offset>context.dp(30) && speed>flick)),speed)
+            }
             MotionEvent.ACTION_CANCEL -> settle(false)
         }
         return true
@@ -173,53 +281,60 @@ class Outline(
 }
 
 private class EntryRow(c:Context):LinearLayout(c) {
-    val symbol=c.icon(Mark.Note)
-    val body=c.txt("",17).short(5)
-    private val preview=c.thumb()
-    val step=c.panel(true)
-    val count=c.txt("",13,green,true)
     init {
-        gravity=Gravity.CENTER_VERTICAL
-        orientation=HORIZONTAL
+        orientation=VERTICAL
         pad(6,8)
-        minimumHeight=c.dp(74)
-        cell(symbol,44,48)
-        body.pad(4,6)
-        body.setLineSpacing(c.dp(4).toFloat(),1f)
-        addView(body,stretch())
-        cell(preview,78,66)
-        step.gravity=Gravity.CENTER
-        step.minimumWidth=c.dp(46)
-        step.minimumHeight=c.dp(48)
-        step.addView(count)
-        step.cell(c.icon(Mark.Next,muted,16),20)
-        addView(step)
+        minimumHeight=c.dp(72)
+        gravity=Gravity.CENTER_VERTICAL
         elevation=c.resources.displayMetrics.density*.7f
     }
-    fun bind(n:JSONObject,children:Int,edit:(JSONObject)->Unit,toggle:(JSONObject)->Unit,open:()->Unit) {
-        touch(white,20) { edit(n) }
+    fun bind(n:JSONObject,children:Int,edit:(JSONObject)->Unit,toggle:(JSONObject)->Unit,
+             tick:(JSONObject,String)->Unit,events:List<Event>?,remind:(JSONObject,Event?)->Unit,open:()->Unit) {
+        removeAllViews()
+        val look=n.look()
+        touch(look.background,20) { edit(n) }
         val key=n.photo
-        preview.visibility=if(key==null) View.GONE else View.VISIBLE
-        if(key!=null) {
-            Photos.show(preview,key)
-            preview.setOnClickListener { context.previewPhoto(key) }
-            preview.setOnLongClickListener { performLongClick() }
-        } else {
-            preview.tag=null
-            preview.setImageDrawable(null)
-            preview.setOnClickListener(null)
-        }
-        body.text=n.display
-        body.setTextColor(if(n.done) muted else ink)
-        body.paint.isStrikeThruText=n.done
-        symbol.mark=when { n.done->Mark.Check; n.task->Mark.Circle; n.photo!=null->Mark.Photo; else->Mark.Note }
-        symbol.tint=if(n.task && !n.done) amber else green
-        symbol.invalidate()
-        symbol.contentDescription=if(n.task) (if(n.done)"取消完成" else "完成待办") else null
+        if(look.label.isNotEmpty()) addView(context.tagLabel(look),LayoutParams(-2,-2).apply {
+            setMargins(context.dp(10),context.dp(4),context.dp(8),context.dp(4))
+        })
+        val heading=context.panel(true)
+        val title=RichTitle(context,n.display,look,n.task,n.done,n.hasList)
+        val symbol=context.icon(when { n.hasList->Mark.Checklist; n.done->Mark.Check; n.task->Mark.Circle; key!=null->Mark.Photo; else->Mark.Note },
+            if(n.task && !n.done && look.bg.isEmpty()) amber else look.accent)
+        symbol.contentDescription=if(n.task)(if(n.done)"取消完成" else "完成待办") else if(n.hasList)"编辑清单" else null
         symbol.touch { if(n.task) toggle(n) else edit(n) }
-        count.text=if(children>0) children.toString() else ""
+        symbol.setOnLongClickListener { performLongClick() }
+        if(!n.task)heading.cell(symbol)
+        val wrapped=if(n.task)context.taskHeading(title,symbol) else title
+        heading.addView(wrapped,stretch().apply {
+            setMargins(context.dp(if(n.task)9 else 4),context.dp(7),context.dp(4),context.dp(7))
+        })
+        if(n.caption.length>36 || n.caption.contains('\n')) heading.gravity=Gravity.TOP
+        val step=context.panel(true)
+        step.minimumWidth=context.dp(48)
+        step.gravity=Gravity.CENTER
+        if(children>0) step.addView(context.txt(children.toString(),13,look.accent,true))
+        step.cell(context.icon(Mark.Next,if(look.bg.isEmpty())muted else look.accent,16),20)
         step.contentDescription="进入子层，$children 条"
         step.touch { open() }
+        heading.addView(step,LayoutParams(-2,context.dp(48)))
+        addView(heading)
+        if(n.hasList) {
+            val list=context.linesPanel(n.listRows(),look,events,{ remind(n,it) }) { tick(n,it) }
+            list.pad(14,4)
+            for(i in 1 until list.childCount) list.getChildAt(i).setOnLongClickListener { performLongClick() }
+            addView(list)
+        }
+        val event=events?.firstOrNull { it.row.isEmpty() }
+        if(event!=null) addView(context.eventLabel(event) { remind(n,event) },LayoutParams(-1,-2).apply {
+            setMargins(context.dp(11),context.dp(4),context.dp(11),context.dp(4))
+        })
+        addDocuments(n,look)
+        for(photo in n.photoKeys) {
+            val preview=context.picture(photo)
+            preview.setOnLongClickListener { performLongClick() }
+            addView(preview,LayoutParams(-1,-2).apply { setMargins(context.dp(8),0,context.dp(8),context.dp(6)) })
+        }
     }
 }
 

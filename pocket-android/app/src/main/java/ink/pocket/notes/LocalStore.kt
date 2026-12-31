@@ -5,21 +5,25 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.AtomicFile
-import androidx.lifecycle.AndroidViewModel
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
 
 /** Serialize disk access across activity recreations. Mutable JSON belongs to the main thread. */
-class LocalStore(app:Application): AndroidViewModel(app) {
+class LocalStore private constructor(app:Application) {
+    internal val sync=DeviceSync(app,this)
     companion object {
+        // Main activity and background jobs must use the same journal and disk queue.
+        private var instance:LocalStore?=null
+        fun shared(app:Application)=instance ?: LocalStore(app).also { instance=it }
         private val disk=Executors.newSingleThreadExecutor()
     }
     private val main=Handler(Looper.getMainLooper())
     private val resolver=app.contentResolver
     private val file=AtomicFile(File(app.filesDir,"notes.json"))
     val photos=Photos(app)
+    private val scratch=app.cacheDir
     private var committed=emptySet<String>()
     var onPicked:((String?)->Unit)?=null
     private var result:String?=null
@@ -67,10 +71,12 @@ class LocalStore(app:Application): AndroidViewModel(app) {
                 data=book
                 ready=true
                 onLoad?.invoke()
+                sync.loaded()
             }
         }
     }
-    fun save(after:((Boolean)->Unit)?=null) {
+    fun save(device:Boolean=false,after:((Boolean)->Unit)?=null) {
+        if(!device)sync.changed()
         val snapshot=requireNotNull(data).data.toString()
         val current=requireNotNull(data).allPhotos()
         val token=++revision
@@ -129,7 +135,9 @@ class LocalStore(app:Application): AndroidViewModel(app) {
             val staged=mutableSetOf<String>()
             val boards=runCatching {
                 requireNotNull(resolver.openInputStream(uri)).use { input ->
-                    Backup.copies(PhotoArchive.read(input) { key,bytes ->
+                    Backup.copies(PhotoArchive.read(input,{ zip,first->
+                        MacPackage.read(zip,first,scratch) { file->photos.normalize(file).also { staged.add(it) } }
+                    }) { key,bytes ->
                         photos.stage(key,bytes)
                         staged.add(key)
                     })

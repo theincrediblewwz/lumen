@@ -16,7 +16,7 @@ import androidx.core.graphics.PathParser
 import kotlin.math.roundToInt
 
 val ink=0xff1c332f.toInt()
-val muted=0xff61756e.toInt()
+val muted=0xff566b64.toInt()
 val green=0xff126959.toInt()
 val mint=0xffdcefe6.toInt()
 val danger=0xffb33830.toInt()
@@ -62,13 +62,20 @@ fun LinearLayout.gap(n:Int) {
     if(orientation==LinearLayout.HORIZONTAL) addView(Space(context),context.dp(n),1)
     else addView(Space(context),1,context.dp(n))
 }
-fun LinearLayout.cell(v:View,w:Int=46,h:Int=w) { addView(v,context.dp(w),context.dp(h)) }
+fun LinearLayout.cell(v:View,w:Int=48,h:Int=w) { addView(v,context.dp(w),context.dp(h)) }
 
 enum class Mark(val d:String) {
+    Locate("M12 2V6 M12 18V22 M2 12H6 M18 12H22 M12 4A8 8 0 1 1 11.99 4 M12 10A2 2 0 1 1 11.99 10Z"),
+    Sync("M3 10A9 9 0 0 1 18 6L21 9 M21 4V9H16 M21 14A9 9 0 0 1 6 18L3 15 M3 20V15H8"),
+    Bell("M5 10C5 1 19 1 19 10V13L21 17H3L5 13Z M9 20Q12 23 15 20 M12 2V3"),
+    Clock("M12 2A10 10 0 1 1 11.99 2 M12 6V12L16 14"),
+    Calendar("M5 5H19Q21 5 21 7V19Q21 21 19 21H5Q3 21 3 19V7Q3 5 5 5Z M7 3V7 M17 3V7 M3 10H21 M8 15H12"),
     Photo("M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3Z M3 17L9 11L14 16L17 13L21 17 M16 7A1.5 1.5 0 1 1 15.99 7"),
     Trash("M3 6H21 M9 6V3H15V6 M6 6L7 21H17L18 6 M10 10V17 M14 10V17"),
     Restore("M4 4V10H10 M4 10A8.5 8.5 0 1 1 5 17 M12 8V13L15 15"),
     Logo("M5 16L15 6L18 9L8 19L4 20Z M17 4L18.5 2.5L21.5 5.5L20 7 M13 19H21"),
+    ChevronUp("M5 15L12 8L19 15"),
+    ChevronDown("M5 9L12 16L19 9"),
     Down("M7 10L12 15L17 10"),
     Next("M9 6L15 12L9 18"),
     Back("M15 6L9 12L15 18"),
@@ -77,12 +84,18 @@ enum class Mark(val d:String) {
     List("M4 6H5 M4 12H5 M4 18H5 M9 6H20 M9 12H20 M9 18H20"),
     Board("M3 4H11V13H3Z M15 4H21V9H15Z M3 17H11V20H3Z M15 13H21V20H15Z"),
     Note("M5 5Q5 3 7 3H17Q19 3 19 5V15L13 21H7Q5 21 5 19Z M13 21V15H19 M9 8H15 M9 11.5H13"),
+    Checklist("M3 6L5 8L9 3 M12 6H21 M3 13L5 15L9 10 M12 13H21 M4 20H7 M12 20H21"),
     Task("M20 12V18Q20 21 17 21H6Q3 21 3 18V7Q3 4 6 4H15 M8 11L12 15L21 5"),
     Circle("M12 3A9 9 0 1 1 11.99 3"),
     Check("M5 12L10 17L19 7"),
     Up("M12 20V4M5 11L12 4L19 11"),
     Plus("M12 4V20 M4 12H20"),
     Close("M6 6L18 18 M6 18L18 6"),
+    Copy("M9 9H20V21H9ZM5 15H3V3H14V5"),
+    Style("M4 18L10 5L16 18 M6 14H14 M17 6H21 M19 4V8 M3 21H21"),
+    Full("M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15"),
+    Shrink("M9 3V9H3 M15 3V9H21 M21 15H15V21 M3 15H9V21"),
+    Resize("M4 10V4H10 M14 4H20V10 M20 14V20H14 M10 20H4V14 M8 16L16 8"),
     Fit("M9 4H4V9 M15 4H20V9 M4 15V20H9 M15 20H20V15 M9 9H15V15H9Z"),
     Branch("M5 4V14Q5 18 9 18H19 M5 8H19 M16 5L19 8L16 11 M16 15L19 18L16 21"),
     Save("M4 14V19Q4 21 6 21H18Q20 21 20 19V14 M12 3V15 M7 10L12 15L17 10"),
@@ -119,7 +132,7 @@ fun Context.pill(text:String,primary:Boolean=true,click:()->Unit)=txt(text,16,if
 }
 
 /** Shared rounded action sheet. The title and all actions remain reachable with a small keyboard viewport. */
-class Sheet(val host:Activity, title:String):Dialog(host) {
+class Sheet(val host:Activity, title:String,footer:View?=null):Dialog(host) {
     val body=host.panel()
     init {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -131,11 +144,16 @@ class Sheet(val host:Activity, title:String):Dialog(host) {
         }
         body.pad(18,15)
         val heading=host.panel(true)
-        heading.addView(host.txt(title,20,ink,true).apply { pad(7,4) },stretch())
+        heading.addView(host.txt(title,20,ink,true).apply { pad(7,4);androidx.core.view.ViewCompat.setAccessibilityHeading(this,true) },stretch())
         heading.cell(host.action(Mark.Close,"关闭",muted,19) { dismiss() })
         body.addView(heading)
         body.gap(8)
-        setContentView(scroll)
+        if(footer==null) setContentView(scroll)
+        else setContentView(host.panel().apply {
+            background=host.round(white,27)
+            addView(scroll,LinearLayout.LayoutParams(-1,-2,1f))
+            addView(footer)
+        })
         setCanceledOnTouchOutside(true)
         window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
@@ -154,7 +172,7 @@ class Sheet(val host:Activity, title:String):Dialog(host) {
         row.cell(host.icon(mark,if(destructive)danger else green,21),30)
         row.gap(10)
         val labels=host.panel()
-        labels.addView(host.txt(title,16,if(destructive)danger else if(active)green else ink,true).short(2))
+        labels.addView(host.txt(title,16,if(destructive)danger else if(active)green else ink,true))
         if(subtitle.isNotEmpty()) labels.addView(host.txt(subtitle,13,muted))
         row.addView(labels,stretch())
         row.cell(host.icon(if(active)Mark.Check else Mark.Next,if(active)green else muted,17),26)

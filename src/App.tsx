@@ -1,3 +1,4 @@
+import {lazy,Suspense} from 'react';
 import {DeviceCenter, startDeviceSync} from './components/DeviceCenter';
 import {DeviceRequests} from './components/DeviceRequests';
 import {PocketInbox} from './components/PocketInbox';
@@ -5,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import {
   Archive, ArchiveRestore, BookOpen, CodeXml, FileInput, FileOutput, FileText,
   FolderOutput, History, Image as ImageIcon, Inbox, Keyboard, MessagesSquare, Minimize2,
-  Network, Package, PackageOpen, Search, Settings as SettingsIcon, Shapes, Sparkles, Unplug,
+  Network, Send, Package, PackageOpen, Search, Settings as SettingsIcon, Shapes, Sparkles, Unplug,
 } from 'lucide-react';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { api, pickStorageDir, rememberBoardRevision, type AppInfo, type BoardEdge, type BoardFile, type BoardMeta, type BoardNode, type MarkdownBridgeIncoming, type ProjectMeta } from './api';
@@ -87,6 +88,8 @@ async function svgToPngBase64(svg: string): Promise<string> {
     URL.revokeObjectURL(url);
   }
 }
+
+const DesktopRelay = lazy(()=>import('./relay/DesktopRelay'));
 
 export default function App() {
   const [phase, setPhase] = useState<Phase>('loading');
@@ -244,6 +247,15 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [snapshotOpen, setSnapshotOpen] = useState(false);
   const [importTarget,setImportTarget]=useState<{projectId:string;boardId?:string;boardName?:string}>();
+  const [relayOpen,setRelayOpen]=useState(false);
+  const [relayCode,setRelayCode]=useState('');
+  const [relayReady,setRelayReady]=useState(()=>!!localStorage.getItem('lumen.relay.paired'));
+  useEffect(()=>{
+    if(phase!=='ready'||relayReady||!('__TAURI_INTERNALS__' in window))return;
+    void import('@tauri-apps/api/core').then(({invoke})=>invoke<string|null>('relay_bootstrap')).then(code=>{
+      if(code){setRelayCode(code);setRelayReady(true);setRelayOpen(true)}
+    }).catch(()=>{});
+  },[phase,relayReady]);
   const [deviceView,setDeviceView]=useState<'center'|'inbox'|null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const editRef = useRef<HTMLInputElement>(null);
@@ -1124,6 +1136,7 @@ export default function App() {
         if (knowledgeOpen) leaveKnowledge();
         else { setKnowledgeTarget({}); setKnowledgeOpen(true); }
       } },
+      { type: 'item', icon: Send, label: '随手记快传…', onClick: () => {setRelayReady(true);setRelayOpen(true)} },
       { type: 'item', icon: Inbox, label: '设备同步…', onClick: () => {
         void flushBoards().then(() => setDeviceView('center')).catch(error => setError(String(error)));
       } },
@@ -1436,6 +1449,7 @@ export default function App() {
         onRestored={(board) => {pendingBoards.current.delete(board.id);setActiveBoard(board);setBoardGeneration(n=>n+1);}}
       />
       {phase==='ready'&&canvasScope&&<DeviceRequests key={canvasScope} scope={canvasScope} flush={flushBoards}/>}
+      {phase==='ready'&&relayReady&&<Suspense fallback={null}><DesktopRelay initialCode={relayCode} visible={relayOpen} close={()=>setRelayOpen(false)} board={activeBoard}/></Suspense>}
       {deviceView==='center'&&<DeviceCenter key={'device-center-'+canvasScope} scope={canvasScope} close={()=>setDeviceView(null)} inbox={()=>setDeviceView('inbox')}/>}
       {deviceView==='inbox'&&<PocketInbox scope={canvasScope} close={()=>setDeviceView(null)} refresh={async()=>{
         const catalog=await readCatalog();acceptCatalog(catalog)

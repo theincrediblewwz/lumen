@@ -22,6 +22,9 @@ export default defineConfig({
     // Hyper-V / WSL 的动态端口保留段排除，Node 会报 EACCES。
     port: 5173,
     strictPort: true,
+    // Never serve local deployment files via the desktop development server.
+    fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/.private/**',
+      '**/.cloudflare/**', '**/.wrangler/**', '**/.dev.vars*', '**/credentials-local/**'] },
     host: host || false,
     hmr: host ? { protocol: 'ws', host, port: 5174 } : undefined,
     watch: { ignored: ['**/src-tauri/**'] },

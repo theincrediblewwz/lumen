@@ -1,0 +1,162 @@
+import {useCallback,useEffect,useRef,useState} from 'react';
+import {access,claimProof,normalizeCode,organize,pairing,parcel,readRows,unlock,type Parcel,type Note} from './protocol';
+
+export interface Session {site:string; seed:string; device:string}
+export interface Host {
+  site:string;
+  native?:boolean;
+  load():Promise<Session|null>;
+  save(value:Session|null):Promise<void>;
+  copy(text:string):Promise<void>;
+  request(site:string,path:string,token:string,data?:object):Promise<{status:number;body:any}>;
+}
+export function useRelay(host:Host,initialCode:string) {
+  const [session,setSession]=useState<Session|null>(null);
+  const [loading,setLoading]=useState(true);
+  const [busy,setBusy]=useState(false);
+  const [online,setOnline]=useState(false);
+  const [auto,setAuto]=useState(()=>localStorage.getItem('lumen.autoCopy')!=='off');
+  const [notes,setNotes]=useState<Note[]>([]);
+  const [error,setError]=useState('');
+  const [toast,setToast]=useState('');
+  const [missed,setMissed]=useState<Note[]>([]);
+  const manual=missed.length?organize(missed.map(n=>n.text)):'';
+  const previous=useRef<Note[]>([]);
+  const version=useRef(-1);
+  const refresh=useRef(()=>{});
+  const enabled=useRef(auto);
+  const current=useRef<Session|null>(null);
+  const pending=useRef<{plain:string;packet:Parcel}>();
+  const timer=useRef<number>();
+  const notice=useCallback((s:string)=>{
+    setToast(s); clearTimeout(timer.current);
+    timer.current=window.setTimeout(()=>setToast(''),2800);
+  },[]);
+  function changeAuto(value:boolean) {
+    enabled.current=value; setAuto(value);localStorage.setItem('lumen.autoCopy',value?'on':'off');
+  }
+  async function request(s:Session,path:string,data?:object) {
+    const response=await host.request(s.site,path,s.seed?await access(s.seed):'',data).catch(()=>{throw Error('连接中断，请检查网络后重试')});
+    if (response.status>=300) throw Error(({
+      401:'设备未获授权，请重新连接',404:'连接码已失效，请生成新码',410:'这条快传已被删除',
+      409:'编号冲突，请刷新后再试',413:'内容较长，请分批发送',507:'收件箱已满，请先清理已复制的记录',
+    } as Record<number,string>)[response.status]||'暂时无法完成，稍后重试');
+    return response.body;
+  }
+  async function connect(value:string) {
+    if(busy) return;
+    setBusy(true);setError('');
+    try {
+      const link=value.trim().startsWith('https://')?new URL(value.trim()):null;
+      const site=link?.origin||host.site;
+      if(!site || (host.site && host.site!==site)) throw Error('请粘贴此收件箱的连接链接');
+      const code=normalizeCode(link?new URLSearchParams(link.hash.slice(1)).get('pair')||'':value);
+      const next={site,device:crypto.randomUUID(),seed:''};
+      const response=await request(next,'claim',{proof:await claimProof(code)});
+      next.seed=await unlock(code,response.box);
+      await host.save(next); setSession(next);
+    } catch(e) {setError((e as Error).message||'连接失败');}
+    finally {setBusy(false);}
+  }
+  useEffect(()=>{
+    let live=true;
+    host.load().then(async saved=>{
+      if (!live) return;
+      if(saved) setSession(saved);
+      else if(initialCode) await connect(initialCode);
+    }).catch(()=>setError('读取设备凭据失败，请重新打开')).finally(()=>{if(live)setLoading(false)});
+    return ()=>{live=false;clearTimeout(timer.current)};
+  },[host]);
+  async function copy(items:Note[],s=session) {
+    if(!items.length||!s||s!==current.current) return;
+    const text=organize(items.map(n=>n.text));
+    if(!host.native&&!document.hasFocus()) {setMissed(items);return}
+    try {await host.copy(text);}
+    catch { setMissed(items);return false; }
+    setMissed([]);notice(items.length>1?'已按顺序复制 '+items.length+' 条':'已复制到剪贴板');
+    try {
+      await request(s,'copied',{ids:items.map(n=>n.id)});
+      refresh.current();
+    } catch {notice('已复制，云端标记暂未更新');}
+    return true;
+  }
+  useEffect(()=>{
+    if(!session) return;
+    const s=session;
+    current.current=s;
+    let live=true,running=false,again=false,failures=0,timeout=0;
+    const cursorKey='lumen.cursor.'+s.device;
+    const read=async()=>{
+      clearTimeout(timeout);
+      if(!live || (!host.native && document.hidden)) return;
+      if(running) {again=true;return;}
+      running=true;
+      try {
+        const page=await request(s,'notes?v='+version.current);
+        if(page && live){
+          const rows=await readRows(s.seed,page.notes,previous.current);
+          if(!live) return;
+          const cursor=localStorage.getItem(cursorKey);
+          const sequence=Math.max(Number(cursor||0),rows[0]?.seq||0);
+          const incoming=rows.filter(row=>row.seq>Number(cursor)&&row.from!==s.device);
+          localStorage.setItem(cursorKey,String(sequence));
+          setMissed(old=>old.length?old.filter(n=>rows.some(row=>row.id===n.id)):old);
+          version.current=page.version;previous.current=rows;setNotes(rows);
+          if(cursor!==null&&incoming.length&&enabled.current) {
+            // An offline backlog must not be pasted without review.
+            if(incoming.length===1) void copy(incoming,s);
+            else notice('收到 '+incoming.length+' 条，使用多选可合并复制');
+          }
+        }
+        failures=0; if(live) setOnline(true);
+      } catch { failures++;if(live)setOnline(false); }
+      finally {
+        running=false;
+        if(live) timeout=window.setTimeout(read,again?50:Math.min(60000,4000*2**Math.min(failures,4)));
+        again=false;
+      }
+    };
+    refresh.current=read;void read();
+    window.addEventListener('online',read);document.addEventListener('visibilitychange',read);
+    return ()=>{live=false;clearTimeout(timeout);refresh.current=()=>{};current.current=null;
+      window.removeEventListener('online',read);document.removeEventListener('visibilitychange',read)};
+  },[session,host]);
+  useEffect(()=>{
+    if(host.native||!missed.length||!auto)return;
+    const retry=()=>{if(document.hasFocus()&&!document.hidden) void copy(missed)};
+    window.addEventListener('focus',retry);
+    return ()=>window.removeEventListener('focus',retry);
+  },[missed,auto,host]);
+  async function send(parts:string[]) {
+    if(!session||busy) return false;
+    setBusy(true); setError('');
+    try {
+      const plain=JSON.stringify(parts);
+      if(pending.current?.plain!==plain) pending.current={plain,packet:await parcel(session.seed,session.device,parts)};
+      await request(session,'notes',pending.current.packet);
+      pending.current=undefined;refresh.current();notice('已发送');return true;
+    } catch(e) {setError((e as Error).message);return false;}
+    finally {setBusy(false);}
+  }
+  async function remove(ids:string[]) {
+    if(!session||!ids.length)return;
+    await request(session,'delete',{ids});
+    setMissed([]);refresh.current();notice('已从收件箱删除');
+  }
+  async function invite() {
+    if(!session) throw Error('请先连接');
+    const {code,proof,box}=await pairing(session.seed);
+    await request(session,'pair',{proof,box});
+    if(current.current!==session) throw Error('设备已断开');
+    return {code,link:session.site+'/#pair='+code,
+      cancel:()=>request(session,'cancel',{proof}).catch(()=>{})};
+  }
+  async function disconnect() {
+    await host.save(null);
+    if(session) localStorage.removeItem('lumen.cursor.'+session.device);
+    pending.current=undefined;version.current=-1;previous.current=[];
+    setNotes([]);setSession(null);setOnline(false);setError('');setMissed([]);
+  }
+  return {online,session,loading,auto,busy,notes,error,toast,manual,changeAuto,notice,connect,copy,
+    send,remove,invite,disconnect,retryCopy:()=>copy(missed),clearManual:()=>setMissed([]),reload:()=>refresh.current()};
+}
