@@ -10,6 +10,7 @@ import './desktopRelay.css';
 import type {BoardFile} from '../api';
 
 const desktop:Host={
+  previousSite:import.meta.env.VITE_LUMEN_PREVIOUS_RELAY||'',
   site:import.meta.env.VITE_LUMEN_RELAY||'',
   native:true,
   async load(){

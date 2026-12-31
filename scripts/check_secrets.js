@@ -135,7 +135,9 @@ function readTracked(file) {
 function scanText(file, text, problems, lineFilter) {
   const lines = text.split(/\r?\n/);
   lines.forEach((raw, i) => {
-    const line = raw.replace(/^(\+|-)/, '');
+    // Windows Common Controls v6 has a fixed, public assembly identifier.
+    // Ignore that exact XML attribute only, still checking the rest of its line.
+    const line = raw.replace(/^(\+|-)/, '').replaceAll('publicKeyToken="6595b64144ccf1df"', '');
     if (lineFilter && !lineFilter(raw)) return;
     for (const p of PATTERNS) {
       if (p.re.test(line)) {

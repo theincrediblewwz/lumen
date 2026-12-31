@@ -1,13 +1,14 @@
 {
-  "source_commit": "963520bef506c7dce59fdb04d5876e1a4525f6c7",
+  "source_commit": "c79476536d6cbb60ba7dab340db503d65bb9650c",
   "export_date": "2026-12-31",
   "versions": {
-    "desktop": "0.4.60",
+    "desktop": "0.4.61",
     "android": "2.1.0-preview.9",
     "android_version_code": 24,
     "pocket_android": "0.11.1",
     "pocket_android_version_code": 12,
-    "lumen_cloud": "0.1.1"
+    "lumen_cloud": "0.1.2",
+    "windows_receiver": "0.1.0"
   },
   "tracked_source_mapping": [
     {

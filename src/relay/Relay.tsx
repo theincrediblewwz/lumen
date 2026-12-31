@@ -193,8 +193,9 @@ export function Relay({host,Frame,initialCode='',visible,close,sources,sender}:P
             <p>用手机扫码，或在另一台设备输入连接码。<br/>单次有效，剩余 {seconds} 秒。</p>
             <button className="lr-primary" onClick={()=>void run(async()=>{await host.copy(invite.link);r.notice('已复制一次性链接')})}><Copy size={16}/>复制连接链接</button>
           </>:<button className="lr-primary" disabled={working} onClick={()=>void run(generate)}><QrCode/>生成连接码</button>}
-          <button className="lr-address" title="复制网页地址" onClick={()=>void run(async()=>{await host.copy(r.session!.site);r.notice('已复制网页地址')})}>{r.session?.site}<Copy size={14}/></button>
-          <label><input type="checkbox" checked={r.auto} onChange={e=>r.changeAuto(e.target.checked)}/>收到新快传时自动复制</label>
+          <button className="lr-address" title="复制网页地址" onClick={()=>void run(async()=>{await host.copy(r.shareSite);r.notice('已复制网页地址')})}>{r.shareSite}<Copy size={14}/></button>
+          <label><input type="checkbox" checked={r.auto} onChange={e=>r.changeAuto(e.target.checked)}/>{host.native?'收到新快传时自动复制':'网页在前台时自动复制'}</label>
+          {!host.native&&/Win/i.test(navigator.platform)&&<p>使用 Windows 托盘接收器时，可以关掉网页，在其他应用里直接按 Ctrl + V。</p>}
           <button className="lr-muted" onClick={()=>{expire();setSheet('forget')}}>断开本机</button>
         </>:sheet==='compose'&&host.native?
           <form className="lr-composer" onSubmit={e=>{e.preventDefault();if(draft.trim()) void send([draft],true)}}>

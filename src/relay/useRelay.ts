@@ -4,12 +4,19 @@ import {access,claimProof,normalizeCode,organize,pairing,parcel,readRows,unlock,
 export interface Session {site:string; seed:string; device:string}
 export interface Host {
   site:string;
+  previousSite?:string;
   native?:boolean;
   load():Promise<Session|null>;
   save(value:Session|null):Promise<void>;
   copy(text:string):Promise<void>;
   request(site:string,path:string,token:string,data?:object):Promise<{status:number;body:any}>;
 }
+// Only the configured old inbox may advertise the short address. Keep the
+// actual transport bound to the saved origin, including in the native bridge.
+export function inviteOrigin(host:Pick<Host,'site'|'previousSite'>,site:string) {
+  return site && host.site && site===host.previousSite ? host.site : site;
+}
+
 export function useRelay(host:Host,initialCode:string) {
   const [session,setSession]=useState<Session|null>(null);
   const [loading,setLoading]=useState(true);
@@ -49,7 +56,7 @@ export function useRelay(host:Host,initialCode:string) {
     try {
       const link=value.trim().startsWith('https://')?new URL(value.trim()):null;
       const site=link?.origin||host.site;
-      if(!site || (host.site && host.site!==site)) throw Error('请粘贴此收件箱的连接链接');
+      if(!site || (host.site && host.site!==inviteOrigin(host,site))) throw Error('请粘贴此收件箱的连接链接');
       const code=normalizeCode(link?new URLSearchParams(link.hash.slice(1)).get('pair')||'':value);
       const next={site,device:crypto.randomUUID(),seed:''};
       const response=await request(next,'claim',{proof:await claimProof(code)});
@@ -149,12 +156,13 @@ export function useRelay(host:Host,initialCode:string) {
     await request(session,'delete',{ids});
     setMissed([]);refresh.current();notice('已从收件箱删除');
   }
+  const shareSite=inviteOrigin(host,session?.site||'');
   async function invite() {
     if(!session) throw Error('请先连接');
     const {code,proof,box}=await pairing(session.seed);
     await request(session,'pair',{proof,box});
     if(current.current!==session) throw Error('设备已断开');
-    return {code,link:session.site+'/#pair='+code,
+    return {code,link:shareSite+'/#pair='+code,
       cancel:()=>request(session,'cancel',{proof}).catch(()=>{})};
   }
   async function disconnect() {
@@ -163,6 +171,6 @@ export function useRelay(host:Host,initialCode:string) {
     pending.current=undefined;version.current=-1;previous.current=[];
     setNotes([]);setSession(null);setOnline(false);setError('');setMissed([]);
   }
-  return {online,session,loading,auto,busy,notes,error,toast,manual,changeAuto,notice,connect,copy,
+  return {online,session,shareSite,loading,auto,busy,notes,error,toast,manual,changeAuto,notice,connect,copy,
     send,remove,invite,disconnect,retryCopy:()=>copy(missed),clearManual:()=>setMissed([]),reload:()=>refresh.current()};
 }
