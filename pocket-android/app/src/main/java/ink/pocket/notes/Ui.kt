@@ -132,14 +132,14 @@ fun Context.pill(text:String,primary:Boolean=true,click:()->Unit)=txt(text,16,if
 }
 
 /** Shared rounded action sheet. The title and all actions remain reachable with a small keyboard viewport. */
-class Sheet(val host:Activity, title:String,footer:View?=null):Dialog(host) {
+class Sheet(val host:Activity, title:String,footer:View?=null,scrollBody:Boolean=true):Dialog(host) {
     val body=host.panel()
     init {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         val scroll=ScrollView(host).apply {
             isFillViewport=false
             isVerticalScrollBarEnabled=false
-            addView(body)
+            if(scrollBody)addView(body)
             background=host.round(white,27)
         }
         body.pad(18,15)
@@ -151,7 +151,7 @@ class Sheet(val host:Activity, title:String,footer:View?=null):Dialog(host) {
         if(footer==null) setContentView(scroll)
         else setContentView(host.panel().apply {
             background=host.round(white,27)
-            addView(scroll,LinearLayout.LayoutParams(-1,-2,1f))
+            addView(if(scrollBody)scroll else body,LinearLayout.LayoutParams(-1,-2,1f))
             addView(footer)
         })
         setCanceledOnTouchOutside(true)

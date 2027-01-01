@@ -9,6 +9,22 @@ data class Draft(val id:String="",val parentId:String="",val at:Spot?=null,
     val task:Boolean=false,val photo:String?=null,val key:String=if(id.isEmpty()) UUID.randomUUID().toString() else id,
     val lines:List<LineItem>?=null)
 
+/** Saving a kind change is one revision of the same node, even with no text edits. */
+internal fun JSONObject.applyDraft(d:Draft,text:String) {
+    val convert=d.lines==null && !hasList && task!=d.task
+    if(!convert && caption==text && photo==d.photo)return
+    if(convert) {
+        put("check",d.task)
+        put("done",false)
+    }
+    if(caption!=text) put("text",text)
+    if(photo!=d.photo) {
+        if(d.photo==null) { remove("photo");put("photoRemoved",true) }
+        else { put("photo",d.photo); remove("photoRemoved") }
+    }
+    bump()
+}
+
 data class SavedDraft(val boardId:String,val draft:Draft,val text:String) {
     fun json()=JSONObject().apply {
         put("key",draft.key); put("board",boardId); put("edit",draft.id)

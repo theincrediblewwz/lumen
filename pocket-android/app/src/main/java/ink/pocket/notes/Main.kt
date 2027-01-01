@@ -12,6 +12,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts.*
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.view.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -74,7 +75,7 @@ class Main:ComponentActivity() {
         }
     }
     private var relayScan=false
-    private val relay by lazy { Relay(this,{relayScan=true;scan()}){board.entries} }
+    private val relay by lazy { Relay(this,{relayScan=true;scan()}){board.entries.let { if(board.has("connections")) it else it.asReversed() }} }
     private val hub by lazy {
         DeviceHub(this,store,{relay.home()},{relayScan=false;scan()},{ route->qrRoute=route;qrImage.launch(arrayOf("image/*")) }) { id->
             val pos=book.boards.rows().indexOfFirst { it.uid==id }
@@ -182,7 +183,7 @@ class Main:ComponentActivity() {
         store.onWrite={ ok->failure.visibility=if(ok) View.GONE else View.VISIBLE }
         stage=FrameLayout(this)
         root.addView(stage,LinearLayout.LayoutParams(-1,0,1f))
-        composer=Composer(this,::submit,::chooseImage,::draftActions,::persistDraft,::draftList) { parent -> openList(Draft(parentId=parent,lines=emptyList())) }
+        composer=Composer(this,::submit,::chooseImage,::draftActions,::persistDraft,::draftList,::defaultTask,{ !board.docBoard }) { parent -> openList(Draft(parentId=parent,lines=emptyList())) }
         root.addView(composer,LinearLayout.LayoutParams(-1,-2).apply { setMargins(dp(14),dp(9),dp(14),dp(10)) })
         insets()
         setContentView(root)
@@ -494,10 +495,10 @@ class Main:ComponentActivity() {
             (cached as? CanvasBoard ?: CanvasBoard(this,board,camera,::edit,::toggle,{ spot,owner,task ->
                 composer.allow { composer.start(Draft(parentId=owner?.uid ?: "",at=if(owner==null) spot else null,task=task)) }
             }, { point ->
-                composer.allow { composer.start(Draft(at=point),requestFocus=false); composer.pick() }
+                composer.allow { composer.start(Draft(at=point,task=defaultTask(false)),requestFocus=false); composer.pick() }
             },::removeFromRow, { book.markEdited(board.uid);store.save() },::tickLine,
                 { point,owner->composer.allow { openList(Draft(parentId=owner?.uid.orEmpty(),at=if(owner==null)point else null,lines=emptyList())) } },
-                geometry.orEmpty(),visibleEvents,::remind,::changeAppearance,{ node->composer.allow { relay.pick(node) } })).also { canvas=it;it.moving=moving;it.readingOnly=immersive }
+                geometry.orEmpty(),visibleEvents,::remind,::changeAppearance,{ node->composer.allow { relay.pick(node) } },::defaultTask)).also { canvas=it;it.moving=moving;it.readingOnly=immersive }
         } else {
             (cached as? Outline ?: Outline(this,board,level,::edit,::toggle,::rowActions,trail,::tickLine,visibleEvents,::remind) { parent ->
                 level=parent
@@ -598,14 +599,7 @@ class Main:ComponentActivity() {
         camera=canvas?.camera() ?: camera
         val previousRevision=edited?.optLong("rev")
         val item=if(edited==null) board.addEntries(text,d.task,d.parentId,d.at,d.photo)
-        else edited.apply {
-            if(caption!=text || photo!=d.photo) {
-                put("text",text)
-                if(photo!=null && d.photo==null) put("photoRemoved",true)
-                if(d.photo!=null) { put("photo",d.photo); remove("photoRemoved") } else remove("photo")
-                bump()
-            }
-        }
+        else edited.apply { applyDraft(d,text) }
         d.lines?.let { lines->
             if(item.listRows()!=lines) {
                 item.put("checklist",lines.listData())
@@ -655,7 +649,7 @@ class Main:ComponentActivity() {
         if(!canvasMode && level!=parent) { level=parent; render(focusId=d.id) }
         else if(canvasMode) canvas?.reveal(d.id)
         if(d.lines!=null) { openList(d,s.text);return }
-        composer.start(d,s.text,oldText=old?.caption.orEmpty(),oldPhoto=old?.photo)
+        composer.start(d,s.text,oldText=old?.caption.orEmpty(),oldPhoto=old?.photo,oldTask=old?.task ?: d.task)
     }
     private fun draftActions(d:Draft) {
         val n=board.entries.find { it.uid==d.id }
@@ -663,7 +657,7 @@ class Main:ComponentActivity() {
         Sheet(this,if(n==null)"草稿操作" else "记录操作").apply {
             item(Mark.Down,"收起输入","未完成的修改保留在本机") { composer.allow {} }
             if(n!=null) item(Mark.Bell,"设置提醒") { remind(n) }
-            if(n==null) item(if(d.task) Mark.Note else Mark.Task,if(d.task)"转为记录" else "转为待办") { composer.switchKind() }
+            if(!board.docBoard) item(if(d.task) Mark.Note else Mark.Task,if(d.task)"转为记录" else "转为待办") { composer.switchKind() }
             if(composer.dirty) item(Mark.Close,"放弃草稿","不会改动已保存的内容") {
                 Sheet(host,"放弃这次修改？").apply {
                     explain("这份草稿将被清除，已保存的内容不变。")
@@ -906,45 +900,74 @@ class Main:ComponentActivity() {
         val rows=book.boards.rows()
         val titles=rows.groupingBy { it.title }.eachCount()
         val host=this
-        Sheet(this,"我的白板").apply {
-            for((rank,i) in book.orderedBoards(index).withIndex()) {
-                val b=rows[i]
-                val time=book.edited(b.uid)
-                val same=titles[b.title]!!>1
-                val stamp=when {
-                    time>0 -> " · "+SimpleDateFormat("MM/dd HH:mm",Locale.US).format(Date(time))
-                    same -> " · 编号 ${i+1}"
-                    else -> ""
-                }
-                if(rank==1) {
-                    item(Mark.Plus,"新建白板") { nameBoard(false) }
-                    explain("最近使用")
-                }
-                val row=panel(true)
-                val labels=panel()
-                labels.addView(txt(b.title,16,if(i==index)green else ink,true).short())
-                val desc=(if(book.activeLink(b.uid)!=null) "同步 · " else "")+(if(i==index)"当前 · " else "")+"${b.entries.size} 条记录$stamp"
-                labels.addView(txt(desc,13,muted))
-                row.pad(8,5)
-                row.cell(icon(if(i==index)Mark.Check else Mark.Board,green,20),32,48)
-                row.gap(8)
-                row.addView(labels,stretch())
-                row.cell(action(Mark.More,"管理白板 · "+b.title,if(i==index)green else muted,20) {
-                    dismiss()
-                    Sheet(host,b.title).apply {
-                        val paired=book.activeLink(b.uid)!=null
-                        item(Mark.Sync,if(paired)"同步" else "绑定白板") { hub.board(b.uid) }
-                        if(!paired)item(Mark.Logo,"重命名白板") { nameBoard(true,i) }
-                        item(Mark.Trash,"删除白板",destructive=true) { removeBoard(i) }
-                    }.show()
-                })
-                row.touch(if(i==index) mint else android.graphics.Color.TRANSPARENT,16) {
-                    dismiss(); if(i!=index) { choose(i);store.save() }
-                }
-                body.addView(row)
+        val order=book.orderedBoards(index)
+        val footer=panel().apply { pad(18,12) }
+        val picker=Sheet(this,"全部白板 · ${rows.size}",footer,scrollBody=false)
+        footer.addView(pill("新建白板") { picker.dismiss();nameBoard(false) })
+        val date=SimpleDateFormat("MM/dd HH:mm",Locale.US)
+        fun manage(i:Int) {
+            val b=rows[i]
+            picker.dismiss()
+            Sheet(host,b.title).apply {
+                val paired=book.activeLink(b.uid)!=null
+                item(Mark.Sync,if(paired)"同步" else "绑定白板") { hub.board(b.uid) }
+                if(!paired)item(Mark.Logo,"重命名白板") { nameBoard(true,i) }
+                item(Mark.Trash,"删除白板",destructive=true) { removeBoard(i) }
+            }.show()
+        }
+        class BoardRow(c:android.content.Context):LinearLayout(c) {
+            private var position=0
+            private val symbol=host.icon(Mark.Board,green,20)
+            private val name=host.txt("",16,ink,true)
+            private val details=host.txt("",13,muted)
+            private val menu=host.action(Mark.More,"管理白板",muted,20) { manage(position) }
+            init {
+                gravity=Gravity.CENTER_VERTICAL
+                pad(8,6)
+                cell(symbol,32,48)
+                gap(8)
+                addView(host.panel().apply { addView(name);addView(details) },stretch())
+                cell(menu,48,48)
             }
-            if(rows.size==1) item(Mark.Plus,"新建白板") { nameBoard(false) }
-        }.show()
+            fun bind(i:Int) {
+                position=i
+                val b=rows[i]
+                val current=i==index
+                val time=book.edited(b.uid)
+                name.text=b.title
+                name.setTextColor(if(current)green else ink)
+                details.text=buildString {
+                    if(current)append("当前 · ")
+                    if(book.activeLink(b.uid)!=null)append("同步 · ")
+                    append("${b.getJSONArray("items").length()} 条记录")
+                    if(titles.getValue(b.title)>1)append(" · 编号 ${i+1}")
+                    if(time>0)append(" · "+date.format(Date(time)))
+                }
+                symbol.mark=if(current)Mark.Check else Mark.Board
+                symbol.invalidate()
+                menu.contentDescription="管理白板 · "+b.title
+                touch(if(current)mint else android.graphics.Color.TRANSPARENT,16) {
+                    picker.dismiss()
+                    if(i!=index) { choose(i);store.save() }
+                }
+            }
+        }
+        val list=ListView(this).apply {
+            divider=null
+            selector=android.graphics.Color.TRANSPARENT.toDrawable()
+            isVerticalScrollBarEnabled=true
+            isScrollbarFadingEnabled=false
+            adapter=object:BaseAdapter() {
+                override fun getCount()=order.size
+                override fun getItem(i:Int)=order[i]
+                override fun getItemId(i:Int)=order[i].toLong()
+                override fun getView(i:Int,reuse:View?,group:ViewGroup)=
+                    ((reuse as? BoardRow) ?: BoardRow(host)).apply { bind(order[i]) }
+            }
+        }
+        val height=minOf((resources.displayMetrics.heightPixels*.55f).toInt(),dp(66)*order.size)
+        picker.body.addView(list,LinearLayout.LayoutParams(-1,height,1f))
+        picker.show()
     }
     private fun nameBoard(rename:Boolean,which:Int=index) {
         val target=book.boards.getJSONObject(which)
@@ -977,6 +1000,48 @@ class Main:ComponentActivity() {
             field.postDelayed({ getSystemService(InputMethodManager::class.java).showSoftInput(field,0) },120)
         }
     }
+    private fun kindKey(child:Boolean)=if(child)"newChildTask" else "newRootTask"
+    private fun defaultTask(child:Boolean)=prefs.getBoolean(kindKey(child),true)
+    private fun kindLabel(child:Boolean)=if(defaultTask(child))"待办" else "记录"
+
+    private fun newEntrySettings() {
+        val host=this
+        Sheet(this,"新建设置").apply {
+            fun choice(label:String,child:Boolean) {
+                val row=host.panel(true).apply { pad(7,6) }
+                row.addView(host.txt(label,16,ink,true),stretch())
+                val buttons=host.panel(true).apply { pad(3);background=host.round(fog,25) }
+                val kinds=listOf(true,false)
+                fun refresh() {
+                    val selected=defaultTask(child)
+                    kinds.forEachIndexed { i,task->
+                        val button=buttons.getChildAt(i) as TextView
+                        button.isSelected=selected==task
+                        button.setTextColor(if(button.isSelected)white else green)
+                        button.touch(if(button.isSelected)green else fog,23) {
+                            prefs.edit().putBoolean(kindKey(child),task).apply()
+                            composer.refreshDefaults()
+                            refresh()
+                        }
+                    }
+                }
+                for(kind in listOf("待办","记录")) {
+                    buttons.addView(host.txt(kind,15,green,true).apply {
+                        gravity=Gravity.CENTER
+                        minHeight=host.dp(48)
+                        pad(16,6)
+                        contentDescription="$label · $kind"
+                    })
+                }
+                refresh()
+                row.addView(buttons)
+                body.addView(row)
+            }
+            choice("顶层",false)
+            choice("子项",true)
+            explain("编辑时也可点输入栏左侧图标切换类型。")
+        }.show()
+    }
     private fun more() {
         Sheet(this,"更多").apply {
             val binding=book.targetFor(board.uid)
@@ -989,18 +1054,20 @@ class Main:ComponentActivity() {
                     binding.offer(peer)?.let { "Mac · "+peer.boardLabel(it) } ?: "已绑定 Mac"
                 }
             }
+            item(Mark.Sync,"随手记快传","发送文字到电脑网页") { relay.home() }
             item(Mark.Sync,"同步与绑定",info) { hub.home(board.uid) }
             item(Mark.Bell,"我的提醒",reminders.summary()) { reminders.hub() }
             item(Mark.Restore,"回收站",if(book.bin.length()>0)"${book.bin.length()} 项可恢复" else "暂时为空") { recycleBin() }
             val last=prefs.getLong("exportedAt",0L)
             item(Mark.Folder,"本地存储与备份",if(last==0L) "查看位置、导出或导入" else
                 "上次导出 "+SimpleDateFormat("MM/dd HH:mm",Locale.US).format(Date(last))) { storage() }
+            item(Mark.Task,"新建设置","顶层 · ${kindLabel(false)}　子项 · ${kindLabel(true)}") { newEntrySettings() }
             item(Mark.Info,"手势说明") {
                 Sheet(this@Main,"使用随手记").apply {
                     explain("列表\n点记录在底部编辑。左滑一条记录或点右箭头进入它的下一层，右滑返回。")
                     explain("白板\n长按空白处新建，长按卡片添加子项。阅读模式可从卡片上平移。点右上角「阅读」切到「移动」后，可拖卡片调整位置。双指缩放。")
                     explain("清单\n点输入栏左侧的清单图标，或长按白板空白处新建。点事项勾选，点标题编辑，点每行右侧的更多补充时间和备注。")
-                    explain("输入\n直接写一笔，或点待办，每行一项。写新记录时点左侧图标切换类型。收起输入会保留未完成的草稿，点「…」可放弃。")
+                    explain("输入\n在「新建设置」中设置顶层和子项的默认类型。新建纯文字待办时每行一项。新建或编辑时点左侧图标切换记录和待办，保存后生效。收起输入会保留未完成的草稿，点「…」可放弃。")
                     explain("图片\n点输入栏图片键，每条可配一张。点输入栏缩略图可预览、换图或移除。长按白板空白处还可直接贴图。")
                     explain("删除\n长按记录，或打开编辑栏「…」。点左上白板名称，再点各板的「…」可改名或删除。删除后可撤销或从回收站恢复。")
                     explain("设备同步\n配对后，选择一块空白板接收内容。以后点同步交换两端改动，包含删除。长按列表记录可在白板定位。")

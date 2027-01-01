@@ -15,13 +15,17 @@ import androidx.core.view.WindowCompat
 /** The current destination stays pinned while the keyboard or the page moves. */
 class Composer(private val host:Activity, private val submit:(Draft,String)->Boolean,
     private val choose:()->Unit, private val options:(Draft)->Unit,
-    private val persist:(Draft,String,Boolean)->Unit, private val recover:()->Unit,private val newList:(String)->Unit
+    private val persist:(Draft,String,Boolean)->Unit, private val recover:()->Unit,
+    private val defaultTask:(Boolean)->Boolean,private val canConvert:()->Boolean,private val newList:(String)->Unit
 ):LinearLayout(host) {
     private val c=host
     private var draft=Draft()
     private var baseParent=""
     private var original=""
     private var initialImage:String?=null
+    private var initialTask=false
+    private val defaultKind get()=defaultTask(baseParent.isNotEmpty())
+    private fun newDraft(task:Boolean=defaultKind)=Draft(parentId=baseParent,task=task)
     private var pending=false
     private var active=false
     private var binding=false
@@ -36,6 +40,8 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
     private val field=EditText(c)
     private val type=c.icon(Mark.Logo,green,22)
     private val quick=c.panel(true)
+    private val quickIcon=c.icon(Mark.Note,green,18)
+    private val quickText=c.txt("",15,green,true)
     private val send=c.icon(Mark.Up,white,22)
     private val menu=c.action(Mark.More,"记录操作",muted,21) { if(!pending) options(draft) }
     private var compact=false
@@ -115,7 +121,8 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
     private var opening:android.animation.ValueAnimator?=null
     private var insetTop=0
     val hasDraft get()=active
-    val dirty get()=active && (field.text.toString()!=original || draft.photo!=initialImage)
+    val dirty get()=active && (field.text.toString()!=original || draft.photo!=initialImage ||
+        (draft.id.isNotEmpty() && draft.task!=initialTask))
     init {
         orientation=VERTICAL
         background=c.round(white,28)
@@ -160,7 +167,7 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
             isVerticalScrollBarEnabled=true
             gravity=Gravity.CENTER_VERTICAL
             setOnFocusChangeListener { _,focus ->
-                if(focus && !active && !binding) start(Draft(parentId=baseParent),requestFocus=false)
+                if(focus && !active && !binding) start(newDraft(),requestFocus=false)
             }
             doAfterTextChanged {
                 if(!binding && active) {
@@ -180,10 +187,10 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
         preview.importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO
         row.cell(holder,48)
         quick.pad(9,0)
-        quick.cell(c.icon(Mark.Task,green,18),21,48)
+        quick.cell(quickIcon,21,48)
         quick.gap(2)
-        quick.addView(c.txt("待办",15,green,true))
-        quick.touch(mint,24) { start(Draft(parentId=baseParent,task=true)) }
+        quick.addView(quickText)
+        quick.touch(mint,24) { start(newDraft(!defaultKind)) }
         row.addView(quick)
         row.cell(send,48)
         row.addView(jumps)
@@ -195,7 +202,7 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
         type.setOnClickListener {
             if(compact && active) toggleExpanded()
             else if(!active) newList(baseParent)
-            else if(draft.id.isEmpty()) switchKind()
+            else switchKind()
         }
         type.setOnLongClickListener { if(active) { options(draft);true } else false }
         update()
@@ -222,6 +229,7 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
         super.onDetachedFromWindow()
     }
     fun switchKind() {
+        if(!canConvert())return
         draft=draft.copy(task=!draft.task)
         update()
         scheduleSave()
@@ -277,6 +285,11 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
         field.gravity=if(expanded && !compact)Gravity.TOP or Gravity.START else Gravity.CENTER_VERTICAL
         shelf.visibility=if(!active && resumeLabel.isNotEmpty()) VISIBLE else GONE
         quick.visibility=if(active) GONE else VISIBLE
+        if(!active) {
+            quickIcon.mark=if(defaultKind)Mark.Note else Mark.Task
+            quickIcon.invalidate()
+            quickText.text=if(defaultKind)"记录" else "待办"
+        }
         send.visibility=if(active) VISIBLE else GONE
         caption.text=when {
             pending -> "正在处理图片…"
@@ -292,16 +305,18 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
         type.contentDescription=when {
             !active -> "新建清单"
             compact -> expand.contentDescription
-            editing -> caption.text
+            !canConvert() -> caption.text
             draft.task -> "切换为记录"
             else -> "切换为待办"
         }
-        type.isEnabled=!editing || compact
+        type.isEnabled=!active || compact || canConvert()
         type.invalidate()
+        val writingTask=if(active)draft.task else defaultKind
         field.hint=when {
             key!=null -> "添加说明…"
-            draft.task -> "待办事项"
-            (if(active)draft.parentId else baseParent).isNotEmpty() -> "添加子记录…"
+            (if(active)draft.parentId else baseParent).isNotEmpty() ->
+                if(writingTask)"添加子待办…" else "添加子记录…"
+            writingTask -> if(active)"待办事项" else "新建待办…"
             else -> "记一笔…"
         }
         send.mark=if(editing)Mark.Check else Mark.Up
@@ -323,7 +338,7 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
     }
     fun pick() {
         if(pending) return
-        if(!active) start(Draft(parentId=baseParent),requestFocus=false)
+        if(!active) start(newDraft(),requestFocus=false)
         choose()
     }
     fun loading() { pending=true; update() }
@@ -337,12 +352,14 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
         update()
         checkpoint()
     }
+    fun refreshDefaults() { if(!active) update() }
     fun target(parent:String) { baseParent=parent; if(!active) update() }
     fun start(value:Draft,text:String="",requestFocus:Boolean=true,
-              oldText:String=text,oldPhoto:String?=value.photo) {
+              oldText:String=text,oldPhoto:String?=value.photo,oldTask:Boolean=value.task) {
         binding=true
         draft=value
         initialImage=oldPhoto
+        initialTask=oldTask
         original=oldText
         active=true
         field.setText(text)
@@ -402,6 +419,7 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
         if(!active) return
         out.putString("draft",SavedDraft("",draft,field.text.toString()).json().toString())
         out.putString("initialImage",initialImage)
+        out.putBoolean("initialTask",initialTask)
         out.putString("original",original)
         out.putBoolean("typing",field.hasFocus() && androidx.core.view.ViewCompat.getRootWindowInsets(this)
             ?.isVisible(WindowInsetsCompat.Type.ime())==true)
@@ -414,7 +432,8 @@ class Composer(private val host:Activity, private val submit:(Draft,String)->Boo
         val saved=state.getString("draft")?.let {
             runCatching { SavedDraft.read(org.json.JSONObject(it)) }.getOrNull()
         } ?: return
-        start(saved.draft,saved.text,state.getBoolean("typing"),state.getString("original",""),state.getString("initialImage"))
+        start(saved.draft,saved.text,state.getBoolean("typing"),state.getString("original",""),state.getString("initialImage"),
+            state.getBoolean("initialTask",saved.draft.task))
         expanded=state.getBoolean("expanded")
         field.setSelection(state.getInt("cursorStart",field.length()).coerceIn(0,field.length()),
             state.getInt("cursorEnd",field.length()).coerceIn(0,field.length()))

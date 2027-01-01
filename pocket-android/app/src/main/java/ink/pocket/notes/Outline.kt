@@ -372,9 +372,9 @@ fun Context.empty(nested:Boolean)=panel().apply {
         }
     },142,116)
     gap(4)
-    addView(txt(if(nested)"添加第一条子记录" else "从一笔开始",19,ink,true).apply { gravity=Gravity.CENTER })
+    addView(txt(if(nested)"添加第一个子项" else "从一笔开始",19,ink,true).apply { gravity=Gravity.CENTER })
     gap(5)
-    addView(txt(if(nested)"在下方输入，右滑回到上一层" else "在下方记一笔，或切换到待办",14,muted).apply { gravity=Gravity.CENTER })
+    addView(txt(if(nested)"在下方输入，右滑回到上一层" else "在下方输入，点左侧图标切换类型",14,muted).apply { gravity=Gravity.CENTER })
     addOnLayoutChangeListener { _,_,t,_,b,_,_,_,_ ->
         val compact=b-t<dp(240)
         getChildAt(0).visibility=if(compact) View.GONE else View.VISIBLE

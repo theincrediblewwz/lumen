@@ -82,6 +82,20 @@ class DeviceTest {
         assertThrows(Exception::class.java) { DeviceRound(l,files,quiet).exchange(offer().put("grant","new"),a){} }
         assertThrows(Exception::class.java) { DeviceRound(l,files,quiet).exchange(offer().put("available",false),a){} }
     }
+    @Test fun kindEditSendsOnlyTheChangedFlagOnTheBoundNode() {
+        val (link,board)=replica()
+        val n=board.entries.first()
+        val p=DeviceProjection(link,files,quiet)
+        n.applyDraft(Draft(n.uid,task=true),n.caption)
+        val change=p.changes(board).single()
+        assertEquals("a",change.uid)
+        assertEquals(2,change.getInt("base"))
+        val patch=change.getJSONObject("set")
+        assertEquals(setOf("check"),patch.keys().asSequence().toSet())
+        assertTrue(patch.getBoolean("check"))
+        n.applyDraft(Draft(n.uid,task=false),n.caption)
+        assertTrue(p.changes(board).isEmpty())
+    }
     @Test fun partialEditsPreserveUnsupportedFieldsAndNullableStyle() {
         val (l,b)=replica()
         val first=b.entries.first()

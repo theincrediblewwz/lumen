@@ -2,15 +2,28 @@ plugins {
     id 'com.android.application' version '8.11.0'
     id 'org.jetbrains.kotlin.android' version '2.1.20'
 }
+// Public origin only. Generic builds let the user enter a workers.dev site.
+def relaySite = providers.environmentVariable('POCKET_RELAY_SITE').orElse('').get()
+if (relaySite && !(relaySite ==~ /https:\/\/[a-z0-9-]{1,63}\.[a-z0-9-]{1,63}\.workers\.dev/)) {
+    throw new GradleException('Invalid POCKET_RELAY_SITE origin')
+}
+def relayAlternate = providers.environmentVariable('POCKET_RELAY_ALTERNATE').orElse('').get()
+if (relayAlternate && (!relaySite || !(relayAlternate ==~ /https:\/\/[a-z0-9-]{1,63}\.[a-z0-9-]{1,63}\.workers\.dev/) ||
+        relayAlternate.substring(relayAlternate.indexOf('.')) != relaySite.substring(relaySite.indexOf('.')))) {
+    throw new GradleException('Alternate must use the same workers.dev account')
+}
 android {
+    buildFeatures { buildConfig true }
     namespace 'ink.pocket.notes'
     compileSdk 36
     defaultConfig {
         applicationId 'ink.pocket.notes'
         minSdk 24
         targetSdk 36
-        versionCode 13
-        versionName '0.11.2'
+        versionCode 17
+        versionName '0.14.0'
+        buildConfigField 'String', 'RELAY_SITE', '"' + relaySite + '"'
+        buildConfigField 'String', 'RELAY_ALTERNATE', '"' + relayAlternate + '"'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

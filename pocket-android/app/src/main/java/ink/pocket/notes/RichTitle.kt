@@ -10,6 +10,7 @@ import android.util.LruCache
 import android.view.*
 import android.webkit.*
 import android.widget.*
+import androidx.core.view.doOnLayout
 import org.json.JSONObject
 import java.util.Locale
 
@@ -32,7 +33,23 @@ private val syntax=Regex("""[\\$*#~^_\x60<>\[\]|=≤≥≠]|(?m)^\s*(?:\d+[.)]|[
 internal data class Request(val text:String,val px:Float,val family:String,val color:Int,
                             val task:Boolean,val done:Boolean,val width:Int)
 
-internal data class Raster(val pixels:Bitmap,val height:Int)
+internal class Raster(val pixels:Bitmap,val height:Int) {
+    // Views share a weak handle. Only the bounded cache owns the rendered pixels.
+    val handle=java.lang.ref.WeakReference(pixels)
+}
+
+private fun Bitmap.hasPaintedTail(em:Float):Boolean {
+    val rows=minOf(height,maxOf(1,(em*1.6f).toInt()))
+    val strip=IntArray(width*minOf(8,rows))
+    var bottom=height
+    while(bottom>height-rows) {
+        val count=minOf(8,bottom-(height-rows))
+        bottom-=count
+        getPixels(strip,0,width,0,bottom,width,count)
+        for(i in 0 until count*width)if(strip[i] ushr 24 != 0)return true
+    }
+    return false
+}
 
 /** Plain notes stay native. Rich titles use the desktop parser, one offline compositor per activity. */
 @SuppressLint("AppCompatCustomView")
@@ -58,9 +75,10 @@ class RichTitle(c:Context,private val raw:String,private val look:NodeLook,priva
         if(task) minHeight=c.dp(30)
         if(Build.VERSION.SDK_INT>=29) breakStrategy=android.graphics.text.LineBreaker.BREAK_STRATEGY_BALANCED
     }
+    private fun specFor(pxWidth:Int)=Request(raw,textSize,look.family,currentTextColor,task,done,pxWidth)
     private val submit=Runnable {
         if(isAttachedToWindow && width>0 && rich) {
-            val spec=Request(raw,textSize,look.family,currentTextColor,task,done,width)
+            val spec=specFor(width)
             request=spec
             submitted=true
             renderer?.enqueue(this,spec)
@@ -77,7 +95,7 @@ class RichTitle(c:Context,private val raw:String,private val look:NodeLook,priva
     }
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
         super.onSizeChanged(w,h,oldw,oldh)
-        if(rich && w!=oldw) {
+        if(rich && w!=oldw && request?.width!=w) {
             request=null
             raster=null
             rasterHeight=0
@@ -88,19 +106,36 @@ class RichTitle(c:Context,private val raw:String,private val look:NodeLook,priva
     }
     override fun onMeasure(w:Int,h:Int) {
         super.onMeasure(w,h)
-        if(rasterHeight>0 && request?.width==measuredWidth)
+        // Recycled list rows and reopened boards can use the final height on the first
+        // frame. Never enqueue off-screen board nodes just because they were measured.
+        if(rich && measuredWidth>0 && request?.width!=measuredWidth) {
+            val spec=specFor(measuredWidth)
+            renderer?.cached(spec)?.let {
+                request=spec
+                raster=it.handle
+                rasterHeight=it.height
+                submitted=false
+            }
+        }
+        if(raster?.get()!=null && request?.width==measuredWidth)
             setMeasuredDimension(measuredWidth,resolveSize(maxOf(minHeight,rasterHeight),h))
     }
     internal fun display(spec:Request,b:Raster) {
         if(request!=spec || width!=spec.width || !isAttachedToWindow)return
-        raster=java.lang.ref.WeakReference(b.pixels)
+        val resize=raster?.get()==null || rasterHeight!=b.height
+        raster=b.handle
+        rasterHeight=b.height
         submitted=false
-        if(rasterHeight!=b.height) { rasterHeight=b.height;requestLayout() }
+        if(resize) requestLayout()
         invalidate()
     }
     override fun onDraw(canvas:Canvas) {
         val bitmap=raster?.get()
         if(bitmap==null || request?.width!=width) {
+            if(bitmap==null && rasterHeight!=0) {
+                rasterHeight=0
+                requestLayout()
+            }
             super.onDraw(canvas)
             // A board can hold thousands of nodes. Only enqueue visible text.
             if(rich && !submitted && width>0) {
@@ -125,6 +160,7 @@ class NodeRenderer(private val activity:Main) {
     private var working=false
     private var sequence=0L
     fun forget(label:RichTitle) { queue.remove(label) }
+    internal fun cached(spec:Request):Raster?=cache.get(spec)
     internal fun enqueue(label:RichTitle,spec:Request) {
         cache.get(spec)?.let { label.display(spec,it);return }
         if(stopped || spec.width !in 16..6144)return
@@ -184,33 +220,45 @@ class NodeRenderer(private val activity:Main) {
             if(cached!=null) { label.display(spec,cached);continue }
             working=true
             val seq=++sequence
+            lateinit var timeout:Runnable
             fun finish() {
                 if(seq!=sequence)return
+                w.removeCallbacks(timeout)
                 sequence++
                 working=false
                 w.post { dispatch() }
             }
-            val timeout=Runnable { finish() }
+            timeout=Runnable { finish() }
             w.postDelayed(timeout,4500)
-            fun capture(h:Int) {
-                if(h !in 2..48000) { finish();return }
-                w.layoutParams=FrameLayout.LayoutParams(spec.width,h)
-                w.postOnAnimation {
-                    if(seq!=sequence)return@postOnAnimation
+            // A frame callback alone can precede layout. Wait for the requested viewport
+            // in both passes, then wait for Chromium to paint that exact size.
+            fun afterResize(height:Int,ready:()->Unit) {
+                w.layoutParams=FrameLayout.LayoutParams(spec.width,height)
+                w.doOnLayout {
+                    if(seq!=sequence)return@doOnLayout
                     w.postVisualStateCallback(seq,object:WebView.VisualStateCallback() {
                         override fun onComplete(id:Long) {
                             if(seq!=sequence)return
-                            val scale=minOf(1f,8190f/h,kotlin.math.sqrt(2400000f/spec.width/h))
-                            val bitmap=Bitmap.createBitmap(maxOf(1,(spec.width*scale).toInt()),
-                                maxOf(1,(h*scale).toInt()),Bitmap.Config.ARGB_8888)
-                            w.draw(Canvas(bitmap).apply { scale(scale,scale) })
-                            val picture=Raster(bitmap,h)
-                            cache.put(spec,picture)
-                            label.display(spec,picture)
-                            w.removeCallbacks(timeout)
-                            finish()
+                            if(w.width==spec.width && w.height==height)ready() else finish()
                         }
                     })
+                }
+            }
+            fun capture(h:Int) {
+                if(h !in 2..48000) { finish();return }
+                afterResize(h) {
+                    val scale=minOf(1f,8190f/h,kotlin.math.sqrt(2400000f/spec.width/h))
+                    val bitmap=Bitmap.createBitmap(maxOf(1,(spec.width*scale).toInt()),
+                        maxOf(1,(h*scale).toInt()),Bitmap.Config.ARGB_8888)
+                    w.draw(Canvas(bitmap).apply { scale(scale,scale) })
+                    // Some WebViews only draw the top tiles. A blank tail must never
+                    // replace the complete native text or poison subsequent cache hits.
+                    if(bitmap.hasPaintedTail(spec.px*scale)) {
+                        val picture=Raster(bitmap,h)
+                        cache.put(spec,picture)
+                        label.display(spec,picture)
+                    }
+                    finish()
                 }
             }
             fun waitForFonts() {
@@ -222,19 +270,12 @@ class NodeRenderer(private val activity:Main) {
                     }
                 }
             }
-            w.layoutParams=FrameLayout.LayoutParams(spec.width,activity.dp(96))
             val data=JSONObject().put("text",spec.text).put("family",spec.family)
                 .put("size",(spec.px/w.resources.displayMetrics.density).toDouble())
                 .put("task",spec.task).put("done",spec.done)
                 .put("color",String.format(Locale.US,"#%06x",spec.color and 0xffffff))
-            w.postOnAnimation {
-                if(seq!=sequence)return@postOnAnimation
-                w.postVisualStateCallback(seq,object:WebView.VisualStateCallback() {
-                    override fun onComplete(id:Long) {
-                        if(seq!=sequence)return
-                        w.evaluateJavascript("window.prepare("+seq+","+data+");void 0") { waitForFonts() }
-                    }
-                })
+            afterResize(activity.dp(96)) {
+                w.evaluateJavascript("window.prepare("+seq+","+data+");void 0") { waitForFonts() }
             }
             return
         }

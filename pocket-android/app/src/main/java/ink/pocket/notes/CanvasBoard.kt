@@ -20,7 +20,8 @@ class CanvasBoard(
     private val moved:()->Unit, private val tick:(JSONObject,String)->Unit,
     private val newList:(Spot,JSONObject?)->Unit,private val previous:Map<String,CardBox>,
     private val events:Map<String,List<Event>>,private val remind:(JSONObject,Event?)->Unit,
-    private val style:(JSONObject)->Unit,private val relay:(JSONObject)->Unit
+    private val style:(JSONObject)->Unit,private val relay:(JSONObject)->Unit,
+    private val defaultTask:(Boolean)->Boolean
 ):FrameLayout(c) {
     private val density=resources.displayMetrics.density
     private val cells=board.entries.associate { it.uid to Node(it) }
@@ -386,7 +387,8 @@ class CanvasBoard(
             popup=null
             if(isAttachedToWindow) glow(n,marker)
         }
-        fun option(text:String,task:Boolean)=context.pill(text,!task) {
+        val preferTask=defaultTask(n!=null)
+        fun option(text:String,task:Boolean)=context.pill(text,task==preferTask) {
             menu.dismiss()
             create(at,n?.item,task)
         }
