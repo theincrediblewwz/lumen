@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
-import {access,checkDigits,grantCode,pinHash,requestKey,shortPin,claimProof,organize,pairing,parcel,readRows,unlock,type Parcel,type Note} from './protocol';
+import {access,checkDigits,grantCode,pinHash,requestKey,shortPin,claimProof,noteBatch,organize,pairing,parcel,readRows,unlock,type Parcel,type Note,type Outline} from './protocol';
 
 export interface Session {site:string; seed:string; device:string}
 export interface Host {
@@ -29,7 +29,8 @@ export function useRelay(host:Host,initialCode:string) {
   const [error,setError]=useState('');
   const [toast,setToast]=useState('');
   const [missed,setMissed]=useState<Note[]>([]);
-  const manual=missed.length?organize(missed.map(n=>n.text)):'';
+  const copyText=(items:Note[])=>organize(host.native?noteBatch(items).parts:items.map(n=>n.text));
+  const manual=missed.length?copyText(missed):'';
   const previous=useRef<Note[]>([]);
   const version=useRef(-1);
   const refresh=useRef(()=>{});
@@ -104,7 +105,7 @@ export function useRelay(host:Host,initialCode:string) {
   },[host]);
   async function copy(items:Note[],s=session) {
     if(!items.length||!s||s!==current.current) return;
-    const text=organize(items.map(n=>n.text));
+    const text=copyText(items);
     if(!host.native&&!document.hasFocus()) {setMissed(items);return}
     try {await host.copy(text);}
     catch { setMissed(items);return false; }
@@ -165,12 +166,12 @@ export function useRelay(host:Host,initialCode:string) {
     window.addEventListener('focus',retry);
     return ()=>window.removeEventListener('focus',retry);
   },[missed,auto,host]);
-  async function send(parts:string[]) {
+  async function send(parts:string[],outline?:Outline) {
     if(!host.native||!session||busy) return false;
     setBusy(true); setError('');
     try {
-      const plain=JSON.stringify(parts);
-      if(pending.current?.plain!==plain) pending.current={plain,packet:await parcel(session.seed,session.device,parts)};
+      const plain=JSON.stringify([parts,outline]);
+      if(pending.current?.plain!==plain) pending.current={plain,packet:await parcel(session.seed,session.device,parts,outline)};
       await request(session,'notes',pending.current.packet);
       pending.current=undefined;refresh.current();notice(parts.length===1?'已发送':`已按顺序发送 ${parts.length} 条`);return true;
     } catch(e) {

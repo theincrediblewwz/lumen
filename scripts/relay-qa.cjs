@@ -12,6 +12,12 @@ const path=require('node:path');
   page.on('console',msg=>{if(msg.type()==='error')errors.push(msg.text())});
   const dialog=page.locator('.lr-desktop');
   const button=name=>dialog.getByRole('button',{name,exact:true});
+  const confirm=async(before)=>{
+    await button('发送到其他设备').waitFor();
+    assert.equal(await page.evaluate(()=>window.relayFixture.sent.length),before);
+    await button('发送到其他设备').click();
+    await dialog.waitFor({state:'hidden'});
+  };
   const open=async()=>{
     await page.getByRole('button',{name:'菜单',exact:true}).click();
     await page.getByRole('menuitem',{name:/随手记快传/}).click();
@@ -32,7 +38,13 @@ const path=require('node:path');
       const native=window.__TAURI_INTERNALS__.invoke;
       const invitation=await pairing(seed);
       let notes=[],version=1;
-      window.relayFixture={code:invitation.code,sent:[],
+      window.relayFixture={code:invitation.code,sent:[],frames:[],
+        async receive(text){
+          const packet=await parcel(seed,'phone',[text],{v:1,rows:[[0,1],[1,1],[2,2],[1,1]]});
+          notes.unshift({...packet,seq:19,created:Date.now(),copied:0});
+          version++;
+          window.dispatchEvent(new Event('online'));
+        },
         async fill(count){
           const texts=['把会议纪要整理成待办，周五和设计组确认。','补上草图中的标注。\n\n讨论移动端的交互细节。','周末去图书馆取书。'];
           notes=await Promise.all(Array.from({length:count},async(_,i)=>({
@@ -47,6 +59,17 @@ const path=require('node:path');
         if(cmd==='board_load'){
           const board=await native(cmd,args);
           board.nodes.push({...board.nodes[0],id:'second',x:420,y:148,title:'下一步'});
+          for(const [id,title,from] of [['way','路线','synthetic-node'],['ride','高铁 🚄\n上午','way'],['things','物品','synthetic-node'],['heavy','长'.repeat(8300),'second']]){
+            board.nodes.push({...board.nodes[0],id,x:1000,y:board.nodes.length*170,title});
+            board.edges.push({id:'arrow-'+id,from,to:id,directed:true,created_at:''});
+          }
+          board.nodes.push({...board.nodes[0],id:'photo-owner',x:1600,y:0,title:'',
+            docs:[{path:'images/never-send.png',title:'private-image'}]});
+          for(let i=0;i<55;i++){
+            const id='synthetic-child-'+i;
+            board.nodes.push({...board.nodes[0],id,title:'阅读记录 '+(i+1),x:1700,y:i*130});
+            board.edges.push({id:'photo-edge-'+i,from:'photo-owner',to:id,directed:true,created_at:''});
+          }
           return board;
         }
         if(cmd==='relay_save'){sessionStorage.setItem('fixture.session',args.value);return;}
@@ -55,6 +78,7 @@ const path=require('node:path');
           if(args.path==='claim')return {status:200,body:{box:invitation.box}};
           if(args.path==='notes'){
             const [row]=await readRows(seed,[args.data]);
+            window.relayFixture.frames.push({parts:row.parts,outline:row.outline});
             window.relayFixture.sent.push(row.text);
             return {status:200,body:{seq:1}};
           }
@@ -144,7 +168,7 @@ const path=require('node:path');
     const two=page.locator('.node-card[data-node-id="second"]');
     await one.click({button:'right'});
     await page.getByRole('menuitem',{name:'快传到其他设备'}).click();
-    await page.waitForFunction(()=>window.relayFixture.sent.length===1);
+    await confirm(0);
     assert.equal(await dialog.count(),0);
     await page.keyboard.press('Escape');
     await two.click({modifiers:['Meta']});
@@ -156,7 +180,7 @@ const path=require('node:path');
     await multi.waitFor();
     if(process.env.LSQ_UI_EVIDENCE)await page.screenshot({path:path.join(process.env.LSQ_UI_EVIDENCE,'native-ordered.png')});
     await multi.click();
-    await page.waitForFunction(()=>window.relayFixture.sent.length===2);
+    await confirm(1);
     assert.deepEqual(await page.evaluate(()=>window.relayFixture.sent),['我的问题','第一点：下一步\n\n第二点：我的问题']);
     assert.equal(await dialog.count(),0);
     await page.keyboard.press('Escape');
@@ -164,7 +188,7 @@ const path=require('node:path');
     await open();
     await button('选白板节点').click();
     await dialog.getByText('我的问题',{exact:true}).click();
-    await button('发送').click();
+    await button('预览').click();
     assert.equal(await dialog.locator('pre').innerText(),'我的问题');
     await button('返回').click();
     await button('取消').click();
@@ -178,6 +202,55 @@ const path=require('node:path');
     assert.equal(await page.evaluate(()=>window.relayFixture.sent[2]),'等会儿要补充的内容');
     await page.mouse.click(65,150);
     await dialog.waitFor({state:'hidden'});
+    // Branch review includes offscreen descendants. Folding and searching
+    // cannot change membership. Adjusting selection may skip a level.
+    await one.click({button:'right'});
+    await page.getByRole('menuitem',{name:'快传整支',exact:true}).click();
+    const original='1. 我的问题\n\n  1.1 路线\n\n    1.1.1 高铁 🚄\n      上午\n\n  1.2 物品';
+    assert.equal(await dialog.locator('pre').textContent(),original);
+    await button('返回调整').click();
+    const whole=dialog.getByRole('checkbox',{name:/整支 我的问题/});
+    assert.equal(await whole.getAttribute('aria-checked'),'true');
+    await button('收起 我的问题').click();
+    await dialog.getByText('已选 4').waitFor();
+    await button('预览').click();
+    assert.equal(await dialog.locator('pre').textContent(),original);
+    await button('返回').click();
+    await dialog.getByLabel('搜索白板节点').fill('高铁');
+    await button('选择 路线').click();
+    assert.equal(await whole.getAttribute('aria-checked'),'mixed');
+    await button('清空搜索').click();
+    await button('展开 我的问题').click();
+    await shot('native-tree-select');
+    await page.setViewportSize({width:380,height:520});
+    await shot('native-tree-narrow');
+    await button('预览').click();
+    assert.equal(await dialog.locator('pre').textContent(),'1. 我的问题\n\n  1.1 高铁 🚄\n    上午\n\n  1.2 物品');
+    await shot('native-tree-preview');
+    await button('返回调整').click();
+    await whole.click();
+    await dialog.getByText('已选 4').waitFor();
+    await whole.click();
+    await dialog.getByText('已选 0').waitFor();
+    await dialog.getByRole('checkbox',{name:'选择整支 下一步'}).click();
+    await button('预览').click();
+    await dialog.getByRole('alert').filter({hasText:'缩小选择'}).waitFor();
+    assert(await button('发送到其他设备').isDisabled());
+    await button('关闭快传').click();
+    assert.equal(await page.evaluate(()=>window.relayFixture.sent.length),3);
+    await page.setViewportSize({width:1100,height:720});
+    await open();
+    await button('选白板节点').click();
+    await dialog.getByLabel('搜索白板节点').fill('阅读记录 55');
+    await dialog.getByRole('checkbox',{name:'选择整支 无文字节点'}).click();
+    await dialog.getByText('已选 55').waitFor();
+    await button('预览').click();
+    const large=await dialog.locator('pre').textContent();
+    assert.equal(large,Array.from({length:55},(_,i)=>String(i+1)+'. 阅读记录 '+(i+1)).join('\n\n'));
+    await button('返回调整').click();
+    assert.equal(await dialog.getByLabel('搜索白板节点').inputValue(),'阅读记录 55');
+    await button('关闭快传').click();
+    assert.equal(await page.evaluate(()=>window.relayFixture.sent.length),3);
     // Only the selected section, excluding its child text, should cross devices.
     await page.evaluate(()=>{
       window.__fixtureMarkdownSource='# 第一节\n正文\n\n## 子章节\n不要分享\n\n# 第二节\n其他内容';
@@ -189,18 +262,63 @@ const path=require('node:path');
     const second=page.getByRole('article',{name:'第二节',exact:true});
     await first.click({button:'right'});
     await page.getByRole('menuitem',{name:'快传到其他设备'}).click();
-    await page.waitForFunction(()=>window.relayFixture.sent.length===4);
+    await confirm(3);
     assert.equal(await page.evaluate(()=>window.relayFixture.sent[3]),'# 第一节\n正文');
     await second.locator('.markdown-card-title').click({modifiers:['Meta']});
     await first.click({button:'right'});
     await multi.click();
-    await page.waitForFunction(()=>window.relayFixture.sent.length===5);
+    await confirm(4);
     assert.equal(await page.evaluate(()=>window.relayFixture.sent[4]),'第一点：# 第一节\n正文\n\n第二点：# 第二节\n其他内容');
+    await page.keyboard.press('Escape');
+    await first.click({button:'right'});
+    await page.getByRole('menuitem',{name:'快传整支',exact:true}).click();
+    assert.equal(await dialog.locator('pre').textContent(),'1. # 第一节\n  正文\n\n  1.1 ## 子章节\n    不要分享');
+    await confirm(5);
+    assert.deepEqual(await page.evaluate(()=>window.relayFixture.frames[5].outline.rows),[[0,2],[1,2]]);
+    await open();
+    await button('选白板节点').click();
+    await button('选择 # 第一节 正文').waitFor();
+    await page.evaluate(()=>document.documentElement.dataset.theme='paper');
+    await dialog.getByRole('checkbox',{name:'选择整支 # 第一节 正文'}).click();
+    await shot('native-section-picker');
+    await button('取消').click();
+    await button('关闭快传').click();
+    // A folded tree's source is immutable across auto-copy, search, copy and re-send.
+    const sample='1. 出行\n\n  1.1 路线\n\n    1.1.1 高铁\n      上午\n\n  1.2 物品';
+    await page.evaluate(t=>window.relayFixture.receive(t),sample);
+    await page.waitForFunction(t=>window.relayFixture.copied===t,sample);
+    await open();
+    await button('收起 1.').click();
+    assert.equal(await dialog.getByText(/高铁/).count(),0);
+    await page.evaluate(()=>window.relayFixture.copied='');
+    await button('复制整树').click();
+    await page.waitForFunction(t=>window.relayFixture.copied===t,sample);
+    await button('搜索').click();
+    await dialog.getByLabel('搜索文字').fill('高铁');
+    await dialog.getByText(/高铁/).waitFor();
+    assert.equal(await dialog.getByText('物品',{exact:true}).count(),0);
+    await shot('native-tree-find');
+    await button('搜索').click();
+    assert.equal(await dialog.getByText(/高铁/).count(),0);
+    await button('展开 1.').click();
+    await shot('native-tree-inbox');
+    await button('更多').first().click();
+    await button('再次发送').click();
+    await page.waitForFunction(()=>window.relayFixture.sent.length===7);
+    assert.deepEqual(await page.evaluate(()=>window.relayFixture.frames[6]),{parts:[sample],outline:{v:1,rows:[[0,1],[1,1],[2,2],[1,1]]}});
+    await button('多选').click();
+    await dialog.locator('article').first().click();
+    await button('发送').click();
+    assert.equal(await dialog.locator('pre').textContent(),sample);
+    await button('发送到其他设备').click();
+    await page.waitForFunction(()=>window.relayFixture.sent.length===8);
+    assert.deepEqual(await page.evaluate(()=>window.relayFixture.frames[7]),{parts:[sample],outline:{v:1,rows:[[0,1],[1,1],[2,2],[1,1]]}});
+    await button('关闭快传').click();
     // Reopen the app with a saved synthetic session. Do not open the relay.
     await page.evaluate(async()=>{
       const {parcel}=await import('/src/relay/protocol.ts');
       const {seed}=JSON.parse(sessionStorage.getItem('fixture.session'));
-      sessionStorage.setItem('fixture.packet', JSON.stringify({...await parcel(seed,'phone',['甲','乙']),seq:19,created:Date.now(),copied:0}));
+      sessionStorage.setItem('fixture.packet', JSON.stringify({...await parcel(seed,'phone',['甲','乙']),seq:20,created:Date.now(),copied:0}));
     });
     await page.addInitScript(()=>{
       let internals;
@@ -220,6 +338,6 @@ const path=require('node:path');
     assert.equal(await page.evaluate(()=>window.autoReceived),'第一点：甲\n\n第二点：乙');
     assert.equal(await dialog.count(),0);
     assert.deepEqual(errors,[]);
-    console.log('Desktop relay themes, focus, selection, ordering, temporary send, canvas multi-selection, restart receiver, scroll and search passed');
+    console.log('Desktop relay themes, focus, selection, ordering, temporary send, canvas multi-selection, restart receiver, scroll, search, branch selection, preview, limits, fold, copy and resend passed');
   }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

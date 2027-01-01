@@ -507,20 +507,23 @@ export function MarkdownDocumentCanvas({ name, onRelay, source, storageKey, sync
     event.preventDefault();
     event.stopPropagation();
     cancel();
-    const text = (part: Section) => source.slice(part.start, part.bodyEnd).trimEnd();
+    // Restore focus inside the document after the transfer dialog closes,
+    // so Escape still clears a multi-selection before the next branch pick.
+    const trigger=event.currentTarget.querySelector<HTMLButtonElement>('.markdown-card-title');
+    const transfer:SendNodes=request=>{
+      trigger?.focus({preventScroll:true});
+      onRelay(request);
+    };
     if (ranks.has(section.id)) {
       setMenu({ x:event.clientX, y:event.clientY, items:[
-        relayMenu([...ranks.keys()].map(id => {
-          const card = byId.get(id);
-          return card ? text(card.section) : '';
-        }), onRelay),
+        ...relayMenu([...ranks.keys()],transfer),
         {type:'item', label:'取消多选', onClick:() => setSelected(undefined)},
       ] });
       return;
     }
     setSelected(section.id);
     setMenu({ x: event.clientX, y: event.clientY, items: [
-      relayMenu([text(section)], onRelay),
+      ...relayMenu([section.id],transfer),
       { type: 'item', label: '阅读章节', onClick: () => openReader(section) },
       { type: 'item', label: '编辑章节…', disabled: blocked, onClick: () => openEditor(section) },
       ...(section.children.length ? [{ type: 'item' as const, label: collapsed.has(section.id) ? '展开子章节' : '收起子章节', onClick: () => fold(section) }] : []),

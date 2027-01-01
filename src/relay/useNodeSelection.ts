@@ -1,9 +1,10 @@
 import {useCallback, useMemo, useState, type SetStateAction} from 'react';
-import {Send} from 'lucide-react';
+import {Network, Send} from 'lucide-react';
+import type {NodeRequest} from './nodeTree';
 import type {MenuItem} from '../components/ContextMenu';
 import './selection.css';
 
-export type SendNodes = (parts: string[]) => void;
+export type SendNodes = (request: NodeRequest) => void;
 
 // A batch has no primary target. Single-node actions (delete, nudge, resize)
 // must never operate on an arbitrary member of the batch.
@@ -27,12 +28,13 @@ export function useNodeSelection<T extends null | undefined>(empty: T) {
   return {selected, setSelected, toggle, ranks, trim};
 }
 
-export function relayMenu(parts: string[], send: SendNodes): MenuItem {
-  const count = parts.length;
-  const problem = count > 50 ? '请分批快传，每次最多 50 条' :
-    parts.some(text => !text.trim()) ? (count > 1 ? '快传仅支持文字，请取消空白或图片节点' : '没有可快传的文字') : '';
-  return {type:'item', icon:Send, disabled:!!problem,
-    shortcut:!problem && count===1 ? 'Shift 多选' : undefined,
-    label:problem || (count > 1 ? '快传所选 '+count+' 个节点' : '快传到其他设备'),
-    onClick:() => send(parts)};
+export function relayMenu(ids: string[], send: SendNodes): MenuItem[] {
+  return [{
+    type:'item', icon:Send, shortcut:ids.length===1?'Shift 多选':undefined,
+    label:ids.length>1?'快传所选 '+ids.length+' 个节点':'快传到其他设备',
+    onClick:()=>send({ids,whole:false}),
+  },{
+    type:'item', icon:Network, label:'快传整支', shortcut:ids.length>1?'所选 '+ids.length+' 项':undefined,
+    onClick:()=>send({ids,whole:true}),
+  }];
 }

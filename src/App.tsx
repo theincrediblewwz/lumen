@@ -1,3 +1,4 @@
+import type {NodeRequest} from './relay/nodeTree';
 import {lazy,Suspense} from 'react';
 import {DeviceCenter, startDeviceSync} from './components/DeviceCenter';
 import {DeviceRequests} from './components/DeviceRequests';
@@ -247,13 +248,10 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [snapshotOpen, setSnapshotOpen] = useState(false);
   const [importTarget,setImportTarget]=useState<{projectId:string;boardId?:string;boardName?:string}>();
-  const [relayOpen,setRelayOpen]=useState(false);
-  const relaySender = useRef<(parts: string[]) => boolean>(null);
-  const sendNodes = useCallback((parts: string[]) => {
-    if (relaySender.current?.(parts)) return;
-    // A new pairing never silently uploads a selection made before it.
+  const [relayOpen,setRelayOpen]=useState<boolean|NodeRequest>(false);
+  const sendNodes = useCallback((request:NodeRequest) => {
     setRelayReady(true);
-    setRelayOpen(true);
+    setRelayOpen(request);
   }, []);
   const [relayCode,setRelayCode]=useState('');
   const [relayReady,setRelayReady]=useState(()=>!!localStorage.getItem('lumen.relay.paired'));
@@ -1457,7 +1455,7 @@ export default function App() {
         onRestored={(board) => {pendingBoards.current.delete(board.id);setActiveBoard(board);setBoardGeneration(n=>n+1);}}
       />
       {phase==='ready'&&canvasScope&&<DeviceRequests key={'device-requests:'+canvasScope} scope={canvasScope} flush={flushBoards}/>}
-      {phase==='ready'&&relayReady&&<Suspense fallback={null}><DesktopRelay sender={relaySender} initialCode={relayCode} visible={relayOpen} close={()=>setRelayOpen(false)} board={activeBoard}/></Suspense>}
+      {phase==='ready'&&relayReady&&<Suspense fallback={null}><DesktopRelay selection={typeof relayOpen==='object'?relayOpen:undefined} initialCode={relayCode} visible={!!relayOpen} close={()=>setRelayOpen(false)} board={activeBoard}/></Suspense>}
       {deviceView==='center'&&<DeviceCenter key={'device-center-'+canvasScope} scope={canvasScope} close={()=>setDeviceView(null)} inbox={()=>setDeviceView('inbox')}/>}
       {deviceView==='inbox'&&<PocketInbox scope={canvasScope} close={()=>setDeviceView(null)} refresh={async()=>{
         const catalog=await readCatalog();acceptCatalog(catalog)

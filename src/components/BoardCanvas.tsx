@@ -1,4 +1,3 @@
-import {nodeRelayText} from '../relay/nodeText';
 import {relayMenu, useNodeSelection, type SendNodes} from '../relay/useNodeSelection';
 import { BoardTools } from './BoardTools';
 import { legacyTask } from '../canvas/pocketTask';
@@ -1188,14 +1187,6 @@ export function BoardCanvas({
     else setAppearanceNodeId(id);
   }, [clearTip, mutationsBlocked, stopCamera]);
 
-  const relayNodes = useCallback((ids: string[]) => {
-    const nodes = new Map(graphRef.current.nodes.map(n => [n.id, n]));
-    return relayMenu(ids.map(id => {
-      const node = nodes.get(id);
-      return node ? nodeRelayText(node) : '';
-    }), onRelay);
-  }, [onRelay]);
-
   const onNodeContextMenu = useCallback((e: React.MouseEvent, id: string) => {
     e.preventDefault();
     e.stopPropagation();
@@ -1203,7 +1194,7 @@ export function BoardCanvas({
     stopCamera();
     if (ranks.has(id)) {
       setMenu({ x:e.clientX, y:e.clientY, items:[
-        relayNodes([...ranks.keys()]),
+        ...relayMenu([...ranks.keys()],onRelay),
         { type:'item', label:'取消多选', onClick:() => setSelected(null) },
       ] });
       return;
@@ -1215,7 +1206,7 @@ export function BoardCanvas({
       x: e.clientX,
       y: e.clientY,
       items: [
-        relayNodes([id]),
+        ...relayMenu([id],onRelay),
         { type: 'item', label: '编辑标签…', onClick: () => {
           const node = graphRef.current.nodes.find(node => node.id === id);
           if (node) onEditTags(node);
@@ -1231,14 +1222,14 @@ export function BoardCanvas({
         { type: 'item', label: '删除节点', danger: true, onClick: () => removeNodeRef.current(id) },
       ],
     });
-  }, [board, clearTip, mutationsBlocked, onEditTags, stopCamera, openNodeTool, relayNodes, ranks, setSelected]);
+  }, [board, clearTip, mutationsBlocked, onEditTags, stopCamera, openNodeTool, onRelay, ranks, setSelected]);
 
   const onFocusNodeContextMenu = (event: React.MouseEvent, id: string) => {
     event.preventDefault();
     event.stopPropagation();
     if (mutationsBlocked()) return;
     setMenu({ x: event.clientX, y: event.clientY, items: [
-      relayNodes([id]),
+      ...relayMenu([id],onRelay),
       { type: 'item', label: '节点外观…', onClick: () => setAppearanceNodeId(id) },
     ] });
   };

@@ -42,7 +42,75 @@ export async function unlock(code:string,box:string) {
 
 export interface Parcel {id:string;body:string}
 export interface Row extends Parcel {seq:number;created:number;copied:number}
-export interface Note extends Row {from:string;parts:string[];text:string}
+export type Outline = {v:1; rows:[number, number][]};
+export type Batch = {parts:string[]; outline?:Outline};
+export type OutlineLine = {depth:number; text:string};
+export type OutlineEntry = OutlineLine & {number:string};
+export interface Note extends Row, Batch {from:string; text:string; entries?:OutlineEntry[]}
+const maxBytes = 24576;
+const tooLarge = '快传超过 24 KiB，请缩小选择或分批发送';
+
+// Increment the counter at this depth. Counts at deeper levels start afresh.
+function nextNumber(path:number[],depth:number) {
+  path.length=depth+1;
+  path[depth]=(path[depth]??0)+1;
+  return path.join('.')+(depth===0?'.':'');
+}
+
+export function outlineBatch(lines:OutlineLine[]):Batch {
+  const path:number[]=[], rows:Outline['rows']=[], blocks:string[]=[];
+  let length=0;
+  for(const {depth,text} of lines){
+    if(!Number.isSafeInteger(depth)||depth<0||depth>path.length||!text.trim())throw Error('无法识别的快传层级');
+    if(text.length>maxBytes)throw Error(tooLarge);
+    const indent='  '.repeat(depth);
+    const mark=nextNumber(path,depth);
+    const count=text.split('\n').length;
+    // Bound the expansion of very deep trees even before JSON encoding.
+    length+=indent.length+mark.length+1+text.length+(count-1)*(indent.length+2);
+    if(length>maxBytes)throw Error(tooLarge);
+    rows.push([depth,count]);
+    blocks.push(indent+mark+' '+text.replaceAll('\n','\n'+indent+'  '));
+  }
+  return {parts:[blocks.join('\n\n')],outline:{v:1,rows}};
+}
+
+// The optional index is untrusted. Consume the original text exactly, including
+// every continuation indent, blank separator and trailing empty body line.
+// Never infer a tree by guessing which lines in a legacy note look numbered.
+export function parseOutline(parts:string[],value:unknown):OutlineEntry[]|undefined {
+  const outline=value as Partial<Outline>|null;
+  if(parts.length!==1 || outline?.v!==1 || !Array.isArray(outline.rows) || !outline.rows.length)return;
+  const lines=parts[0].split('\n'), path:number[]=[], entries:OutlineEntry[]=[];
+  let cursor=0;
+  for(const row of outline.rows){
+    if(!Array.isArray(row)||row.length!==2)return;
+    const [depth,count]=row;
+    if(!Number.isSafeInteger(depth)||depth<0||depth>path.length||!Number.isSafeInteger(count)||count<1)return;
+    if(entries.length && lines[cursor++]!=='')return;
+    if(count>lines.length-cursor)return;
+    const number=nextNumber(path,depth), indent='  '.repeat(depth);
+    const body:string[]=[];
+    for(let i=0;i<count;i++){
+      const prefix=indent+(i===0?number+' ':'  ');
+      const line=lines[cursor++];
+      if(!line.startsWith(prefix))return;
+      body.push(line.slice(prefix.length));
+    }
+    const text=body.join('\n');
+    if(!text.trim())return;
+    entries.push({depth,number,text});
+  }
+  return cursor===lines.length ? entries : undefined;
+}
+
+// A single re-send keeps the original parts and valid outline. Already formatted
+// batches stay verbatim when combined, without another layer of numbering.
+export function noteBatch(notes:Batch[]):Batch {
+  if(notes.length===1)return {parts:notes[0].parts,outline:notes[0].outline};
+  const texts=notes.map(n=>organize(n.parts));
+  return {parts:notes.some(n=>n.outline||n.parts.length>1)?[texts.join('\n\n')]:texts};
+}
 const digits='零一二三四五六七八九';
 function number(i:number) {
   if (i<10) return digits[i];
@@ -52,10 +120,17 @@ export function organize(parts:string[]) {
   if (!parts.length || parts.length>50 || parts.some(x=>typeof x!=='string'||!x.trim())) throw Error('每次可发送 1 到 50 段非空文字');
   return parts.length===1 ? parts[0] : parts.map((part,i)=>'第'+number(i+1)+'点：'+part).join('\n\n');
 }
-export async function parcel(seed:string,from:string,parts:string[]):Promise<Parcel> {
+// Encode only whitelisted wire fields. The same check runs on the preview
+// and immediately before encryption, using the real sender and UTF-8 byte size.
+export function serializeBatch(from:string,{parts,outline}:Batch) {
   organize(parts);
-  const plain=JSON.stringify({v:1,from,parts});
-  if (bytes(plain).length>24576) throw Error('这组文字超过 24 KB，请分批发送');
+  if(outline && !parseOutline(parts,outline))throw Error('无法识别的快传层级');
+  const plain=JSON.stringify({v:1,from,parts,outline:outline&&{v:1,rows:outline.rows}});
+  if(bytes(plain).length>maxBytes)throw Error(tooLarge);
+  return plain;
+}
+export async function parcel(seed:string,from:string,parts:string[],outline?:Outline):Promise<Parcel> {
+  const plain=serializeBatch(from,{parts,outline});
   const id=crypto.randomUUID();
   return {id,body:await seal(await importKey('note',seed),'note:'+id,plain)};
 }
@@ -67,7 +142,13 @@ export async function readRows(seed:string,rows:Row[],cache:Note[]=[]):Promise<N
     if (cached && cached.body===row.body) return {...cached,...row};
     const data=JSON.parse(await open(key,'note:'+row.id,row.body));
     if(data.v!==1 || typeof data.from!=='string' || !Array.isArray(data.parts)) throw Error('无法识别的快传格式');
-    return {...row,from:data.from,parts:data.parts,text:organize(data.parts)};
+    const note:Note={...row,from:data.from,parts:data.parts,text:organize(data.parts)};
+    const entries=parseOutline(note.parts,data.outline);
+    if(entries){
+      note.outline={v:1,rows:data.outline.rows};
+      note.entries=entries;
+    }
+    return note;
   }));
 }
 

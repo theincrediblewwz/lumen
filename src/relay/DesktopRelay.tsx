@@ -1,7 +1,8 @@
 import {invoke} from '@tauri-apps/api/core';
 import type {Host} from './useRelay';
-import {useLayoutEffect, type Ref} from 'react';
-import {nodeRelayText} from './nodeText';
+import {useLayoutEffect, useMemo} from 'react';
+import {graphTree, sectionTree, type NodeRequest} from './nodeTree';
+import {documentText, parseDocumentOutline} from '../documents/structure';
 import {createPortal} from 'react-dom';
 import {ChevronLeft, MonitorSmartphone, Send, X} from 'lucide-react';
 import {useModalFocus} from '../components/useModalFocus';
@@ -62,10 +63,15 @@ function DesktopFrame({ready,online,feedback,title,children,refresh,devices,back
   );
 }
 
-export default function DesktopRelay({visible,close,board,initialCode,sender}:{
+export default function DesktopRelay({visible,close,board,initialCode,selection}:{
   initialCode:string;visible:boolean;close:()=>void;board:BoardFile|null;
-  sender:Ref<(parts:string[])=>boolean>;
+  selection?:NodeRequest;
 }) {
-  const sources=visible?board?.nodes.map(node=>({id:node.id,text:nodeRelayText(node)})).filter(n=>n.text.trim()):undefined;
-  return <Relay Frame={DesktopFrame} initialCode={initialCode} visible={visible} close={close} sources={sources} host={desktop} sender={sender}/>;
+  const sources=useMemo(()=>{
+    if(!visible||!board)return;
+    if(!board.markdownDocument)return graphTree(board.nodes,board.edges);
+    const text=documentText(board.markdownDocument);
+    return sectionTree(text,parseDocumentOutline(text).sections);
+  },[board,visible]);
+  return <Relay Frame={DesktopFrame} initialCode={initialCode} visible={visible} close={close} sources={sources} host={desktop} selection={selection}/>;
 }

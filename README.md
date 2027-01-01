@@ -7,7 +7,7 @@
 
 | 应用 | 版本 | 入口 |
 | --- | --- | --- |
-| Lumen · Mac | 0.4.62 | main 根目录的 [界面](./src/) 和 [桌面后端](./src-tauri/) |
+| Lumen · Mac | 0.4.63 | main 根目录的 [界面](./src/) 和 [桌面后端](./src-tauri/) |
 | 原生随手记 · Android | 0.11.2 | 用 Android Studio 打开 [pocket-android](./pocket-android/) |
 | 随手记快传 · 浏览器与服务 | 0.2.0 | [Cloudflare Workers + D1 部署与使用](./lumen-cloud/) |
 | Windows · 快传接收器 | 0.2.0 | [下载 x64 / ARM64](https://github.com/theincrediblewwz/lumen/releases/tag/windows-relay-v0.2.0) · [托盘接收与构建说明](./lumen-cloud/windows/) |
